@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.13.3](https://github.com/peaink/peaink/releases/tag/v6.13.3) - 2026-12-11
+
+### Other
+
+- the first public tree of VanSpeak
+
 ## 6.13.2 - 2026-12-11
 
 6.13.1 and 6.13.2 were published from this repository's second copy, which was recreated with a fresh history on 2026-12-11 because two of its commits were dated in a local time zone instead of UTC. Their release pages, downloads and attestations went with it, and the pull request their entries named is not this repository's; 6.13.3 is the first release of the third copy and carries everything they did.
