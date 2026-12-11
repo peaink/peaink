@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "text"
+      ]
+    },
+    {
+      "required": [
+        "step"
+      ]
+    }
+  ],
+  "properties": {
+    "apple": {
+      "description": "also an Apple Text Replacement (iPhone, iPad)",
+      "type": "boolean"
+    },
+    "enabled": {
+      "description": "false: hides an earlier snippet with this trigger",
+      "type": "boolean"
+    },
+    "erase": {
+      "description": "characters to erase",
+      "type": "integer"
+    },
+    "expand": {
+      "description": "false: listed, never expanded",
+      "type": "boolean"
+    },
+    "match": {
+      "description": "how the trigger matches",
+      "type": "string"
+    },
+    "origin": {
+      "description": "where it came from",
+      "type": "string"
+    },
+    "quiet": {
+      "description": "seconds of quiet before it fires",
+      "type": "number"
+    },
+    "step": {
+      "description": "steps instead of text: {paste, type, delay, key}",
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "text": {
+      "description": "what it becomes (or step)",
+      "type": "string"
+    },
+    "trigger": {
+      "description": "what you type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "trigger"
+  ],
+  "title": "dictation add snippet",
+  "type": "object"
+}

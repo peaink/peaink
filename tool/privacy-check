@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# privacy-check -- the privacy check (tool/privacy/check.ts; flags: --help=json). Installs the check's own locked
+# libraries on first use (tool/privacy/node_modules), then runs it with the arguments given. Needs bun, gitleaks,
+# trufflehog and uv (README.md § The privacy check).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [ ! -d "$here/privacy/node_modules" ]; then bun install --frozen-lockfile --silent --cwd "$here/privacy" >&2; fi
+exec bun "$here/privacy/check.ts" "$@"

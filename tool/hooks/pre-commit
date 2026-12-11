@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# pre-commit -- the privacy check over the files this commit adds or changes, as staged (CONTRIBUTING.md). Enable once
+# per clone: git config core.hooksPath tool/hooks
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+exec tool/privacy-check --staged

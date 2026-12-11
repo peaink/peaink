@@ -1,0 +1,21 @@
+# custom-spelling.toml -- phrases a speech engine mishears, and what to write instead.
+#
+# This file is an example and also the built-in default: the app compiles these exact bytes in.
+# Your own spellings go in custom-spelling.toml in the settings folder (`dictation config path`
+# prints it). They are added to these: a [[term]] with the same `replace` as a built-in one
+# replaces it, a heard phrase you list takes over from a built-in one, and
+# `remove = ["GitHub"]` (by `replace`) drops built-in terms. Matching is case-insensitive, whole
+# words, one pass, longest phrase first. `dictation custom-spelling lint` checks a file.
+schema = 1
+
+[[term]]
+replace = "GitHub"
+heard = ["git hub"]
+
+[[term]]
+replace = "JavaScript"
+heard = ["java script"]
+
+[[term]]
+replace = "macOS"
+heard = ["mac OS"]

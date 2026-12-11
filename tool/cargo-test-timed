@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# cargo-test-timed -- a gate's Rust unit tests with each test's time recorded:
+#   tool/cargo-test-timed <core|linux|mac|win> <cargo test arguments, e.g. --locked -p dictation-core --features opus>
+# Runs `cargo nextest run --profile gate-<name>` through tool/cargo-fast (.config/nextest.toml: one JUnit report per
+# profile), then prints `::gate-time-junit:: <report> <name>` so tool/gate-time.ts logs every test's time and status.
+# Where cargo-nextest is not installed (`cargo install cargo-nextest --locked`), plain `cargo test` with the same
+# arguments: the same tests, no per-test times. Nothing is lost by nextest: the workspace has no doctests (0 in every
+# crate, 2026-11-29), which nextest does not run.
+# -q is cargo test's; nextest's own quiet is the default output, so it is dropped there.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+name="${1:?usage: cargo-test-timed <core|linux|mac|win> <cargo test args...>}"; shift
+if cargo nextest --version >/dev/null 2>&1; then
+  args=()
+  for a in "$@"; do [ "$a" = -q ] || args+=("$a"); done
+  rc=0
+  "$here/cargo-fast" nextest run --profile "gate-$name" --cargo-quiet --hide-progress-bar --status-level fail \
+    --final-status-level slow "${args[@]}" || rc=$?
+  ws="${here%/tool}"
+  echo "::gate-time-junit:: $ws/target/nextest/gate-$name/junit.xml cargo-$name"
+  exit "$rc"
+fi
+exec "$here/cargo-fast" test "$@"

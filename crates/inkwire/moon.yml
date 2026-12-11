@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+# inkwire-win -- the one binary for Windows and Linux (crates/inkwire) with the Windows adapters (crates/windows).
+#
+# check needs nothing but this machine: the binary's and the adapters' unit tests (a host build; the Windows-only parts
+# are behind cfg(windows)) and the custom spelling conformance gate (crates/core/conformance) against this binary.
+# wine (by hand, on a Linux host with Wine, cargo-xwin and the msvc target): the same tests cross-built for Windows
+# and run as .exe files under Wine, then the conformance gate against the real dictation.exe (tool/windows-under-wine.sh).
+layer: 'application'
+language: 'rust'
+tags: ['lang/rust', 'layer/tooling', 'dictation-gate']
+
+tasks:
+  test:
+    script: '../../tool/cargo-test-timed win -q --locked -p dictation -p dictation-win'
+    options: { cache: false }
+  conformance:
+    script: '(cd ../.. && tool/cargo-fast build --profile fast -q --locked -p dictation) && bun ../core/conformance/custom-spelling.ts check --bin ../../target/fast/dictation'
+    options: { cache: false }
+  wine:
+    script: 'bun ../../tool/gate-time.ts run --label inkwire-win:wine --platform windows -- bash ../../tool/windows-under-wine.sh'
+    options: { cache: false, runInCI: false }
+  smoke:
+    deps: ['~:test', '~:conformance']
+  check:
+    deps: ['~:smoke']

@@ -1,0 +1,27 @@
+# This computer only: never committed.
+*.local.toml
+keyterms-contacts.toml
+
+# The Mac's per-computer switch files (off, shadow or live).
+gpt-dictate
+voice-send
+snippets-mac
+snippets-sway
+
+# Files older builds of the app wrote into the settings folder (the app moves them to its state folder).
+chatgpt/
+orca-speech-key
+adopted.json
+migrated-from-*.json
+retired/
+cert-backup.p12
+dr-baseline.txt
+verified-sha256
+
+# Sync-conflict copies and editor leftovers.
+*.sync-conflict-*
+* (conflicted copy*)*
+.*.icloud
+.DS_Store
+*.tmp
+*~

@@ -1,0 +1,113 @@
+# channels.toml: the install channels the product is released through, one table each (decided 2026-11-29).
+# SSoT-OK: the only version-like strings here are winget's manifest format version; the product's own
+# version is never written here, it comes from the release tag.
+#
+# Scope: each channel, the templates it is rendered from, the release assets it points at, the step of
+# the release that serves it, and the owner's recorded authorisation. Why these channels and not others:
+# The runner:
+# ../release/channels.ts (render, package, publish). IN scope: channels, assets, placeholders,
+# authorisations. OUT of scope: the version and tags (the public repository's release script), the code.
+#
+# Every release publishes every channel by itself (decision I7, owner 2026-11-29: fully automatic). A
+# channel runs only while its `authorised` field names the owner's recorded authorisation; a channel that
+# fails is reported loudly and the others still run; `publish` exits 1 if any failed.
+#
+# Placeholders in templates: {{VERSION}}, {{DATE}}, {{TAG:<system>}}, {{ASSET:<asset>}} (its file name),
+# {{URL:<asset>}}, {{URL_RUBY:<asset>}} (the URL with the version as Ruby's #{version}, for the cask), {{SHA256:<asset>}}, {{SHA256_UPPER:<asset>}}, {{HOMEBREW:<token>}} (Homebrew's own {{<token>}}, left for brew), and {{<key>}} for every key of [product] (brand.toml's
+# included: {{name}} the display name, {{id_name}} the neutral folder and installer name that never changes).
+# An empty [product] value refuses to render unless --example is given.
+
+[product]
+# The names and identifiers (name, slug, summary, owner, repo, homepage, publisher, winget_id, app_id, vendor_rdns,
+# id_name, tap_repo = <owner>/homebrew-tap) come from brand.toml at the repository root, the one source of the product's name;
+# setting one here is refused. What stays here is about the channels themselves.
+licence = "MIT"
+winget_upstream = "microsoft/winget-pkgs"           # where the first listing goes (release/winget-first-listing.ts)
+winget_fork = "vanjobbers/winget-pkgs"              # the company account's fork the first listing is pushed to (owner, 2026-12-02)
+# The Microsoft Store listing (one-time setup, release/infra/README.md: reserve the name in Partner Center). Partner
+# Center assigns the package identity; the MSIX must carry exactly these or the Store refuses it. Empty until then: the
+# MSIX renders only with --example (dry runs, the gate), and the msstore channel fails loudly instead of guessing.
+msstore_identity_name = ""
+msstore_publisher = ""
+msstore_product_id = ""
+# Where the signed apt and rpm repositories are served (Cloudflare R2 behind this name; release/infra/README.md).
+repo_base_url = "https://packages.vanjobber.com"
+
+# One `vX.Y.Z` tag per public release (public-repository plan § 8).
+[tags]
+mac = "v{version}"
+windows = "v{version}"
+linux = "v{version}"
+all = "v{version}"
+
+# Release assets: the public-repository plan § 8's, plus the Linux packages, the GNOME files, the install script and the
+# MSIX. All are listed in SHA256SUMS, and every one carries a GitHub artifact attestation made by the release workflow
+# (owner, 2026-12-01; it replaced the separate Sigstore signing workflow of decision I5). {slug} is brand.toml's slug:
+# public package and asset names follow the brand (owner, 2026-11-30), identifiers never do.
+[assets.mac]
+zip = "{slug}-{version}-macos-arm64.zip"          # the .app bundle, self-signed (I2)
+[assets.windows]
+zip = "{slug}-{version}-windows-x64.zip"          # dictation.exe and LICENSE; winget installs it as a portable app; unsigned (owner, 2026-12-01)
+msix = "{slug}-{version}-windows-x64.msix"        # the Store package, unsigned here: the Store re-signs it
+[assets.linux]
+tar = "{slug}-{version}-linux-x86_64-musl.tar.gz" # dictation, dictation.desktop, metainfo.xml, icon.svg, LICENSE
+deb = "{slug}_{version}-1_amd64.deb"              # the name nfpm writes
+rpm = "{slug}-{version}-1.x86_64.rpm"
+install = "install.sh"
+gnome = "{slug}-{version}-linux-gnome.tar.gz"     # the GNOME bundle (linux/gnome/pack.sh): binary, Shell extension, installer
+gnome_extension = "{slug}-{version}-gnome-extension.zip" # the Shell extension alone, as gnome-extensions pack writes it
+[assets.all]
+sums = "SHA256SUMS"
+
+# The channels (I1, owner 2026-11-29). step: "package" runs before SHA256SUMS is written (its files are
+# signed with the rest); "publish" runs after the release's upload. authorised: the owner's recorded
+# authorisation (owner's decisions, 2026-11-29).
+[channels.homebrew-tap]
+system = "mac"
+step = "publish"
+templates = ["homebrew/Casks/cask.rb"]
+authorised = "owner 2026-11-29 (I1, I7)"
+how = "commit the rendered cask to the brand's homebrew-tap (Casks/<slug>.rb) and push"
+
+[channels.direct-download]
+system = "mac"
+step = "publish"
+templates = []
+authorised = "owner 2026-11-29 (I1, I7)"
+how = "check that the release carries the zip; the README links it, with the Open Anyway step"
+
+[channels.winget]
+system = "windows"
+step = "publish"
+templates = ["winget/package.yaml", "winget/package.installer.yaml", "winget/package.locale.en-US.yaml"]
+manifest_version = "1.12.0"
+authorised = "owner 2026-12-02 (first listing by the company account vanjobbers, later versions by volunteer bots; no token of ours)"
+how = "check that the release carries the zip; release/winget-first-listing.ts renders and validates these manifests for the one first listing in microsoft/winget-pkgs, and volunteer bots (Dumplings, Anthelion) submit every later version from the GitHub release"
+
+[channels.deb-rpm]
+system = "linux"
+step = "package"
+templates = ["linux/nfpm.yaml", "linux/dictation.desktop", "linux/metainfo.xml", "linux/hwdb-update.sh"]
+authorised = "owner 2026-11-29 (I1, I7)"
+how = "nfpm builds the .deb and .rpm from the tar.gz's contents; the release uploads them; publish checks they are there"
+
+[channels.install-script]
+system = "linux"
+step = "package"
+templates = ["scripts/install.sh"]
+authorised = "owner 2026-11-29 (I1, I7)"
+how = "rendered into the assets; the release uploads it; publish checks it is there"
+
+[channels.msstore]
+system = "windows"
+step = "publish"
+templates = ["msix/AppxManifest.xml"]
+authorised = "owner 2026-12-01 (the Store MSIX is the signed Windows path)"
+how = "submit the release's MSIX to the Microsoft Store with the msstore CLI (Partner Center credentials); the Store certifies and re-signs it, and winget's msstore source lists it"
+
+[channels.linux-repo]
+system = "linux"
+step = "publish"
+templates = []
+authorised = "owner 2026-12-01 (signed apt and rpm repository on Cloudflare R2)"
+how = "sync the signed repository the release built (release/linux-repo.sh) to the R2 bucket: package files first, then the signed indexes"

@@ -1,0 +1,9 @@
+# Rendered by release/channels.ts. Path in microsoft/winget-pkgs: manifests/<first letter>/<Publisher>/<package>/<version>/
+# SSoT-OK: ManifestVersion is winget's manifest format version, not ours.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.12.0.schema.json
+
+PackageIdentifier: {{winget_id}}
+PackageVersion: {{VERSION}}
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.12.0

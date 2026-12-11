@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# gate -- run the dictation app's test tiers, timed and logged by tool/gate-time.ts (one JSON line per run in the
+# repository's local state; `tool/gate report` reads it).
+#
+#   tool/gate smoke     every commit: the smoke task of every moon project tagged dictation-gate (inkwire, inkwire-mac,
+#                       inkwire-core, inkwire-win, and any project a maintainer's checkout adds with the same tag)
+#   tool/gate release   before a release: their check tasks (smoke plus the suites long on purpose)
+#   tool/gate report [gate-time report flags]   the slowest tasks, suites and tests; totals per platform over time
+#
+# Heavy: run it with nothing else building. DICTATION_TEST_LIVE_KEYS=off keeps every suite from posting real keys.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ws="$(cd "$here/.." && pwd -P)"
+tier="${1:-}"; shift || true
+
+case "$tier" in
+  smoke | release)
+    task=smoke; [ "$tier" = release ] && task=check
+    cd "$ws" && exec bun "$here/gate-time.ts" run --label "inkwire-$tier" --platform mac -- moon run "#dictation-gate:$task" "$@" ;;
+  report) exec bun "$here/gate-time.ts" report "$@" ;;
+  *) echo "usage: tool/gate smoke|release|report (see the header)" >&2; exit 64 ;;
+esac

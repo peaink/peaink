@@ -1,0 +1,8 @@
+# hotkeys.toml -- global hotkeys that run a command (the Mac). Hotkeys usually differ per computer:
+# put them in hosts/<computer>.toml under [hotkeys], or add them with `dictation add hotkey --host this`.
+schema = 1
+
+# [[hotkey]]
+# id = "notes"
+# keys = "ctrl+alt+shift+n"
+# run = ["open", "-a", "Notes"]

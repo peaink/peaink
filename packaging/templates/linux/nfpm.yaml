@@ -1,0 +1,40 @@
+# Rendered by release/channels.ts; packaged with `nfpm package -p deb` and `-p rpm` (local; nfpm
+# is one static Go binary). The payload is the contents of the release's Linux tar.gz (the static musl binary and its files).
+# No system-wide autostart entry: the app's first run adds the person's own (~/.config/autostart), so
+# installing the package never starts the app for every account on the machine.
+name: {{slug}}
+arch: amd64
+platform: linux
+version: "{{VERSION}}"
+release: 1
+section: utils
+priority: optional
+maintainer: "{{publisher}}"
+description: "{{summary}}"
+vendor: "{{publisher}}"
+homepage: "{{homepage}}"
+license: "{{licence}}"
+contents:
+  - src: ./{{id_name}}
+    dst: /usr/bin/{{id_name}}
+    file_info:
+      mode: 0755
+  - src: ./{{id_name}}.desktop
+    dst: /usr/share/applications/{{app_id}}.desktop
+  - src: ./metainfo.xml
+    dst: /usr/share/metainfo/{{app_id}}.metainfo.xml
+  - src: ./icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/{{app_id}}.svg
+  - src: ./LICENSE
+    dst: /usr/share/doc/{{slug}}/LICENSE
+  # The device profiles' remap (item 474): one button of each catalogued USB device to a spare key the app listens
+  # for (release/device-hwdb.ts, from examples/devices.toml); the scripts rebuild udev's hwdb after install and removal.
+  - src: ./devices.hwdb
+    dst: /usr/lib/udev/hwdb.d/70-{{slug}}-devices.hwdb
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: ./hwdb-update.sh
+  postremove: ./hwdb-update.sh
+recommends:
+  - pipewire

@@ -1,0 +1,17 @@
+# polish.toml -- your polish styles, layered over the built-in ones by id; `enabled = false` hides a
+# built-in style. More in polish.d/, one style per file if you like.
+#
+# The built-in models end with gpt-6-luna ("luna-low", "luna"), the only one ChatGPT's free plan allows: on that plan
+# terra and sol answer HTTP 400 (model_not_found), and the polish moves down the list to luna by itself.
+# Keep a luna entry if you turn the built-in styles off ([builtin] polish = false in config.toml), e.g.
+#   [[model]]
+#   id = "luna-low"
+#   model = "gpt-6-luna"
+#   label = "luna"
+#   effort = "low"
+schema = 1
+
+# [[template]]
+# id = "brief"
+# name = "Brief"
+# prompt = "Rewrite the dictation as one short, plain paragraph. Keep every fact and name exactly as spoken."

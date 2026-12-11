@@ -1,0 +1,2 @@
+arm git t=0 until=600
+fire git t=700 erase=3

@@ -1,0 +1,41 @@
+# Edge cases for the custom spelling conformance test (conformance/custom-spelling.ts): punctuation-edged
+# phrases, a padded replacement, a heard phrase ending in " .", CJK, case folding, a parked term,
+# longest phrase first.
+schema = 1
+[[term]]
+replace = "DOTJSON"
+heard = [".andjson"]
+[[term]]
+replace = "QUOTED"
+heard = ['click "house"']
+[[term]]
+replace = "  PADDED  "
+heard = ["padme"]
+[[term]]
+replace = "SPACEDOT"
+heard = ["foo ."]
+[[term]]
+replace = "CJKEND"
+heard = ["加拿大"]
+[[term]]
+replace = "FIRST"
+heard = ["dup"]
+[[term]]
+replace = "PARKED"
+heard = ["parked"]
+enabled = false
+[[term]]
+replace = "SHARP"
+heard = ["straße"]
+[[term]]
+replace = "TURK"
+heard = ["istanbul"]
+[[term]]
+replace = "TILDE"
+heard = ["~/eon"]
+[[term]]
+replace = "LONGER"
+heard = ["kill me now"]
+[[term]]
+replace = "SHORT"
+heard = ["kill me"]

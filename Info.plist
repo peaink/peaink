@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Embedded into the inkwire binary's __TEXT,__info_plist section by Package.swift's
+  linker flags. It exists for ONE key: macOS refuses microphone access to an
+  executable that carries no NSMicrophoneUsageDescription, and the bridge records
+  the left double-tap-Option dictation itself (ChatGPTDictation.swift).
+
+  Deliberately NO CFBundleIdentifier: the binary is signed with the explicit
+  identifier com.vanjobber.dictation, and a bundle identifier here
+  could change how TCC identifies the bridge and lose the Accessibility grant the
+  keyboard taps depend on.
+
+  CFBundleShortVersionString / CFBundleVersion: the shared Inkwire version this binary was built
+  at (`dictation --version`). Written at bundle time from the workspace's
+  version (packaging/mac/bundle.sh).
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>inkwire</string>
+	<key>CFBundleShortVersionString</key>
+	<string>6.12.0</string>
+	<key>CFBundleVersion</key>
+	<string>6.12.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>VanSpeak records a dictation while you double-tap Left Option, sends it to your ChatGPT account's dictation service, and types the text where you are working.</string>
+</dict>
+</plist>

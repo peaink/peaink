@@ -1,0 +1,34 @@
+# release-signer-pkcs11: the PKCS#11 module rcodesign and gnupg-pkcs11-scd sign through. It shows the release's two
+# keys (mac-codesign, repository-signing) as one token labelled "release", and each signature is a POST of the
+# DigestInfo to the signer Worker (../src) with the job's GitHub OIDC token. Built on google/native-pkcs11, whose
+# custom-function-list feature lets a crate register its own backend. ../README.md.
+#
+# Its own Cargo workspace and lock, apart from the product's (inkwire/Cargo.toml): it is a release tool, never shipped,
+# and is built on the signing runner from this lock (cargo build --locked --release).
+[package]
+name = "release-signer-pkcs11"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93.1"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+native-pkcs11 = { version = "=0.2.27", features = ["custom-function-list"] }
+native-pkcs11-traits = "=0.2.27"
+pkcs11-sys = "0.2.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = "3"
+x509-cert = { version = "0.3.0", default-features = false, features = ["pem"] }
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+
+[workspace]

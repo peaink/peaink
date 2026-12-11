@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "privacy-check/config.schema.json",
+  "title": "The settings folder's config.toml (crates/core/src/layers.rs FolderConfig)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "version": {
+      "const": 1
+    },
+    "builtin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snippets": {
+          "type": "boolean"
+        },
+        "custom_spelling": {
+          "type": "boolean"
+        },
+        "keyterms": {
+          "type": "boolean"
+        },
+        "polish": {
+          "type": "boolean"
+        },
+        "hotkeys": {
+          "type": "boolean"
+        },
+        "devices": {
+          "type": "boolean"
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

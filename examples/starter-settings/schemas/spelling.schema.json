@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "description": "false: kept, not applied",
+      "type": "boolean"
+    },
+    "heard": {
+      "description": "what the speech engine writes instead",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "note": {
+      "description": "why",
+      "type": "string"
+    },
+    "origin": {
+      "description": "where it came from",
+      "type": "string"
+    },
+    "replace": {
+      "description": "what to write",
+      "type": "string"
+    }
+  },
+  "required": [
+    "replace",
+    "heard"
+  ],
+  "title": "dictation add spelling",
+  "type": "object"
+}

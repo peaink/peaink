@@ -1,0 +1,7 @@
+{
+  "uuid": "dictation@vanjobber.com",
+  "name": "VanSpeak",
+  "description": "Dictation from its daemon: the hotkey, the top-bar pill and the paste.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.dictation"
+}

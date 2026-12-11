@@ -1,0 +1,43 @@
+# Changelog
+
+Every notable change to VanSpeak, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow [Semantic Versioning](https://semver.org/). Each release's section is written by the release pull request from the conventional commits since the previous release ([release/README.md](release/README.md)); the release's own narrative is in `release/notes/`.
+
+## [Unreleased]
+
+## 6.13.2 - 2026-12-11
+
+6.13.1 and 6.13.2 were published from this repository's second copy, which was recreated with a fresh history on 2026-12-11 because two of its commits were dated in a local time zone instead of UTC. Their release pages, downloads and attestations went with it, and the pull request their entries named is not this repository's; 6.13.3 is the first release of the third copy and carries everything they did.
+
+### Fixed
+
+- *(devices)* device profiles ship off; one settings line turns one on
+
+## 6.13.1 - 2026-12-11
+
+### Other
+
+- the first public tree of VanSpeak
+
+## 6.13.0 - 2026-12-11
+
+6.12.0, 6.12.1 and 6.13.0 were published from this repository's first copy, which was recreated with a fresh history on 2026-12-11. Their release pages, downloads and attestations went with it, and the pull requests their entries named are not this repository's; 6.13.1 is the first release of the recreated repository and carries everything they did.
+
+### Added
+
+- device buttons through device profiles, and a cancel control on the recording pill
+
+### Fixed
+
+- *(release)* verify-brew trusts the tap; dictation-core passes clippy::all
+
+## 6.12.1 - 2026-12-10
+
+### Fixed
+
+- *(inkwire)* the resource padding in build.rs uses is_multiple_of
+
+## 6.12.0 - 2026-12-10
+
+### Other
+
+- the first public tree of VanSpeak

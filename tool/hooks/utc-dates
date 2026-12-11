@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# utc-dates -- refuse a push whose new commits (or annotated tag) carry a time zone other than UTC (+0000).
+# A commit's author and committer dates keep the offset of the machine that made them, so a -0700 tells everyone where
+# its maintainer lives, and a pushed pull request head keeps it for good (refs/pull/N/head). The pre-push hook runs
+# this for each ref it pushes; anyone may run it by hand.
+#
+#   tool/hooks/utc-dates <tip> [<base>]
+#     tip   the pushed object: a commit, or an annotated tag (its tagger line is checked too)
+#     base  the remote's old commit for that ref; empty, all zeros or unknown here = the commits no remote branch has
+#   tool/hooks/utc-dates --all <rev>...
+#     the whole history: every commit reachable from any rev, and the tagger of every annotated tag among them. The
+#     release workflow runs this on main, every tag and each pull request's head before it tags or releases, so a
+#     commit GitHub itself dated in another zone (an API squash merge takes the caller's Time-Zone header) stops the
+#     release. It reads the raw objects (git log --date=raw), never the REST API, which rewrites every offset to Z.
+#
+# Exit 0: every date checked is +0000. 1: at least one is not (each listed, with the fix). 2: git could not answer.
+# The fix: commit with TZ=UTC in the environment (or GIT_AUTHOR_DATE and GIT_COMMITTER_DATE ending in +0000); to repair
+# commits already made, TZ=UTC git rebase --force-rebase --exec 'git commit --amend --no-edit --reset-author' <base>
+set -euo pipefail
+zero=0000000000000000000000000000000000000000
+bad=0
+
+# The tagger line of an annotated tag (a tag of a tag is followed down); other objects have none.
+check_tagger() {
+  local obj="$1" type tagger
+  type="$(git cat-file -t "$obj" 2>/dev/null)" || { echo "utc-dates: $obj is not an object here" >&2; exit 2; }
+  while [ "$type" = tag ]; do
+    tagger="$(git cat-file -p "$obj" | sed -n 's/^tagger .* \([-+][0-9]\{4\}\)$/\1/p' | head -1)"
+    if [ -n "$tagger" ] && [ "$tagger" != +0000 ]; then
+      echo "utc-dates: tag $(git describe --always "$obj" 2>/dev/null || echo "$obj"): tagger $tagger" >&2
+      bad=1
+    fi
+    obj="$(git cat-file -p "$obj" | sed -n 's/^object //p' | head -1)"
+    type="$(git cat-file -t "$obj" 2>/dev/null)" || break
+  done
+}
+
+if [ "${1:-}" = --all ]; then
+  shift
+  [ "$#" -ge 1 ] || { echo "usage: tool/hooks/utc-dates --all <rev>..." >&2; exit 2; }
+  commits=()
+  for rev in "$@"; do
+    obj="$(git rev-parse --verify -q "$rev")" || { echo "utc-dates: $rev is not an object here" >&2; exit 2; }
+    check_tagger "$obj"
+    c="$(git rev-parse --verify -q "$obj^{commit}")" && commits+=("$c")
+  done
+  [ "${#commits[@]}" -gt 0 ] || { [ "$bad" = 0 ] && exit 0; exit 1; }
+  range=("${commits[@]}")
+else
+  tip="${1:?usage: tool/hooks/utc-dates <tip> [<base>] | --all <rev>...}"
+  base="${2:-}"
+  check_tagger "$tip"
+  commit="$(git rev-parse --verify -q "$tip^{commit}")" || { [ "$bad" = 0 ] && exit 0; exit 1; } # a tag of a non-commit
+  if [ -n "$base" ] && [ "$base" != "$zero" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+    range=("$base..$commit")
+  else
+    range=("$commit" --not --remotes)
+  fi
+fi
+# %ad and %cd in raw form end with the offset: "<seconds> -0700".
+lines="$(git log --format='%h %ad %cd' --date=raw "${range[@]}")" || { echo "utc-dates: git log failed" >&2; exit 2; }
+while read -r sha _ author _ committer; do
+  [ -z "$sha" ] && continue
+  if [ "$author" != +0000 ] || [ "$committer" != +0000 ]; then
+    echo "utc-dates: commit $sha: author $author, committer $committer" >&2
+    bad=1
+  fi
+done <<< "$lines"
+
+if [ "$bad" != 0 ]; then
+  cat >&2 <<'EOF'
+utc-dates: refused. Every commit and tag pushed here is dated in UTC (+0000), so its time zone says nothing about
+where it was made. Commit with TZ=UTC in the environment; to repair commits already made:
+  TZ=UTC git rebase --force-rebase --exec 'git commit --amend --no-edit --reset-author' <base>
+EOF
+  exit 1
+fi

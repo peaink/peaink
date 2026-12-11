@@ -1,0 +1,11 @@
+# The local gate's projects (moon, https://moonrepo.dev; versions in .prototools). Every task also runs on its own:
+# CONTRIBUTING.md lists the plain commands. Tagged dictation-gate, so `tool/gate smoke|release` runs them all.
+projects:
+  inkwire: '.'
+  inkwire-core: 'crates/core'
+  inkwire-mac: 'crates/mac'
+  inkwire-win: 'crates/inkwire'
+
+vcs:
+  client: 'git'
+  defaultBranch: 'main'

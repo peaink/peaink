@@ -1,0 +1,10 @@
+{
+  "name": "winget-fork-push",
+  "description": "Push the first winget-pkgs listing's branch to vanjobbers/winget-pkgs (release/winget-first-listing.ts push). Fine-grained, this fork only: it cannot open the pull request upstream, which is done in the web UI. Injected as GH_TOKEN via vault run.",
+  "owner": "vanjobbers",
+  "expiration": 7,
+  "repositoryAccess": { "mode": "selected", "repos": ["vanjobbers/winget-pkgs"] },
+  "permissions": {
+    "repository": { "Contents": "write" }
+  }
+}

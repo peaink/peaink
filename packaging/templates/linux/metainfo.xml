@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Rendered by release/channels.ts. AppStream metadata, read by GNOME Software and KDE Discover from the .deb and .rpm. -->
+<component type="desktop-application">
+  <id>{{app_id}}</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>{{licence}}</project_license>
+  <name>{{name}}</name>
+  <summary>{{summary}}</summary>
+  <developer id="{{vendor_rdns}}">
+    <name>{{publisher}}</name>
+  </developer>
+  <description>
+    <p>Press a key, speak, and the text is typed where you are writing. You choose the speech engine: a cloud service with your own key, a model on this computer, or another route.</p>
+  </description>
+  <launchable type="desktop-id">{{app_id}}.desktop</launchable>
+  <url type="homepage">{{homepage}}</url>
+  <url type="bugtracker">https://github.com/{{owner}}/{{repo}}/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="{{VERSION}}" date="{{DATE}}">
+      <url type="details">https://github.com/{{owner}}/{{repo}}/releases/tag/{{TAG:linux}}</url>
+    </release>
+  </releases>
+</component>

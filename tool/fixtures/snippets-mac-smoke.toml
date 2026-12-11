@@ -1,0 +1,29 @@
+schema = 1
+
+# Synthetic, PII-free table for the Mac's end-to-end snippet check and tool/test-recognizer.sh.
+[mac]
+apps = ["com.mitchellh.ghostty", "com.stablyai.orca"]
+skip_origins = ["btt"]
+
+[[snippet]]
+trigger = 'zqw1'
+match = "word"
+text = 'SMOKE WORD'
+
+[[snippet]]
+trigger = 'zqi1'
+text = '''
+smoke line one
+smoke line two'''
+
+[[snippet]]
+trigger = 'zqt1'
+[[snippet.step]]
+type = '''
+typed one
+typed two'''
+
+[[snippet]]
+trigger = 'zqb1'
+origin = 'btt:00000000'
+text = 'SHOULD NOT APPEAR'

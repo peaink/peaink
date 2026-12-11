@@ -1,0 +1,50 @@
+# Synthetic, PII-free table for the matcher vectors (tool/test-recognizer.sh).
+schema = 1
+
+[mac]
+apps = ["com.mitchellh.ghostty"]
+skip_origins = ["btt"]
+
+[[snippet]]
+trigger = 'git'
+quiet = 0.6
+text = 'SYNTH-GIT'
+
+[[snippet]]
+trigger = 'git-'
+quiet = 0.6
+text = 'SYNTH-GIT-DASH'
+
+[[snippet]]
+trigger = 'auq'
+text = 'SYNTH-AUQ'
+
+[[snippet]]
+trigger = 'lea '
+erase = 2
+text = 'SYNTH-TRAILING-SPACE'
+
+[[snippet]]
+trigger = 'AWS'
+text = 'SYNTH-CAPS'
+
+[[snippet]]
+trigger = '$sell'
+apple = true
+text = 'SYNTH-SELL'
+
+[[snippet]]
+trigger = 'rc'
+apple = true
+text = 'SYNTH-RC'
+
+[[snippet]]
+trigger = 'e.g.'
+apple = true
+text = 'for example'
+
+[[snippet]]
+trigger = 'appleonly'
+apple = true
+expand = false
+text = 'never expanded by the bridge'

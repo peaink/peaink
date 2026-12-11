@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "privacy-check/snippets.schema.json",
+  "title": "Snippets template (snippets.toml shape): the text expander's table",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "mac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skip_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "elsewhere": {
+          "type": "string"
+        }
+      }
+    },
+    "snippet": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "trigger"
+        ],
+        "properties": {
+          "trigger": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string"
+          },
+          "quiet": {
+            "type": "number",
+            "minimum": 0
+          },
+          "erase": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "origin": {
+            "type": "string"
+          },
+          "match": {
+            "enum": [
+              "word",
+              "immediate"
+            ]
+          },
+          "expand": {
+            "type": "boolean"
+          },
+          "apple": {
+            "type": "boolean"
+          },
+          "step": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "paste": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "delay": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "version": {
+      "const": 1
+    }
+  },
+  "description": "A template's version is schema = 1 or its alias version = 1 (crates/core/src/layers.rs); fields follow layers.rs's ListSpec."
+}

@@ -1,0 +1,4 @@
+/target
+node_modules/
+# packaging/windows/build.sh writes the release binary and its build.json here (--out DIR overrides)
+/packaging/windows/dist/

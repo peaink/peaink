@@ -1,0 +1,14 @@
+{
+  "name": "peaink",
+  "url": "https://github.com/peaink/peaink",
+  "description": "The repository's own bot: commits, pull requests and merges after the local gates, and the release tag (release-plz).",
+  "public": false,
+  "hook_attributes": { "url": "https://github.com/peaink/peaink", "active": false },
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "workflows": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# pre-push -- every commit (and annotated tag) the push adds dated in UTC (tool/hooks/utc-dates), then the privacy check
+# over the whole tree of every commit pushed as a branch tip, with the messages of the commits the push adds
+# (CONTRIBUTING.md). Enable once per clone: git config core.hooksPath tool/hooks
+# git gives one line per ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+zero=0000000000000000000000000000000000000000
+msg="$(mktemp)"; trap 'rm -f "$msg"' EXIT
+rc=0
+while read -r _ local_sha _ remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue # a deletion pushes no content
+  tool/hooks/utc-dates "$local_sha" "$remote_sha" || { rc=1; continue; }
+  # The commits this push adds: for a new branch, those no remote branch has yet.
+  if [ "$remote_sha" = "$zero" ]; then git log --format=%B "$local_sha" --not --remotes > "$msg"
+  else git log --format=%B "$remote_sha..$local_sha" > "$msg"; fi
+  tool/privacy-check --rev "$local_sha" --commit-message "$msg" || rc=$?
+done
+exit "$rc"

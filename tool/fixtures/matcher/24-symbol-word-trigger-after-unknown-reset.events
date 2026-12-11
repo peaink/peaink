@@ -1,0 +1,8 @@
+# A word trigger that begins with a symbol fires even where the position is
+# unknown (Escape, Ctrl+C, an arrow): the symbol marks its own word start
+# (2026-10-30: `@c` typed right after Escape in Claude Code never fired).
+# Escape is keycode 53; an arrow (123) and a Cmd chord behave the same.
+0 key 53
+100 type $sell 
+300 key 123
+400 type $sell 

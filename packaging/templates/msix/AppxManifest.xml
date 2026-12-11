@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rendered by release/channels.ts into the MSIX layout (release/build-windows.sh msix-layout); packed by makeappx on
+     Windows (release/msix.ps1) and submitted to the Microsoft Store, which re-signs it (packaging/channels.toml
+     [channels.msstore]). Identity Name and Publisher are the ones Partner Center assigns when the app's name is reserved
+     (one-time setup, release/infra/README.md); the Store refuses a package whose identity differs. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 desktop rescap">
+  <Identity Name="{{msstore_identity_name}}" Publisher="{{msstore_publisher}}" Version="{{VERSION}}.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>{{name}}</DisplayName>
+    <PublisherDisplayName>{{publisher}}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="App" Executable="{{id_name}}.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="{{name}}" Description="{{summary}}" BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="{{id_name}}.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="{{id_name}}" Enabled="true" DisplayName="{{name}}" />
+        </desktop:Extension>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="{{id_name}}.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="{{id_name}}.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <DeviceCapability Name="microphone" />
+  </Capabilities>
+</Package>

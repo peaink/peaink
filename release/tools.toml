@@ -1,0 +1,76 @@
+# tools.toml: every outside tool the release downloads, pinned by version and SHA-256 (or by commit for a source build).
+# SSoT-OK: these are outside tools' versions, pinned on purpose; the product's own version is Cargo.toml's.
+#
+# Read by release/tool.sh (`bash release/tool.sh install <name>... --dir <bin>`), which the workflow and the local
+# rehearsal both run, so CI and the proof use the same bytes. A download whose SHA-256 differs is refused. To move a pin:
+# change version, url and sha256 together (`bash release/tool.sh hash <name>` prints the new file's SHA-256), and run the
+# rehearsal (release/README.md § Proving it locally).
+#
+# IN scope: tools downloaded as release files or built from a pinned commit. OUT of scope: Ubuntu packages (apt, listed
+# in release/tool.sh `apt`), the Rust toolchains (pinned in linux/build-static.sh and packaging/windows/build.sh), and
+# GitHub Actions (pinned by commit in .github/workflows/release.yml).
+
+# nfpm writes the .deb and the .rpm from one configuration (packaging/templates/linux/nfpm.yaml).
+[nfpm]
+version = "2.49.0"
+url = "https://github.com/goreleaser/nfpm/releases/download/v{version}/nfpm_{version}_Linux_{arch}.tar.gz"
+arch = { x86_64 = "x86_64", aarch64 = "arm64" }
+sha256 = { x86_64 = "2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7", aarch64 = "d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c" }
+bin = "nfpm"
+
+# release-plz opens the release pull request and pushes the tag (release-plz.toml).
+[release-plz]
+version = "0.4.3"
+url = "https://github.com/release-plz/release-plz/releases/download/release-plz-v{version}/release-plz-{arch}-unknown-linux-gnu.tar.gz"
+arch = { x86_64 = "x86_64", aarch64 = "aarch64" }
+sha256 = { x86_64 = "f4b0cc404cd9a58cd1b33f49e439bba65186773f63e323ea47f3ea57e557a3d3", aarch64 = "2cde0ccd8355abb8f710f0173d37fcd2eb216d6d91d81cf340ca6c047a9119c9" }
+bin = "release-plz"
+
+# The Microsoft Store developer CLI submits the MSIX (the Store signs it).
+[msstore]
+version = "0.4.4"
+url = "https://github.com/microsoft/msstore-cli/releases/download/v{version}/MSStoreCLI-linux-{arch}.tar.gz"
+arch = { x86_64 = "x64" }
+sha256 = { x86_64 = "8c1283643530afede36d935c532e252dd69240d30432775794ad1598bce3c162" }
+bin = "msstore"
+
+# Node.js runs wrangler (Node 22.12 or later), which serves the signer Worker on the loopback interface for a dry run
+# (release/signer-local.sh); only the node binary is taken from the archive.
+[node]
+version = "26.14.0"
+url = "https://nodejs.org/dist/v{version}/node-v{version}-linux-{arch}.tar.gz"
+arch = { x86_64 = "x64", aarch64 = "arm64" }
+sha256 = { x86_64 = "a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c", aarch64 = "206121672327663b8b41d73a3a72bd412f4e5d336aad55cbdb3abe4af06787c7" }
+bin = "node"
+
+# rcodesign signs the Mac bundle on Linux through PKCS#11. The pkcs11 feature is on main but in no release yet
+# (0.29.0 predates it), so it is built from this commit with the lock file it carries.
+[rcodesign]
+git = "https://github.com/indygreg/apple-platform-rs"
+rev = "0ebbd2ef3b96d5adccc30b1cad4deea38cd735c4"
+package = "apple-codesign"
+features = ["pkcs11"]
+bin = "rcodesign"
+
+# The privacy check (tool/privacy-check) runs on the commit a release is made from: gitleaks and trufflehog scan it,
+# and uv runs detect-secrets at the version tool/privacy/policy.toml pins.
+[gitleaks]
+version = "8.30.1"
+url = "https://github.com/gitleaks/gitleaks/releases/download/v{version}/gitleaks_{version}_linux_{arch}.tar.gz"
+arch = { x86_64 = "x64" }
+sha256 = { x86_64 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" }
+bin = "gitleaks"
+
+[trufflehog]
+version = "3.100.1"
+url = "https://github.com/trufflesecurity/trufflehog/releases/download/v{version}/trufflehog_{version}_linux_{arch}.tar.gz"
+arch = { x86_64 = "amd64" }
+sha256 = { x86_64 = "b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69" }
+bin = "trufflehog"
+
+[uv]
+version = "0.13.12"
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-{arch}-unknown-linux-gnu.tar.gz"
+arch = { x86_64 = "x86_64" }
+sha256 = { x86_64 = "0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee" }
+bin = "uv"

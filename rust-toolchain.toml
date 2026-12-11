@@ -1,0 +1,11 @@
+# The Rust compiler for every build in this workspace (2026-12-03): the Mac shell (tool/build.sh, packaging/mac/bundle.sh,
+# the release workflow's build-mac job, which had used whatever rustc the runner carried), the gates' tests, the scratch
+# machine's builds and every worker's cargo run anywhere inside inkwire/. rustup reads this file; RUSTUP_TOOLCHAIN in
+# the environment wins over it, which is how linux/build-static.sh and packaging/windows/build.sh hold their own pins.
+# Those two pins and this channel are one version: release/pins.sh refuses to print when they differ, and
+# release/pins.test.ts (inkwire:release-check) fails. Bumping it is a commit of its own and changes every shipped binary.
+# No targets here: each build script checks for its target and names the `rustup target add` it needs, so a Linux host
+# never downloads the Mac's or Windows' standard library for nothing.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

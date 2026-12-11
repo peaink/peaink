@@ -1,0 +1,50 @@
+[package]
+name = "dictation-core"
+version.workspace = true
+edition = "2021"
+description = "Inkwire's shared logic, one implementation for every system: a Rust dependency of the Mac, Windows and Linux binaries"
+publish = false
+
+# A plain library (rlib) for the binaries (../inkwire, ../mac), which depend on it by path. Until
+# 2026-11-30 it was also built as a static library with a C interface (src/ffi.rs, build-mac.sh) for
+# the Swift bridge; both are at tag inkwire-mac/v6.1.0.
+
+[features]
+# The Ogg Opus upload (src/opus.rs): pure Rust, no C, no dependencies of its own. The inkwire
+# and Mac binaries turn it on.
+opus = ["dep:opus-pure"]
+# The OpenAI-compatible speech endpoint Orca's microphone uses (src/speech_server.rs, Unix only): the Mac shell and the
+# Linux binary turn it on; the Windows binary and inkwire-linux's library do not compile it.
+speech-server = ["dep:libc"]
+
+[dependencies]
+# One workspace, one Cargo.lock (../../Cargo.lock): the Mac's library and the binary build
+# this crate from the same crates, versions and features (a different TOML parser would be a
+# different custom spelling).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+sha2 = "0.10"
+strsim = "0.11"
+unicode-normalization = "0.1"
+# The display name's length in visible characters (extended grapheme clusters, UAX #29): src/display_name.rs.
+unicode-segmentation = "1"
+# JWT claims (the access token's expiry, the account an id token names): src/chatgpt/.
+base64 = "0.23"
+# The Ogg Opus upload (feature opus): BSD-3-Clause, pure Rust, byte-exact with libopus 1.6.1.
+opus-pure = { version = "0.2", optional = true }
+# The thank-you forms' scan (src/voice_send.rs): the regex crate's own substring search.
+memchr = "2"
+
+# The speech endpoint's staged upload, read mapped (mmap: file pages, never the whole body on the heap): feature
+# speech-server, Unix only. Both binaries that turn it on link libc already.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+# Only the equivalence test of src/double_metaphone.rs: our Double Metaphone (2026-12-08) must give
+# the codes of the crate it replaced on every dictionary word. Never in a shipped build.
+rphonetic = "4"
+# The oracle the hand-written matchers of src/unicode_props.rs and src/voice_send.rs are checked against: the same
+# version and features the Mac binary used before they were written by hand, so the tests compare against what shipped.
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }

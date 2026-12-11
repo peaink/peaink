@@ -1,0 +1,14 @@
+# trufflehog.yaml -- the privacy check's trufflehog custom detectors: narrow regexes for what trufflehog's own
+# detectors do not look for, a second opinion on the template layer.
+# Run with verification off: a custom detector here has no verifier, and nothing is ever sent anywhere.
+detectors:
+  - name: PrivacyHomePath
+    keywords: ["/Users/", "/home/", "\\Users\\"]
+    regex:
+      path: '(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9][A-Za-z0-9._-]+)'
+    exclude_regexes_match:
+      - '(?:/Users/|/home/|\\Users\\{1,2})(?:example(?:-[a-z]+)?|Shared|Public|Default)$'
+  - name: PrivacyTailnetHost
+    keywords: [".net"] # the prefilter: the regex then wants the tailnet suffix
+    regex:
+      host: '\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b'

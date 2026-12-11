@@ -1,0 +1,22 @@
+# hotkeys.toml -- global hotkeys that run a command (the Mac).
+#
+# This file is an example and also the built-in default: the app compiles these exact bytes in.
+# The built-in hotkey below is disabled, so nothing is registered until you add your own. Yours
+# go in hotkeys.toml in the settings folder (`dictation config path` prints it): a [[hotkey]]
+# with the same id as a built-in one replaces it (set `enabled = true` there to use this one), a
+# new id adds one. `dictation hotkeys lint` checks a file.
+#
+# A save re-registers the hotkeys at once. A save that does not parse, a file that disappears, or
+# one that leaves no hotkeys keeps the ones already registered and logs why; to turn every hotkey
+# off, empty the file and restart the app. A chord another app already holds is reported in the
+# log as FAILED (the others still register), and a chord used twice in this file is refused.
+# Hotkeys that run commands are the Mac's; on Windows and Linux the app's own keys are set as
+# described in README.md ("Keys on each system").
+schema = 1
+
+[[hotkey]]
+id = "open-terminal"
+name = "Open or focus Terminal"
+keys = "ctrl+opt+cmd+t"
+enabled = false
+run = ["/usr/bin/open", "-a", "Terminal"]

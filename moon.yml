@@ -1,0 +1,491 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+# inkwire -- the Mac app's black-box suites, the conformance and release checks: everything here runs on one Mac with
+# nothing but this checkout (no other machine, no account, no network beyond 127.0.0.1).
+#
+# WHY THIS PROJECT JOINED THE GATE (2026-09-17)
+# The bridge spent nearly four months silently delivering nothing: the transcript store it read was migrated and
+# frozen, and this binary kept querying the frozen table, which still existed and still answered. Nothing errored.
+# Nothing was tested. The only observable was an absence, and an absence of dictation is indistinguishable from a
+# person who is not dictating. The same day, a deploy was found writing a binary that was not the one running, and a
+# scheduler enqueueing work onto a queue nobody drained. All three were "reported success while doing nothing", and
+# all three are now assertable.
+#
+#   smoke  -- every commit; check -- before a release (smoke plus the suites long on purpose).
+# Tagged `dictation-gate`: tool/gate runs smoke or check in every project with that tag.
+layer: 'application'
+language: 'bash'
+tags: ['lang/rust', 'layer/tooling', 'dictation-gate']
+
+tasks:
+  build:
+    # The Rust Mac shell (inkwire-mac) staged as .build/release/dictation, stamped with the time the
+    # build STARTED (tool/build.sh says why; a deploy runs the same script).
+    script: 'bash tool/build.sh'
+    options:
+      cache: false
+
+  # The four-marker grammar that decides whether a transcript is typed into a
+  # remote shell. Pure: runs against crafted fixture logs.
+  test-pointer-grammar:
+    script: 'bash tool/test-pointer-grammar.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The diagnostic helpers must keep compiling, or they are not there when the
+  # next incident needs them. taplist in particular is what turned an hour of
+  # competing hypotheses into one call.
+  compile-tools:
+    script: 'bash tool/compile-tools.sh'
+    options:
+      cache: false
+
+  # The snippet SSoT (snippets.toml) and its reconcile into Apple's Text
+  # Replacements: schema rules, byte-exact import, every three-way plan class,
+  # apply/idempotence/removal cap. Hermetic: a throwaway Apple-shaped DB and the
+  # fixture write backend; the real library is never touched.
+  test-snippets-reconcile:
+    script: 'bash tool/test-snippets-reconcile.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The generated sway insert script, executed locally against logging stubs
+  # for swaymsg/tmux/wtype/wl-copy/wl-paste/ps: tier choice, compare-then-
+  # restore, and every refusal path -- without touching a real host.
+  test-remote-script:
+    script: 'bash tool/test-remote-script.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The snippet matcher the HID tap drives, fed fixture input streams: quiet
+  # period, longest match, word triggers, BackSpace, resets, and real keycodes
+  # through the current keyboard layout (skipped on a non-US layout).
+  test-recognizer:
+    script: 'bash tool/test-recognizer.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The incremental Synergy log tail that arms the sway mirror only while the
+  # pointer is on sway: markers, noise, server restart, log rotation.
+  test-pointer-watch:
+    script: 'bash tool/test-pointer-watch.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The shipped example snippets.toml (the built-in defaults, examples/) parses and validates. A device's own files
+  # live in its settings folder, which `dictation config check` checks.
+  check-snippets-file:
+    script: './.build/release/dictation snippets lint --file examples/snippets.toml'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # Every event-tap callback must return the event balanced (passUnretained):
+  # passRetained leaked one CGEvent per keystroke for the life of the bridge.
+  test-tap-retain:
+    script: 'bash tool/test-tap-retain.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The main thread never waits on CoreAudio (a hung recorder start is bounded), and the tap
+  # watchdog re-enables a tap macOS disabled while it was blocked (2026-11-29).
+  test-recorder-gate:
+    script: 'bash tool/test-recorder-gate.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # Probes never fall through into the daemon; the entry run loop drains the
+  # main dispatch queue.
+  test-entry:
+    script: 'bash tool/test-entry.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # hotkeys.toml grammar, and the shipped binary's system-hotkey registration
+  # fired by chords another process posts at HID (all four modifiers + J/K). The 10
+  # posted-chord checks run only when the Mac is unlocked and the person idle >= 600 s,
+  # into a throwaway TextEdit window, stopped by real input (tool/lib/live-keys-gate.sh);
+  # otherwise one SKIP says why, and the suite still passes.
+  test-hotkeys:
+    script: 'bash tool/test-hotkeys.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The opt-in lane for the same 10 checks: exit 10 unless all of them ran (skipped or
+  # aborted), so an unattended caller (a deploy, after validate-live) knows. NOT in check.
+  test-hotkeys-live:
+    script: 'bash tool/test-hotkeys.sh'
+    deps: ['~:build']
+    env:
+      DICTATION_TEST_LIVE_KEYS: 'require'
+    options:
+      cache: false
+      runInCI: false
+
+  # When a test may post key chords (tool/lib/live-keys-gate.sh): the rule's decisions,
+  # the person's idle clock across harness posts, and test-hotkeys' skip path. Posts nothing.
+  test-live-keys-gate:
+    script: 'bash tool/test-live-keys-gate.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The left-⌥⌥ ChatGPT dictation (ChatGPTDictation.swift): the double-tap
+  # state machine's vectors, then `dictation gpt-dictate` against a local fake
+  # of OpenAI's token service and transcribe endpoint (refresh, write-back,
+  # 401 retry, refused refresh, empty text, exit codes). Needs bun.
+  # Smoke: all but the 23-minute cases (DICTATION_TEST_LONG=0, 23 s); those are test-gpt-dictate-long, in check only.
+  test-gpt-dictate:
+    script: 'bash tool/test-gpt-dictate.sh'
+    deps: ['~:build']
+    env: { DICTATION_TEST_LONG: '0' }
+    options:
+      cache: false
+      priority: 'high'   # long: start first (see test-dictation-settle)
+  test-gpt-dictate-long:
+    script: 'bash tool/test-gpt-dictate.sh'
+    deps: ['~:build']
+    env: { DICTATION_TEST_LONG: 'only' }
+    options:
+      cache: false
+      priority: 'high'
+
+  # The double tap: the Mac bridge's Swift detector and dictation-core's port (what the Linux build
+  # runs, through crates/linux/src/taps.rs) fire on the same random key sequences.
+  test-double-tap-parity:
+    script: 'bun tool/double-tap-parity.ts --n 400'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # Orca IDE's microphone endpoint (OrcaSpeechEndpoint.swift): Orca's request shapes
+  # (setup probe, recording, errors) against the shipped binary and a local fake.
+  test-orca-speech:
+    script: 'bash tool/test-orca-speech.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # `dictation --transcribe-file <audio>`, file transcription: MKV/FLAC in, 16 kHz mono WAV uploaded, one JSON line out, every
+  # exit code, raw unless --custom-spelling, no audio copy left (even on SIGTERM).
+  # Against the local fake of OpenAI; needs bun and ffmpeg.
+  # Smoke: all but the 25-minute file (DICTATION_TEST_LONG=0, 10 s); that file is test-transcribe-file-long, in check
+  # only. The SIGTERM-during-decoding case (#176) stays in smoke.
+  test-transcribe-file:
+    script: 'bash tool/test-transcribe-file.sh'
+    deps: ['~:build']
+    env: { DICTATION_TEST_LONG: '0' }
+    options:
+      cache: false
+      priority: 'high'   # long: start first (see test-dictation-settle)
+  test-transcribe-file-long:
+    script: 'bash tool/test-transcribe-file.sh'
+    deps: ['~:build']
+    env: { DICTATION_TEST_LONG: 'only' }
+    options:
+      cache: false
+      priority: 'high'
+
+  # The long-recording joiner (ChunkJoin.swift) on hand-made chunks: a shared
+  # overlap spliced once, Chinese without added spaces, a weak seam keeping both
+  # halves, plain cuts, argument order, and parity with the Bun prototype.
+  test-chunk-join:
+    script: 'bash tool/test-chunk-join.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  test-custom-spelling:
+    script: 'bash tool/test-custom-spelling.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The custom spelling as the retired Swift matcher behaved: 8,000 golden records it wrote,
+  # replayed through this binary (dictation-core behind the C interface), 0 differences.
+  conformance:
+    script: 'bun crates/core/conformance/custom-spelling.ts check --bin .build/release/dictation'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The shipped example custom-spelling.toml lints (a device's own: `dictation config check`).
+  check-custom-spelling-file:
+    script: './.build/release/dictation custom-spelling lint --file examples/custom-spelling.toml'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The shipped example polish.toml lints (templates and models for the ChatGPT polish step).
+  check-polish-file:
+    script: './.build/release/dictation polish lint --file examples/polish.toml'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The switch files (snippets-sway, voice-send) apply the moment they are written:
+  # in-place writes, atomic replaces, deletes and re-creates.
+  test-switch-files:
+    script: 'bash tool/test-switch-files.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The in-process process table answers exactly as `pgrep -x` did (any user's
+  # processes, with start times), so the bridge never spawns pgrep again.
+  test-proc:
+    script: 'bash tool/test-proc.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The TigerVNC branch fails fast against an unreachable daemon and picks the
+  # right fallback (osascript for typeable ASCII, the clipboard otherwise).
+  test-vnc-path:
+    script: 'bash tool/test-vnc-path.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # Voice-send: the "thank you means send" matcher and verdict through the
+  # shipped binary (--probe-voice-send-match): every closing form that sends,
+  # and mid-text thanks, causal "thanks to", not-mic and off that do not.
+  # Voice-send memory budget: matcher, verdict and takeover create/cancel at
+  # 20,000 and 60,000 runs; absolute growth and growth-with-work both bounded.
+  test-memory-budget:
+    script: 'bash tool/test-memory-budget.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # Clipboard keeper: an 8K image on a private pasteboard costs the bridge at
+  # most 8 MB after a delivery and 16 MB at peak, comes back byte-identical, and
+  # survives a dead or killed bridge; a short-text save takes at most 10 ms.
+  test-clipboard-keeper:
+    script: 'bash tool/test-clipboard-keeper.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # ChatGPT dictation memory: ten dictations' layers against the local fake;
+  # warm-up <= 24 MB once, then <= 1 MB growth over dictations 2..10.
+  test-gpt-memory:
+    script: 'bash tool/test-gpt-memory.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+      priority: 'high'   # long: start first (see test-dictation-settle)
+
+  # The pill's cancel control at every stage before the paste (item 473): nothing uploaded while recording, the
+  # request in flight closed while transcribing or polishing, nothing pasted, nothing left, memory back to idle.
+  test-cancel:
+    script: 'bash tool/test-cancel.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+      priority: 'high'   # about a minute of waiting on purpose: start first (see test-dictation-settle)
+
+  # After a dictation the footprint returns to within 2 MB of the rest before it (two dictations
+  # against the local fake, the idle pill shown between them); the meter rides the recorder's buffers.
+  test-dictation-settle:
+    script: 'bash tool/test-dictation-settle.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+      # The longest suites start first: moon starts tasks in priority order, so the gate's wall time is the longest
+      # suite plus the build, not that plus whatever queued ahead of it (it started 28 s in before this, 2026-11-29).
+      # Not a guarantee: with the shell's MOON_CONCURRENCY=6 it still started 21 s in on one of two runs.
+      priority: 'critical'
+  # The display name: dictation display-name's rules, the resident's live reload, the pill's name,
+  # hover hint, rename field (its own process) and a dictation start closing it (the pill shows).
+  test-display-name:
+    script: 'bash tool/test-display-name.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # [pill] placement (item 184): the real pill in front and behind a throwaway window, its level and stacking read
+  # from CGWindowList outside the app, a screenshot of each (DICTATION_TEST_SHOTS keeps them).
+  test-pill-placement:
+    script: 'bash tool/test-pill-placement.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The settings folder (dictation-core layers, 2026-12-01): a fresh folder on the built-in defaults, the checkout's
+  # own customizations byte-identical three ways (environment overrides, config adopt, config adopt --copy), adopt's
+  # refusals and revert, the merge rules and file:line:column problems, all through the shipped binary.
+  test-settings-folder:
+    script: 'bash tool/test-settings-folder.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+  # Device profiles on the Mac (item 474, crates/mac/src/mac/devices.rs) through --probe-devices: no HID manager without
+  # an enabled profile or for the catalog in a test run, the manager's cost, one press one action, another device never
+  # bound, a remap, 1,000 values with no growth. A made-up vendor id: no real device is ever opened.
+  test-device-profiles:
+    script: 'bash tool/test-device-profiles.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The public starter-settings template (examples/starter-settings/, 2026-12-02): examples only, clean as a settings
+  # folder, schemas equal to `add --schema`, a .gitignore that keeps per-computer and app-written files out, and
+  # `dictation add` committing and pushing in a clone of it.
+  test-starter-settings:
+    script: 'bash tool/test-starter-settings.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The settings folder's live reload (2026-12-01): one watch, a quiet time, one reload per save under 400 ms for vim,
+  # sed -i, mv, git checkout and a 1000-write burst; a broken file keeps the last good table; config.toml's [builtin]
+  # and [files] (the watch moves to the folder named); a touch without a change reloads nothing.
+  test-settings-reload:
+    script: 'bash tool/test-settings-reload.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # A reload of hotkeys.toml never leaves nothing (2026-12-02: a removed worktree registered "none" for two hours):
+  # a broken, emptied, all-disabled or deleted file keeps the live hotkeys; an ordinary change still applies; the
+  # registry carries a "failed" list. A scratch resident on F18/F19 Hyper chords; no key posted.
+  test-hotkeys-last-good:
+    script: 'bash tool/test-hotkeys-last-good.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # Item 173 (2026-12-03): while an app holds Secure Event Input, macOS types an Option-only chord's character
+  # instead of firing its hotkey (Option+S typed ß under Chrome's hold). The resident logs who holds it and which
+  # chords it silences, and a Darwin notification per entry presses it without the chord (Karabiner's forward).
+  # A scratch resident; Secure Input held by a compiled helper when nobody else holds it; no key posted.
+  test-hotkeys-secure-input:
+    script: 'bash tool/test-hotkeys-secure-input.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # No Mac test or gate writes into the live bridge's folders (2026-12-01: a Mac's switch was refused because
+  # they had): every suite that runs the binary sources tool/lib/test-scratch.sh or has a HOME of its own, names no
+  # live folder, and the binary under a test stops (exit 78) at a live folder instead of writing it.
+  test-scratch-folders:
+    script: 'bash tool/test-scratch-folders.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  test-voice-send:
+    script: 'bash tool/test-voice-send.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  # The app bundle the Homebrew cask installs (packaging/mac/bundle.sh): its plists, signature inputs, refusals and the
+  # cask's postflight script, from the staged binary (no build of its own); the bundle's executable runs only --version.
+  test-app-bundle:
+    script: 'bash tool/test-app-bundle.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
+  test-env-alias:
+    script: 'bash tool/lib/test-env.sh && bun test tool/lib/env.test.ts'
+    inputs: ['tool/lib/env.sh', 'tool/lib/env.ts', 'tool/lib/env.test.ts', 'tool/lib/test-env.sh']
+
+  # The product's one version (release/README.md § Versioning): every workspace member is in release-plz.toml's
+  # version group and inherits [workspace.package] version, and the checks themselves are tested. The release signer
+  # (release/signer/README.md): its packages from the lock, every refused token (bun test), its types (TypeScript 7),
+  # and the PKCS#11 module's tests (cargo, its own lock). The end-to-end proof is release/rehearse-signing.sh. The three
+  # Rust pins (rust-toolchain.toml, linux/build-static.sh, packaging/windows/build.sh) are one version: release/pins.test.ts.
+  release-check:
+    script: 'bun install --frozen-lockfile --cwd release/signer >/dev/null && bun release/check.ts members && bun test release/ packaging/windows/ && release/signer/node_modules/.bin/tsc --noEmit -p release/signer && tool/cargo-fast test --locked --quiet --manifest-path release/signer/pkcs11/Cargo.toml'
+    inputs: ['release/**/*', 'packaging/windows/*.ts', 'packaging/windows/build.sh', 'packaging/templates/**/*', 'packaging/channels.toml', 'examples/devices.toml', 'linux/build-static.sh', 'rust-toolchain.toml', 'release-plz.toml', 'Cargo.toml', 'crates/*/Cargo.toml', 'tool/*/Cargo.toml', '!release/signer/node_modules/**', '!release/signer/pkcs11/target/**']
+
+  # The device profiles' Linux remap (item 474) on the kernel's real HID path, in a throwaway QEMU arm64 VM (Ubuntu
+  # 26.04's cloud image, Apple's hypervisor): the hwdb file release/device-hwdb.ts makes from examples/devices.toml,
+  # installed and removed by the packages' hwdb-update.sh, turns a 2CA3:4011 uhid device's Volume Increment into
+  # KEY_PROG1 and leaves another device's Volume Up alone. Not in check: it boots a VM (about a minute once the image
+  # is cached) and needs qemu; run it after a change to the catalog, the generator or the packages' scripts.
+  test-hwdb-remap-vm:
+    script: 'bash linux/test/hwdb-remap-vm.sh'
+    inputs: ['linux/test/hwdb-remap-vm.sh', 'linux/test/hwdb-remap/*', 'release/device-hwdb.ts', 'examples/devices.toml', 'packaging/templates/linux/hwdb-update.sh']
+    options:
+      cache: false
+      runInCI: false
+
+  # The privacy check (tool/privacy/check.ts, CONTRIBUTING.md): its libraries from the lock, then a clean tree, a
+  # template value, a secret, a binary, the maintainers' exact-match layer, a commit message, --staged and --rev, and
+  # the pre-push hook refusing a push. Needs gitleaks, trufflehog and uv.
+  privacy-test:
+    script: 'bun install --frozen-lockfile --silent --cwd tool/privacy && bun test tool/privacy/'
+    inputs: ['tool/privacy/**/*', 'tool/privacy-check', 'tool/hooks/*', 'tool/lib/brand.ts', '!tool/privacy/node_modules/**']
+
+  # Two tiers (2026-11-29, owner: "split slow end-to-end tests into a fast smoke tier and a full release tier"):
+  #   smoke -- every commit: every suite except the two whose length is the time they measure over, and without the
+  #            23- and 25-minute recordings of test-gpt-dictate and test-transcribe-file (2026-11-29, P3 and P4);
+  #   check -- the full set, unchanged (smoke plus those two and the long recordings as test-*-long): before a
+  #            release, a deploy or a change to what they measure, and still what `moon run :check` runs.
+  # The two are 98 s and 38 s of resting and repeating on purpose (test-dictation-settle: two dictations each
+  # followed by 15 s at rest, 30 s until P1 of 2026-11-29; test-gpt-memory: ten dictations' layers and the pill on screen for about 30 s), and
+  # every other suite finishes inside test-gpt-dictate's 40 s. Times per task: `bun tool/gate-time.ts report`.
+  smoke:
+    deps:
+      - '~:check-snippets-file'
+      - '~:check-custom-spelling-file'
+      - '~:check-polish-file'
+      - '~:test-env-alias'
+      - '~:release-check'
+      - '~:privacy-test'
+      - '~:test-app-bundle'
+      - '~:test-pointer-grammar'
+      - '~:compile-tools'
+      - '~:test-snippets-reconcile'
+      - '~:test-remote-script'
+      - '~:test-recognizer'
+      - '~:test-pointer-watch'
+      - '~:test-tap-retain'
+      - '~:test-recorder-gate'
+      - '~:test-entry'
+      - '~:test-hotkeys'
+      - '~:test-live-keys-gate'
+      - '~:test-switch-files'
+      - '~:test-proc'
+      - '~:test-vnc-path'
+      - '~:test-voice-send'
+      - '~:test-memory-budget'
+      - '~:test-clipboard-keeper'
+      - '~:test-display-name'
+      - '~:test-pill-placement'
+      - '~:test-settings-folder'
+      - '~:test-device-profiles'
+      - '~:test-starter-settings'
+      - '~:test-settings-reload'
+      - '~:test-hotkeys-last-good'
+      - '~:test-hotkeys-secure-input'
+      - '~:test-scratch-folders'
+      - '~:test-gpt-dictate'
+      - '~:test-orca-speech'
+      - '~:test-transcribe-file'
+      - '~:test-double-tap-parity'
+      - '~:test-custom-spelling'
+      - '~:conformance'
+      - '~:test-chunk-join'
+      - '~:test-cancel'
+
+  check:
+    deps:
+      - '~:smoke'
+      - '~:test-dictation-settle'
+      - '~:test-gpt-memory'
+      - '~:test-gpt-dictate-long'
+      - '~:test-transcribe-file-long'
+

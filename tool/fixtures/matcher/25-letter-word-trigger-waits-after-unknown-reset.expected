@@ -1,0 +1,2 @@
+fire-if-word-start rc t=100 erase=3 boundary=' '
+fire rc t=200 erase=3 boundary=' '

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+Comment={{summary}}
+Exec={{id_name}} --pill
+Icon={{app_id}}
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;speech;voice;typing;
+StartupNotify=false

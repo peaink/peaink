@@ -1,0 +1,16 @@
+# cargo nextest's settings for the workspace (read from inkwire/.config/nextest.toml, the workspace root's).
+# One profile per gate task, so each task's JUnit report (per-test time and status) has a file of its own when moon
+# runs the tasks at once: target/nextest/<profile>/junit.xml. tool/cargo-test-timed runs them and names the file to
+# tool/gate-time.ts. A test is reported slow after 10 s (none takes 0.1 s today; 2026-11-29) and stopped after 60 s.
+[profile.default]
+slow-timeout = { period = "10s", terminate-after = 6 }
+fail-fast = false
+
+[profile.gate-core]
+junit = { path = "junit.xml" }
+[profile.gate-linux]
+junit = { path = "junit.xml" }
+[profile.gate-mac]
+junit = { path = "junit.xml" }
+[profile.gate-win]
+junit = { path = "junit.xml" }

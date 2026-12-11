@@ -1,0 +1,14 @@
+# hosts/example-laptop.toml -- read only on the computer named example-laptop (`dictation config path`
+# prints this computer's name). Rename the file after your computer. Config keys go at the top; each
+# customization's entries go in its own table.
+schema = 1
+
+# [delivery]
+# sway_host = "sway-box.example.com"
+
+# [hotkeys]
+# schema = 1
+# [[hotkeys.hotkey]]
+# id = "notes"
+# keys = "ctrl+alt+shift+n"
+# run = ["open", "-a", "Notes"]

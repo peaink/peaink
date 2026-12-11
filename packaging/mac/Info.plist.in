@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The app bundle's Contents/Info.plist, rendered by bundle.sh: the double-braced keys are brand.toml's values (tool/lib/brand.sh) and
+     the release version. CFBundleIdentifier is the identity that never changes (TCC, the keychain, launchd and
+     Homebrew's approval key on it); LSUIElement keeps both the setup and the agent out of the Dock. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>{{display_name}}</string>
+	<key>CFBundleExecutable</key>
+	<string>{{name}}</string>
+	<key>CFBundleIdentifier</key>
+	<string>{{rdns}}</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>{{display_name}}</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>{{version}}</string>
+	<key>CFBundleVersion</key>
+	<string>{{version}}</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>{{automation_usage}}</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© {{company}}</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>{{mic_usage}}</string>
+</dict>
+</plist>

@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+# dictation-core -- the Rust logic every system's app shares.
+#
+# check needs nothing but this machine: the unit tests. One workspace and one Cargo.lock (../../Cargo.lock).
+# Every cargo call goes through ../../tool/cargo-fast (the shell's RUSTFLAGS dropped, the job cap, mold for a musl
+# link, sccache shared across worktrees through tool/rustc-wrapper). Each binary's own gate runs the conformance
+# check (conformance/custom-spelling.ts) against that binary: inkwire:conformance and inkwire-win:conformance.
+layer: 'library'
+language: 'rust'
+tags: ['lang/rust', 'layer/tooling', 'dictation-gate']
+
+tasks:
+  test:
+    script: '../../tool/cargo-test-timed core -q --locked -p dictation-core --features opus'
+    options: { cache: false }
+  # The Linux adapters (crates/linux): their tests on this host, and their Linux code
+  # type-checked for Linux (needs `rustup target add x86_64-unknown-linux-gnu`), all but the HTTP
+  # adapter, whose ring cannot be cross-compiled here without a Linux C compiler. The whole
+  # Linux build, tests included, runs on a Linux machine (README.md § Testing).
+  # The portal suite (crates/linux/tests/portal.rs) is Linux-only and needs a session bus, so it never runs here, and the
+  # task says so. Run it on Linux under dbus-run-session with DICTATION_REQUIRE_SESSION_BUS=1.
+  linux-test:
+    script: '../../tool/cargo-test-timed linux -q --locked -p dictation-linux && echo "linux-test: the portal tests (crates/linux/tests/portal.rs: Linux only, a session bus) did not run on this host. On Linux: DICTATION_REQUIRE_SESSION_BUS=1 dbus-run-session -- cargo test -p dictation-linux."'
+    options: { cache: false }
+  linux-check:
+    script: '../../tool/cargo-fast check -q --locked --target x86_64-unknown-linux-gnu -p dictation-linux --no-default-features --tests --examples'
+    options: { cache: false }
+  # The device profiles' press matcher allocates nothing per HID value (item 474; examples/mem_devices.rs): 1,000
+  # synthetic values of the bound button and 1,000 of another usage, 0 allocations and 0 bytes of growth.
+  mem-devices:
+    script: '../../tool/cargo-fast run -q --locked --example mem_devices -p dictation-core'
+    options: { cache: false }
+  # Every task here is fast, so the smoke tier (every commit) is the whole check; the unit tests run through
+  # ../../tool/cargo-test-timed (cargo nextest, one JUnit report per task, for tool/gate-time.ts).
+  smoke:
+    deps: ['~:test', '~:linux-test', '~:linux-check', '~:mem-devices']
+  check:
+    deps: ['~:smoke']

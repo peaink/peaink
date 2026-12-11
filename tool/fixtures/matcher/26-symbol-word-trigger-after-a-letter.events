@@ -1,0 +1,4 @@
+# A word trigger that begins with a symbol needs no word start: right after a
+# letter it fires, as Apple's Text Replacement does (2026-11-01: `jane@c `
+# did not expand in a terminal; TextEdit expanded `x@c` and `a$sell`).
+0 type a$sell 

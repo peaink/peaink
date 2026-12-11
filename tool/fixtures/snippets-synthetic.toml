@@ -1,0 +1,83 @@
+schema = 1
+
+[[snippet]]
+trigger = '#t'
+quiet = 0.5
+erase = 3
+origin = 'btt:5A000027'
+text = 'SYNTH-SHIFT'
+
+[[snippet]]
+trigger = 'git'
+quiet = 0.6
+origin = 'btt:5A000023'
+text = 'SYNTH-GIT'
+
+[[snippet]]
+trigger = 'git-'
+quiet = 0.6
+erase = 3
+origin = 'btt:5A000025'
+text = 'SYNTH-GIT-DASH'
+
+[[snippet]]
+trigger = 'tqa'
+quiet = 0.5
+origin = 'btt:5A000001'
+text = '''
+SYNTH-ALPHA line one
+line two'''
+
+[[snippet]]
+trigger = 'tqb'
+quiet = 0.69
+origin = 'btt:5A000006'
+text = 'SYNTH-BRAVO'
+
+[[snippet]]
+trigger = 'tqc'
+origin = 'btt:5A000008'
+[[snippet.step]]
+paste = 'SYNTH-CHARLIE'
+[[snippet.step]]
+key = "Return"
+[[snippet.step]]
+key = "Shift+Return"
+[[snippet.step]]
+key = "Left"
+[[snippet.step]]
+key = "Left"
+[[snippet.step]]
+key = "Left"
+
+[[snippet]]
+trigger = 'tqd'
+quiet = 0.5
+erase = 0
+origin = 'btt:5A00000F'
+[[snippet.step]]
+type = 'synth typed text'
+
+[[snippet]]
+trigger = 'tqf'
+quiet = 0.5
+origin = 'btt:5A000013'
+text = 'SYNTH-FOXTROT'
+
+[[snippet]]
+trigger = 'tqo'
+quiet = 0.5
+origin = 'btt:5A000034'
+text = 'echo ${PROJECT_NAME} #{pane_index}'
+
+[[snippet]]
+trigger = 'tqs'
+quiet = 0.5
+origin = 'btt:5A00003B'
+text = 'SYNTH-PLAIN café 你好'
+
+[[snippet]]
+trigger = 'tqx'
+quiet = 0.69
+origin = 'btt:5A000045'
+text = 'SYNTH-BRAVO'

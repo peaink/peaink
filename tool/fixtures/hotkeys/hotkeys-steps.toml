@@ -1,0 +1,88 @@
+# Synthetic chains and app scopes for tool/test-hotkeys.sh. Chords: all four
+# modifiers + U, N, P (free on a stock macOS; H and L are often taken by
+# menu-bar utilities). @MARKER@ is a file the commands append
+# to; @FRONT@ is the bundle id of the app in front when the test runs.
+schema = 1
+
+# The chain's key step sends probe-k's chord: the bridge's own posted key fires
+# its own registered hotkey (measured 2026-11-12), so the order run > key > run
+# is observable with no app as a sink.
+[[hotkey]]
+id = "probe-k"
+keys = "ctrl+opt+shift+cmd+k"
+run = ["/bin/sh", "-c", "echo k >> @MARKER@"]
+
+[[hotkey]]
+id = "probe-chain"
+keys = "ctrl+opt+shift+cmd+u"
+env = { HOTKEY_TAG = "env-ok" }
+
+# Its last argument starts with ~/: every argument expands, not only the
+# command (until 2026-11-12 only run[0] did, and Option+L passed osascript a
+# literal "~/..." path).
+[[hotkey.step]]
+run = ["/bin/sh", "-c", "echo \"c1 $HOTKEY_TAG $1\" >> @MARKER@", "sh", "~/tilde-arg"]
+
+[[hotkey.step]]
+key = "ctrl+opt+shift+cmd+k"
+
+[[hotkey.step]]
+delay = 0.4
+
+[[hotkey.step]]
+run = ["/bin/sh", "-c", "echo c2 >> @MARKER@"]
+
+# A failing run step drops the rest of the chain.
+[[hotkey.step]]
+run = ["/bin/sh", "-c", "exit 3"]
+
+[[hotkey.step]]
+run = ["/bin/sh", "-c", "echo never >> @MARKER@"]
+
+# Scoped to the app in front: fires.
+[[hotkey]]
+id = "probe-front"
+keys = "ctrl+opt+shift+cmd+n"
+apps = ["@FRONT@"]
+
+[[hotkey.step]]
+run = ["/bin/sh", "-c", "echo front >> @MARKER@"]
+
+# Scoped to an app that is never in front: not registered, so it never fires.
+[[hotkey]]
+id = "probe-elsewhere"
+keys = "ctrl+opt+shift+cmd+p"
+apps = ["com.example.never-in-front"]
+
+[[hotkey.step]]
+run = ["/bin/sh", "-c", "echo elsewhere >> @MARKER@"]
+
+# An Fn chord on a letter: registered with Carbon's Fn bit, so it fires only on
+# a press that carries maskSecondaryFn (the test's swallower holds plain Hyper+I).
+[[hotkey]]
+id = "probe-fn"
+keys = "fn+ctrl+opt+shift+cmd+i"
+run = ["/bin/sh", "-c", "echo fn >> @MARKER@"]
+
+# A chooser (BTT's Control+Shift+T): pressed only in a probe run with --choose N,
+# which picks choice N instead of showing the menu.
+[[hotkey]]
+id = "probe-choice"
+keys = "ctrl+opt+shift+cmd+y"
+
+[[hotkey.choice]]
+label = "first"
+run = ["/bin/sh", "-c", "echo choice1 >> @MARKER@"]
+
+[[hotkey.choice]]
+label = "second"
+run = ["/bin/sh", "-c", "echo choice2 >> @MARKER@"]
+
+# paste_output: what the command prints is pasted. The test's witness probe holds
+# Cmd+V, so the paste reaches no app, and records the clipboard at that moment.
+[[hotkey]]
+id = "probe-paste-output"
+keys = "ctrl+opt+shift+cmd+o"
+
+[[hotkey.step]]
+paste_output = ["/bin/sh", "-c", "printf 'stamp-%s' ok"]

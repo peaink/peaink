@@ -1,0 +1,23 @@
+# Rendered by release/channels.ts.
+# SSoT-OK: ManifestVersion is winget's manifest format version, not ours.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+
+PackageIdentifier: {{winget_id}}
+PackageVersion: {{VERSION}}
+PackageLocale: en-US
+Publisher: "{{publisher}}"
+PublisherUrl: {{homepage}}
+PublisherSupportUrl: https://github.com/{{owner}}/{{repo}}/issues
+PackageName: "{{name}}"
+PackageUrl: https://github.com/{{owner}}/{{repo}}
+License: {{licence}}
+LicenseUrl: https://github.com/{{owner}}/{{repo}}/blob/HEAD/LICENSE
+ShortDescription: "{{summary}}"
+Moniker: {{slug}}
+Tags:
+- dictation
+- speech-to-text
+- voice-typing
+ReleaseNotesUrl: https://github.com/{{owner}}/{{repo}}/releases/tag/{{TAG:windows}}
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

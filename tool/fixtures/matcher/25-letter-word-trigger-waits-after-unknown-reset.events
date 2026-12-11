@@ -1,0 +1,9 @@
+# A word trigger that begins with a letter still waits for a separator where
+# the position is unknown: after an arrow the cursor may sit inside a word
+# ("s|" + "rc " is "src ", not the trigger rc). Since 2026-11-11 the matcher
+# reports it as fire-if-word-start: Mac delivery reads the focused field and
+# fires only if the character before "rc" is a separator or the field's start
+# (auq after clearing a field with a held BackSpace or Cmd+A Delete).
+0 key 123
+100 type rc 
+200 type rc 

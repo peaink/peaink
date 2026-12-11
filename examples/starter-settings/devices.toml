@@ -1,0 +1,11 @@
+# devices.toml -- your choices for the device profiles: a button on a USB device that runs a dictation action. The
+# profiles themselves are the app's public catalog (`dictation config init --example devices` copies it to read);
+# every one is off until you turn it on here, by its id. Settings that differ per computer go in
+# hosts/<computer>.toml under [devices].
+schema = 1
+
+# Turn a profile on: one line (the DJI Mic Mini 2S receiver's Link button then starts and stops a dictation).
+# device = [{ id = "dji-mic-mini-2s", enabled = true }]
+
+# Or turn it on and make its button only start a dictation (one of toggle, start, stop, cancel).
+# device = [{ id = "dji-mic-mini-2s", enabled = true, action = "start" }]

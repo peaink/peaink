@@ -1,0 +1,47 @@
+#!/bin/sh
+# rustc-wrapper -- the rustc wrapper tool/cargo-fast gives cargo (RUSTC_WRAPPER) for this Cargo workspace: every rustc
+# call goes through sccache when it is installed, and straight to rustc when it is not, so a host without sccache (the
+# scratch Linux machine, a fresh Mac) builds exactly as before instead of failing.
+#
+# Why sccache with SCCACHE_BASEDIRS set to this workspace's root: every Orca worker gets a fresh worktree at a new path
+# and used to rebuild every dependency from cold. sccache keys a compile on absolute paths unless they sit under a base
+# directory, which it strips first ("'basedirs' enables cache hits across different absolute root paths when compiling
+# the same source code, such as between parallel checkouts of the same project, Git worktrees", sccache's
+# docs/Configuration.md). The value is read from each compile's environment ("Also read from the environment of each
+# compile, where it replaces the server's basedirs for that compile, so each checkout can set its own root"), so every
+# worktree names its own root and shares one cache. CARGO_MANIFEST_DIR and CARGO_MANIFEST_PATH are hashed verbatim
+# (sccache's docs/Rust.md: a crate that bakes env!("CARGO_MANIFEST_DIR") in would otherwise get another checkout's path).
+#
+# sccache 0.21.0 or later: on this Mac the build folder sits outside every checkout (~/.cargo/config.toml's
+# build-dir under /Volumes/BuildCache, one per checkout), so before 0.21 the crates whose dep-info lists OUT_DIR
+# (8 of the Mac shell's 77) missed in every new worktree; 0.21.0 strips the build folder from such values when basedirs are set (#3051).
+# Measured 2026-12-05 (sccache's own stats, two rounds): a new worktree's fast build of
+# the Mac shell hit 69 of 77 crates on 0.20.1 and 77 of 77 on 0.21.0, 12.1-12.6 s against 11.2-11.6 s wall.
+#
+# DICTATION_SCCACHE=0 bypasses sccache for one command. POSIX sh, no subshell on the hot path: cargo runs this for every
+# crate it compiles.
+#
+# macOS: /bin/sh is a protected system binary, so the kernel drops every DYLD_* variable on the way in, including the
+# DYLD_FALLBACK_LIBRARY_PATH cargo sets for rustc. Without it the toolchain's rust-lld (cargo-xwin's lld-link) and
+# rust-objcopy cannot load the toolchain's libLLVM.dylib and abort (measured 2026-11-29 on rustc 1.98.1: every Windows
+# cross-build failed to link). So the toolchain's own lib folder, next to the rustc cargo names in $1, is put back.
+if [ -d /System/Library/CoreServices ]; then  # macOS, without a subshell
+  case $1 in
+    */bin/rustc) DYLD_FALLBACK_LIBRARY_PATH="${1%/bin/rustc}/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}:$HOME/lib:/usr/local/lib:/usr/lib"
+      export DYLD_FALLBACK_LIBRARY_PATH ;;
+  esac
+fi
+# DICTATION_WS comes from tool/cargo-fast (the workspace root, absolute); without it, the directory above this script.
+if [ "${DICTATION_SCCACHE:-1}" != 0 ]; then
+  for s in "${DICTATION_SCCACHE_BIN:-}" "$HOME/.local/bin/sccache" "$HOME/.cargo/bin/sccache" /opt/homebrew/bin/sccache /usr/local/bin/sccache; do
+    if [ -n "$s" ] && [ -x "$s" ]; then
+      ws=${DICTATION_WS:-}
+      [ -n "$ws" ] || ws=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+      ws=${ws%/.}; ws=${ws%/}
+      SCCACHE_BASEDIRS=$ws SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+      export SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS
+      exec "$s" "$@"
+    fi
+  done
+fi
+exec "$@"

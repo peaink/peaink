@@ -1,0 +1,6 @@
+# keyterms.toml -- names and terms a dictation is pulled toward. More in keyterms.d/.
+schema = 1
+
+# [[keyterm]]
+# term = "Alex Example"
+# kind = "name"

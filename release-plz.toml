@@ -1,0 +1,58 @@
+# release-plz.toml: how the product's version moves and when a release is tagged (release-plz 0.4, pinned in
+# .github/workflows/release.yml). Read by release-plz alone; the full account is release/README.md § Versioning.
+#
+# One version for Mac, Windows and Linux (owner, 2026-11-29). It lives in one line, Cargo.toml's
+# [workspace.package] version, which every product crate inherits. On each push to main the release workflow runs
+# `release-plz release-pr`: it reads the conventional commits since the last v* tag, bumps that line (feat: minor,
+# fix and the rest: patch, a breaking change: major), writes CHANGELOG.md and opens or updates one release pull
+# request. Merging that pull request (an agent, after the full local gates; owner, 2026-12-01) makes the next push to
+# main run `release-plz release`, which pushes the tag v<version> with the GitHub App's token, and the tag starts the
+# build, signing and publishing. A tag pushed with the workflow's own GITHUB_TOKEN would start nothing (GitHub does
+# not trigger workflows from it), so the App token is required.
+#
+# git_only: versions come from the v* tags, never from a registry; nothing is published to crates.io (every crate
+# says publish = false). release-plz's own GitHub release is off: the release workflow creates it after the build,
+# so a release exists only with every file signed and attested.
+
+[workspace]
+git_only = true
+git_release_enable = false   # release.yml creates the release, immutable, with every asset
+git_tag_enable = false       # only the binary crate below tags, so one tag per release
+changelog_update = false     # one CHANGELOG.md at the root (the binary crate's entry below)
+semver_check = false         # no library API is published
+release_always = false       # tag only when the merged commit is the release pull request
+dependencies_update = false  # dependency updates are their own pull requests (cargo update), never the release's
+pr_name = "chore(release): v{{ version }}"
+pr_labels = ["release"]
+pr_branch_prefix = "release-plz-"
+
+# The product: every crate in one version group, so a change in any of them bumps all to one number. A new product
+# crate must be listed here (release/check.ts fails the local gate when a workspace member is missing).
+[[package]]
+name = "dictation"
+version_group = "product"
+git_tag_name = "v{{ version }}"
+git_tag_enable = true
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = ["dictation-core", "dictation-mac", "dictation-win", "dictation-linux"]
+
+[[package]]
+name = "dictation-core"
+version_group = "product"
+git_tag_name = "v{{ version }}"   # read to find the last release; only `dictation` creates it
+
+[[package]]
+name = "dictation-mac"
+version_group = "product"
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "dictation-win"
+version_group = "product"
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "dictation-linux"
+version_group = "product"
+git_tag_name = "v{{ version }}"

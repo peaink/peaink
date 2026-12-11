@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "privacy-check/keyterms.schema.json",
+  "title": "Keyterms template (keyterms.toml shape): every term is a vocabulary entry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "keyterm": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "term"
+        ],
+        "properties": {
+          "term": {
+            "type": "string",
+            "minLength": 1,
+            "x-vocabulary": true
+          },
+          "kind": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "version": {
+      "const": 1
+    },
+    "remove": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "x-vocabulary": true
+    }
+  },
+  "description": "A template's version is schema = 1 or its alias version = 1 (crates/core/src/layers.rs); fields follow layers.rs's ListSpec."
+}

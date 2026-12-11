@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+# inkwire-mac -- the Mac app in Rust.
+#
+# check needs nothing but this Mac and asks for no permission: the unit tests, a fast-profile build, and tool/gate.sh
+# (every black-box suite, run unmodified against this binary, as inkwire:test-* deps of check; the core's custom
+# spelling conformance; the dry delivery tier). Anything that needs a grant, real keys or a live dictation is done by
+# hand, never a task here.
+layer: 'application'
+language: 'rust'
+tags: ['lang/rust', 'layer/tooling', 'dictation-gate']
+
+tasks:
+  test:
+    script: '../../tool/cargo-test-timed mac -q --locked -p dictation-mac'
+    # A unit test that reaches the live bridge's folders stops with exit 78 (config.rs, tool/lib/test-scratch.sh).
+    env: { DICTATION_TEST_NO_LIVE_DIRS: '1' }
+    options: { cache: false }
+  build:
+    script: '../../tool/cargo-fast build --profile fast -q --locked -p dictation-mac'
+    options: { cache: false }
+  gate:
+    script: 'bash tool/gate.sh'
+    deps: ['~:build']
+    options: { cache: false }
+  # The bridge's suites (gate.sh's PORTED list, which checks this list names every one) are the inkwire:test-* tasks:
+  # since phase 3 they run against this crate's own build (tool/build.sh stages it as .build/release/dictation), and a
+  # moon task runs once however many checks depend on it, so `moon run :check` runs each suite once, in parallel with
+  # the rest, instead of again one after another inside gate.sh (307 s, the whole gate's critical path, measured
+  # 2026-11-29 with tool/gate-time.ts). Standalone, `moon run inkwire-mac:check` runs them too; note that
+  # inkwire:test-hotkeys posts its Hyper chords at HID only when the Mac is unlocked and the
+  # person idle >= 600 s, into its own throwaway window (tool/lib/live-keys-gate.sh), and otherwise reports one SKIP
+  # saying why; DICTATION_TEST_LIVE_KEYS=off never posts (gate.sh's own run, DICTATION_MAC_GATE_SUITES=1).
+  # The smoke tier (every commit) and the full one (before a release), as inkwire's moon.yml defines them.
+  smoke:
+    deps:
+      - '~:test'
+      - '~:gate'
+      - 'inkwire:conformance'
+      - 'inkwire:test-entry'
+      - 'inkwire:test-proc'
+      - 'inkwire:test-switch-files'
+      - 'inkwire:test-pointer-grammar'
+      - 'inkwire:test-pointer-watch'
+      - 'inkwire:test-tap-retain'
+      - 'inkwire:test-clipboard-keeper'
+      - 'inkwire:test-custom-spelling'
+      - 'inkwire:test-remote-script'
+      - 'inkwire:test-vnc-path'
+      - 'inkwire:test-chunk-join'
+      - 'inkwire:test-gpt-dictate'
+      - 'inkwire:test-voice-send'
+      - 'inkwire:test-memory-budget'
+      - 'inkwire:test-recorder-gate'
+      - 'inkwire:test-transcribe-file'
+      - 'inkwire:test-orca-speech'
+      - 'inkwire:test-recognizer'
+      - 'inkwire:test-hotkeys'
+      - 'inkwire:test-snippets-reconcile'
+      - 'inkwire:test-display-name'
+      - 'inkwire:test-device-profiles'
+      - 'inkwire:test-settings-folder'
+      - 'inkwire:test-settings-reload'
+      - 'inkwire:test-hotkeys-last-good'
+      - 'inkwire:test-cancel'
+  check:
+    deps:
+      - '~:smoke'
+      - 'inkwire:test-dictation-settle'
+      - 'inkwire:test-gpt-memory'
+      - 'inkwire:test-gpt-dictate-long'
+      - 'inkwire:test-transcribe-file-long'

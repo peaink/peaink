@@ -1,0 +1,34 @@
+// The signer Worker's configuration template. Never deployed as it stands: `bun config.ts render` (run by
+// release/infra/cf-signer.sh for the real Worker, and by the workflow's dry run for its local one) fills in the name,
+// the audience, the repository id and the Secrets Store id, and refuses to write a configuration with any left empty.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // node:crypto's privateEncrypt (digest.ts) needs the Node.js compatibility layer.
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Every request's log line is kept (Workers Logs: free plan 200,000 lines a day, three days).
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "vars": {
+    "OIDC_ISSUER": "https://token.actions.githubusercontent.com",
+    "AUDIENCE": "",
+    "REPOSITORY_ID": "",
+    "ENVIRONMENT": "release",
+    "REF_PREFIX": "refs/tags/v",
+    "WORKFLOW": ".github/workflows/release.yml"
+  },
+  // The two private keys, as account secrets (Secrets Store: values never readable through the API or the dashboard).
+  "secrets_store_secrets": [
+    { "binding": "MAC_CODESIGN_KEY", "store_id": "", "secret_name": "release-mac-codesign" },
+    { "binding": "REPOSITORY_SIGNING_KEY", "store_id": "", "secret_name": "release-repository-signing" }
+  ],
+  // Per client address (before the token is read) and per workflow run (after). A release signs about a dozen times:
+  // each Mach-O and the bundle, each .rpm, InRelease, Release.gpg and repomd.xml.asc.
+  "ratelimits": [
+    { "name": "REQUEST_LIMIT", "namespace_id": "4801", "simple": { "limit": 60, "period": 60 } },
+    { "name": "SIGN_LIMIT", "namespace_id": "4802", "simple": { "limit": 40, "period": 60 } }
+  ]
+}

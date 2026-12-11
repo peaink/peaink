@@ -1,0 +1,11 @@
+{
+  "name": "privacy-check",
+  "private": true,
+  "description": "The privacy check's libraries: ajv validates the templates against their JSON Schemas, word-list is the common-word dictionary and human-names the first names (README.md \u00a7 The privacy check).",
+  "type": "module",
+  "dependencies": {
+    "ajv": "8.20.0",
+    "human-names": "1.0.13",
+    "word-list": "4.1.0"
+  }
+}

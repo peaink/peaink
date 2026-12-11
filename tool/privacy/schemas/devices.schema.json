@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "privacy-check/devices.schema.json",
+  "title": "Device profiles template (devices.toml shape)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "version": {
+      "const": 1
+    },
+    "device": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "vendor": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "product": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "usage": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "gesture": {
+            "enum": [
+              "press"
+            ]
+          },
+          "action": {
+            "enum": [
+              "toggle",
+              "start",
+              "stop",
+              "cancel"
+            ]
+          },
+          "linux_key": {
+            "enum": [
+              "prog1",
+              "prog2",
+              "prog3",
+              "prog4"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "description": "A template's version is schema = 1 or its alias version = 1 (crates/core/src/layers.rs); fields follow crates/core/src/devices.rs FIELDS. Ids are whole numbers, never hex strings, so the value rules never judge them as tokens."
+}

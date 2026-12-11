@@ -1,0 +1,76 @@
+# devices.toml -- device profiles: a button on a USB device that runs one of the app's actions.
+#
+# This file is the public, reviewed catalog. It is also the built-in default every binary compiles in, and the
+# Linux packages build their hwdb remap from it (release/device-hwdb.ts). Your own choices go in devices.toml in
+# your settings folder (`dictation config path`), never here.
+#
+# Every profile here is off by default (enabled = false), and every new one must ship off too: a test refuses a catalog
+# row that is on. While a profile is off the app opens, watches and blocks nothing for its device on any system.
+#
+# Turn one on with one line in devices.toml in your settings folder (the same line on macOS, Windows and Linux; macOS
+# and Linux pick it up at once, Windows when the app next starts, as with its other settings):
+#
+#   device = [{ id = "dji-mic-mini-2s", enabled = true }]
+#
+# Only on one computer: put it in hosts/<computer>.toml under [devices] instead. To turn it off again, delete the line.
+# To change what its button does as well, add the field: { id = "dji-mic-mini-2s", enabled = true, action = "start" }.
+#
+# An entry with the id of a built-in one changes only the fields it sets. A new id is a new profile and needs every
+# required field (a profile you write yourself is on unless it says enabled = false). Drop-ins (devices.d/*.toml),
+# this computer's overlay (hosts/<computer>.toml, [devices]) and devices.local.toml layer the same way as every other
+# customization.
+#
+# Fields:
+#   id           names the profile (lowercase letters, digits and dashes)
+#   name         what the profile is, for people
+#   vendor       the USB vendor id, as a whole number (decimal or 0x hex)
+#   product      the USB product id, as a whole number
+#   page         the HID usage page of the button's event (0x0C is the Consumer page)
+#   usage        the HID usage within that page
+#   gesture      "press": one press runs the action once (the only gesture so far)
+#   action       "toggle", "start", "stop" or "cancel": the dictation action a press runs
+#   linux_key    Linux only: the spare key ("prog1" to "prog4") the packages' hwdb file remaps this usage to, on this
+#                device only, so the desktop never sees the original key
+#   enabled      true: the profile is on. Every catalog profile is false; turn it on in your settings (above)
+#   notes        what a person should know before using it
+#
+# While a profile is on and its device is connected, the app reads that device's button itself:
+#   macOS    the app opens the device exclusively (Input Monitoring), so the original key never reaches the system.
+#            Another program that already holds the device exclusively wins, and the app logs that.
+#   Windows  the app blocks the original key while the device is connected, from every keyboard (see the notes).
+#   Linux    the .deb and .rpm remap the usage on this device only to linux_key; the app listens for that key.
+#            While the app is not running, the button does nothing.
+# While a profile is off: macOS and Windows leave the device and its key alone (no HID manager on macOS; no key
+# blocked and no watch for device arrivals on Windows). On Linux the packages' remap still ships, so the button sends its
+# linux_key, which nothing acts on (no device reader, no GNOME keybinding): the button does nothing.
+schema = 1
+
+[[device]]
+id = "dji-mic-mini-2s"
+name = "DJI Mic Mini 2S: the Link button on the transmitter, through the USB receiver"
+vendor = 11427      # 0x2CA3
+product = 16401     # 0x4011
+page = 0x0C         # Consumer
+usage = 0xE9        # Volume Increment: what the receiver sends for one Link press
+gesture = "press"
+action = "toggle"
+linux_key = "prog1"
+enabled = false     # off by default, like every catalog profile: one line in your settings turns it on (above)
+notes = """
+Plug the receiver into the computer by USB. In Bluetooth mode the receiver is not involved and no button press \
+reaches the computer.
+Press Link once to start a dictation and once to stop it. A hold sends the same single event as a press, so a long \
+press cannot be told apart.
+Never double-press Link: the transmitter sends nothing and drops its radio link, and the two units have to be paired \
+again.
+Holding Link for 2 seconds starts pairing. Power never reaches the computer: it starts and stops the transmitter's \
+own internal recording.
+If a dictation records nothing but silence, the transmitter is not linked: hold Link for 2 seconds on both units to \
+pair them again.
+The receiver's serial string is a placeholder, so the profile matches the vendor and product only. The firmware \
+version cannot be read from the computer.
+Windows: while the receiver is connected and this profile is on, Volume Up from every keyboard is blocked, \
+because Windows cannot tell which device it came from. Volume Down and mute still work, and the volume is never \
+changed to make up for it.
+Linux: the button does nothing while the app is not running.
+"""

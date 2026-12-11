@@ -1,0 +1,7 @@
+# An expansion ending with a letter leaves the cursor mid-word: a letter word
+# trigger typed right after it must not fire until a separator has been typed.
+# (A trigger beginning with a symbol, $sell, would fire there: see 26.)
+0 type auq
+10 own
+100 type rc 
+200 type rc 

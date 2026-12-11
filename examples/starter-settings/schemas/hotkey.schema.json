@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "run"
+      ]
+    },
+    {
+      "required": [
+        "step"
+      ]
+    },
+    {
+      "required": [
+        "choice"
+      ]
+    }
+  ],
+  "properties": {
+    "apps": {
+      "description": "only in these apps (bundle ids)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "choice": {
+      "description": "a menu of {label, run}",
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "copy_selection": {
+      "description": "copy the selection first",
+      "type": "boolean"
+    },
+    "enabled": {
+      "description": "false: registered never",
+      "type": "boolean"
+    },
+    "env": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "environment for the command",
+      "type": "object"
+    },
+    "id": {
+      "description": "the hotkey's id",
+      "type": "string"
+    },
+    "keys": {
+      "description": "the chord, such as ctrl+alt+shift+n",
+      "type": "string"
+    },
+    "name": {
+      "description": "what it does",
+      "type": "string"
+    },
+    "repeat_run": {
+      "description": "a second press within repeat_window_ms runs these",
+      "items": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": "array"
+    },
+    "repeat_window_ms": {
+      "description": "the repeat window",
+      "type": "integer"
+    },
+    "run": {
+      "description": "the command and its arguments",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "step": {
+      "description": "steps instead of run",
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "keys"
+  ],
+  "title": "dictation add hotkey",
+  "type": "object"
+}

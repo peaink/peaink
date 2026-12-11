@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.dictation" path="/org/gnome/shell/extensions/dictation/">
+    <!-- The Copilot key sends Shift+Super+F23 (the kernel's KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_F23). xkeyboard-config
+         2.46 maps that key (FK23) to XF86TouchpadOff at level 1 and XF86Assistant at level 2 (Shift+Super), and
+         mutter 50.1 resolves an accelerator's keysym at the key's first level only: measured in the GNOME test
+         machine (GNOME Shell 50.1, xkb-data 2.46-2) by pressing Shift+Super+F23 through mutter's input path,
+         only <Shift><Super>XF86TouchpadOff fires; <Shift><Super>XF86Assistant and <Shift><Super>F23 never do
+         (the window under them receives keysym 0x10081247, XF86Assistant). The other two stay for keymaps that
+         put F23 or XF86Assistant at the first level (older xkb-data, a future mutter); Super+Alt+D is the fallback.
+         linux/test/gnome-e2e.sh checks the first one with the same key codes. -->
+    <key name="dictate" type="as">
+      <default><![CDATA[['<Shift><Super>XF86TouchpadOff', '<Shift><Super>XF86Assistant', '<Shift><Super>F23', '<Super><Alt>d']]]></default>
+      <summary>Start a dictation, or end it polished</summary>
+    </key>
+    <key name="dictate-raw" type="as">
+      <default><![CDATA[['<Super><Alt>r']]]></default>
+      <summary>End a dictation with the transcript as spoken</summary>
+    </key>
+    <!-- Device profiles (item 474): the .deb and .rpm remap a catalogued device's button (the DJI Mic Mini 2S receiver's
+         Volume Up) to a spare key on that device only (/usr/lib/udev/hwdb.d/70-*-devices.hwdb); the extension binds its
+         keysym and sends Tap("device:progN"), and the daemon runs the enabled profile's action. No other device sends
+         these keys, so binding them takes nothing from anyone. -->
+    <key name="device-prog1" type="as">
+      <default><![CDATA[['XF86Launch1']]]></default>
+      <summary>A device profile's button (the packages' hwdb remaps it to KEY_PROG1, keysym XF86Launch1)</summary>
+    </key>
+    <key name="device-prog2" type="as">
+      <default><![CDATA[['XF86Launch2']]]></default>
+      <summary>A device profile's button (the packages' hwdb remaps it to KEY_PROG2, keysym XF86Launch2)</summary>
+    </key>
+    <key name="device-prog3" type="as">
+      <default><![CDATA[['XF86Launch3']]]></default>
+      <summary>A device profile's button (the packages' hwdb remaps it to KEY_PROG3, keysym XF86Launch3)</summary>
+    </key>
+    <key name="device-prog4" type="as">
+      <default><![CDATA[['XF86Launch4']]]></default>
+      <summary>A device profile's button (the packages' hwdb remaps it to KEY_PROG4, keysym XF86Launch4)</summary>
+    </key>
+    <key name="terminal-classes" type="as">
+      <default><![CDATA[['org.gnome.Ptyxis', 'ptyxis', 'org.gnome.Console', 'kgx', 'gnome-terminal-server', 'orca', 'code', 'com.mitchellh.ghostty', 'kitty', 'Alacritty', 'org.wezfurlong.wezterm']]]></default>
+      <summary>WM_CLASS / app ids that paste with Ctrl+Shift+V</summary>
+    </key>
+  </schema>
+</schemalist>

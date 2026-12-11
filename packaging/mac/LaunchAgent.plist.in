@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The background agent, installed by bundle.sh as Contents/Library/LaunchAgents/(the label).plist and registered by
+     the app itself through SMAppService (crates/mac/src/mac/app_bundle.rs). BundleProgram is relative to the bundle,
+     so the plist names no user's path; the agent opens its log itself. The rest is the bare
+     install's plist: same label, KeepAlive, ThrottleInterval, ProcessType, PATH. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{{rdns}}</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/{{name}}</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>DICTATION_APP_AGENT</key>
+		<string>1</string>
+	</dict>
+</dict>
+</plist>

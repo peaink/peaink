@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "privacy-check/hotkeys.schema.json",
+  "title": "Global hotkeys template (hotkeys.toml shape)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "$defs": {
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/argv"
+        },
+        "key": {
+          "type": "string"
+        },
+        "paste": {
+          "type": "string"
+        },
+        "paste_output": {
+          "$ref": "#/$defs/argv"
+        },
+        "delay": {
+          "type": "number",
+          "minimum": 0
+        },
+        "gap_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0
+        },
+        "times": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "hotkey": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "keys"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "copy_selection": {
+            "type": "boolean"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "run": {
+            "$ref": "#/$defs/argv"
+          },
+          "repeat_run": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/argv"
+            }
+          },
+          "repeat_window_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "step": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/step"
+            }
+          },
+          "choice": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "run"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "run": {
+                  "$ref": "#/$defs/argv"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "version": {
+      "const": 1
+    }
+  },
+  "description": "A template's version is schema = 1 or its alias version = 1 (crates/core/src/layers.rs); fields follow layers.rs's ListSpec."
+}

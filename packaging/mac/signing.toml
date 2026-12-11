@@ -1,0 +1,26 @@
+# signing.toml -- what the release's signer needs to sign the Mac app bundle (bundle.sh writes it unsigned).
+#
+# Scope: the code-signing inputs of <display name>.app. IN scope: the identifier, the hardened runtime, the
+# entitlements, the requirement every release must satisfy, the nested code. OUT of scope: the certificate and its
+# key (the release pipeline's secret, Cloud HSM), the zip and its name (packaging/channels.toml), the cask
+# (packaging/templates/homebrew/Casks/cask.rb).
+#
+# Why it matters: TCC keeps each grant (Microphone, Accessibility, Automation) and Homebrew keeps the person's Open
+# Anyway approval only while a new version satisfies the requirement recorded from the old one (TN3127; Homebrew's
+# cask/upgrade.rb requirement_match before inherit_user_approval!). Satisfying it means the same identifier and the
+# same certificate: a new certificate is one more Open Anyway and one more set of grants on every Mac.
+
+identifier = "com.vanjobber.dictation"      # brand.toml [identity] rdns; the bundle's CFBundleIdentifier
+hardened_runtime = true                       # codesign --options runtime; rcodesign --code-signature-flags runtime
+entitlements = "entitlements.plist"           # beside this file; applies to the main executable
+timestamp = false                             # self-signed: no Apple timestamp server
+
+# Satisfied by every release, checked with `codesign -v -R='<this, the hash filled in>' <app>`. codesign's default
+# for a self-signed certificate is `certificate root = H"…"`, the same certificate; either form passes.
+requirement = 'identifier "com.vanjobber.dictation" and certificate leaf = H"<SHA-1 of the public certificate>"'
+
+# Inside-out order for the signer. One Mach-O, the main executable: signing the bundle signs it. The LaunchAgent
+# plist and Contents/Resources are resources, sealed in _CodeSignature/CodeResources.
+nested_code = []
+main_executable = "Contents/MacOS/dictation"
+resources = ["Contents/Library/LaunchAgents/com.vanjobber.dictation.plist", "Contents/Resources/restart-agent.sh"]

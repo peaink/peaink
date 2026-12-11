@@ -1,0 +1,8 @@
+# Test machine only (linux/test/gnome-e2e.sh installs it in /etc/systemd/user): a GNOME login without GDM.
+# Starting it is the login, stopping it the log out. As gnome-session's gnome-session-wayland.target does, it
+# binds graphical-session.target, which stops when nothing needs it (StopWhenUnneeded=yes), and with it every
+# unit that is PartOf= it, the dictation daemon's user service among them.
+[Unit]
+Description=Test GNOME session (headless GNOME Shell; linux/test/gnome-e2e.sh)
+BindsTo=graphical-session.target
+Wants=test-gnome-shell.service

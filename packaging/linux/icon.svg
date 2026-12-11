@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- The app icon's one vector source (Linux packages; the Mac's AppIcon is rendered from it). Neutral: a microphone
+       on a rounded square, no name or letter, so it survives a rename. -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#1f6feb"/>
+  <rect x="48" y="22" width="32" height="54" rx="16" fill="#ffffff"/>
+  <path d="M36 62a28 28 0 0 0 56 0" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+  <path d="M64 90v16M48 106h32" fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+</svg>

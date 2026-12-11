@@ -1,0 +1,2 @@
+fire $sell t=100 erase=6 boundary=' '
+fire $sell t=400 erase=6 boundary=' '

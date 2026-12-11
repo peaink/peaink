@@ -1,0 +1,54 @@
+# config.toml -- the settings folder's own settings (`dictation config path` prints the folder).
+#
+# Every key is optional: a missing key keeps its built-in value, and a missing file means all
+# built-in values. Unknown keys are reported and ignored. After an edit, a parse error keeps
+# the last good settings and reports file:line:column.
+version = 1
+
+# Each customization is your file layered over the built-in defaults (the app's examples).
+# false = your file is the whole list: the built-in entries are not added.
+[builtin]
+snippets = true
+custom_spelling = true
+keyterms = true
+polish = true
+hotkeys = true
+devices = true   # the device profiles' catalog (devices.toml turns a profile off or remaps it)
+
+# Where each customization is read from. Default: the file of that name in this folder. A
+# relative path is relative to this folder; ~/ is your home folder.
+[files]
+# snippets = "~/Documents/dictation/snippets.toml"
+# custom_spelling = "custom-spelling.toml"
+# keyterms = "keyterms.toml"
+# keyterms_common = "keyterms-common.toml"     # a second keyterm list, read before keyterms.toml
+# keyterms_contacts = "keyterms-contacts.toml" # a generated list, read after it
+# polish = "polish.toml"
+# devices = "devices.toml"
+# Hotkeys have no setting here: they are read only from hotkeys.toml in this folder, so a moved or
+# deleted folder elsewhere can never take every hotkey with it (a [files] hotkeys path is ignored
+# and reported by `dictation config check`).
+
+# Where the pill lives, the same key on every computer (`dictation config check` reports a wrong value):
+#   "front"  the pill floats above every window (the default)
+#   "behind" the pill stays under the windows, so it never covers your work
+#   "tray"   the app lives in the menu bar (Mac), the notification area (Windows) or the panel's tray
+#            (Linux); a small pill appears only while a dictation records
+# A computer that cannot do the one you chose uses "front", and its log says why.
+# [pill]
+# placement = "front"
+
+# The Mac only: where a dictation or a snippet goes when it leaves this Mac. Nothing is set by
+# default, and a tier with no host is skipped (the text stays on the Mac).
+# [delivery]
+# sway_host = "sway-box.example.com"       # ssh host whose sway session is typed into while the
+#                                          # Synergy pointer is on it
+# windows_target = "alex@example.com"      # ssh target of the Windows typing receiver (TigerVNC in front)
+# windows_queue = "C:/Queue"               # its queue folder; default: the Windows receiver's own
+
+# Linux only: the seat's names. Nothing is set by default (the command and folders are `dictation`,
+# and the pill's guide item is hidden).
+# [seat]
+# name = "dictation"        # the command, process and window name, and the folder name under ~/.cache,
+#                           # ~/.local/state and $XDG_RUNTIME_DIR
+# guide = "~/guide.html"    # the page the pill's guide item opens

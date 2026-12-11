@@ -1,0 +1,12 @@
+{
+  "name": "peaink-tap",
+  "url": "https://github.com/peaink/homebrew-tap",
+  "description": "Commits each release's cask to the Homebrew tap. Installed on peaink/homebrew-tap only.",
+  "public": false,
+  "hook_attributes": { "url": "https://github.com/peaink/homebrew-tap", "active": false },
+  "default_permissions": {
+    "contents": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}

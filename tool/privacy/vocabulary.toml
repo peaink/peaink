@@ -1,0 +1,102 @@
+# vocabulary.toml -- the reviewed list behind the privacy check's default-deny template layer (templates.ts) and its
+# exact-match layer (exact.ts). In a shipped example or a test fixture, a capitalised word mid-sentence, an uncommon
+# word, a word of a spelling or keyterm entry, or a name field passes only when it is a common word or on this list;
+# the exact-match layer never looks for a word on this list.
+#
+# IN scope: fictional people, clinics and companies (the only names a template may hold), the technical and product
+#   words the templates use, the fixtures' synthetic tokens. OUT of scope: real people, devices, hosts, accounts and
+#   private repositories (never here; the maintainers' own checks prove no entry matches one), what the check refuses
+#   (policy.toml).
+# Review rule: every addition is read by a person in the pull request that adds it. A real person's name never goes
+# here; a name that looks real is replaced by one from [names] instead. Words are matched whole and in any case.
+schema = 1
+
+# Fictional names, invented for placeholders. Each is deliberately not a real person, practice or company.
+[names]
+people = ["Alex Example", "Ada Example", "Sam Sample", "Pat Placeholder", "Robin Fixture", "Casey Demo", "Jordan Mock", "Taylor Testcase"]
+clinics = ["Example Family Dental", "Sample Street Clinic"]
+companies = ["Example Corp", "Acme Widgets", "Sample Industries"]
+
+# Product, platform and technical words the templates and fixtures use (public names, not people).
+[terms]
+words = [
+  "API", "ASR", "AWS", "BTT", "BetterTouchTool", "CJK", "CLI", "Chrome", "ChatGPT", "Claude", "Codex", "Ctrl",
+  "Escape", "FloatingClock", "GitHub", "Ghostty", "GNOME", "HTTP", "HTTPS", "ICU", "JSON", "JSONL", "LaunchNext",
+  "Linux", "Mac", "macOS", "Mandarin", "Markdown", "OpenAI", "Opt", "Option", "Orca", "PII", "RFC", "TOML", "URL",
+  "URLSession", "UTF", "Wayland", "Windows", "dictation",
+  "ABC", "AI", "Cocoa", "TigerVNC", "AutoHotkey", "Copilot", "FAILED", "GlobalShortcuts", "OS", "README",
+  "RegisterHotKey", "System Settings", "XDG", "Drive", "Dropbox", "OneDrive", "Syncthing", "NAME", "DIR", "JavaScript", "Slack", "Terminal", "Traditional", "Simplified", "WeChat", "iMessage",
+  "France",
+  "Snippets", "Notes", "ULID", "CLONE", "YOUR", "PATH", "DS",
+  # the DJI mic's Link button; a word for config files
+  "Link", "configs",
+  # device profiles (examples/devices.toml): the public catalog's product and the words its notes use
+  "DJI", "HID", "USB", "Consumer", "Volume Increment", "Volume Up", "Volume Down",
+]
+
+# Generic programming, shell and tool words our customization files share with the code; the exact-match layer
+# never looks for these. Public words only: a tool, a command, a file format, a public product.
+tools = [
+  "Int64", "algo", "applescript", "args", "ascii", "askuserquestion", "auth", "brotli", "canonicalize", "changelog", "chmod",
+  "clickhouse", "clippy", "codebase", "codegen", "committerdate", "config", "coreaudio", "datetime", "deps", "desc",
+  "deviceauth", "dirs", "dist", "echo", "emoji", "envs", "esac", "eval", "gmail", "grep", "hostname", "hotkey",
+  "hotkeys", "html", "icloud", "init", "iphone", "iterator", "keyterm", "keyterms", "launchd", "lifecycle",
+  "macwhisper", "mktemp", "mtime", "multi", "newlines", "oauth", "osascript", "perf", "plugin", "plugins", "println",
+  "printf", "pydantic", "python3", "refactor", "rmdir", "rsplit", "rsync", "runtime", "rustc", "rustup", "schema",
+  "semver", "sha256", "sigint", "sigterm", "ssot", "stderr", "stdin", "stdout", "sudo", "systemctl", "systemd",
+  "tailscale", "tmpdir", "tmpfs", "tmux", "todo", "toolchain", "typeless", "unicode", "unreferenced", "uuid",
+  "voiceink", "wakeups", "worktree", "worktrees", "yaml", "yyyy", "multipart", "oompolicy", "earlyoom", "openai",
+  "inline", "backtick", "builtin", "coreaudiod", "ansi", "wakeup", "bluetooth", "unmerged", "monorepo", "llvm", "dotfiles", "zshrc",
+  "rebase", "backoff", "chezmoi", "noreply", "ulid",
+  "refactoring", "kokoro", "urls", "runbook", "lookahead", "pycache", "toolchains", "gitignore", "nohup", "youtube",
+  "cloudflare", "runtimes", "gitleaks", "doctests", "slsa", "maxdepth", "mindepth", "substr",
+]
+
+# Keys and the platform words that name them in comments.
+keys = [
+  "Left", "Right", "Fn", "Cmd", "Command", "Control", "Shift", "Hyper", "Alt", "Tab", "Return", "Enter", "Space", "BackSpace", "Delete",
+  "Carbon", "Apple", "TextEdit", "Text Replacement",
+]
+
+# Languages and regions, proper nouns in English.
+languages = ["Latin", "European", "English", "Chinese", "French", "German", "Japanese", "Korean", "Spanish"]
+
+# Public app vendors in macOS bundle ids (com.mitchellh.ghostty is Ghostty, com.stablyai.orca is Orca).
+bundle_vendors = ["mitchellh", "stablyai"]
+
+# The product's own names are not typed here: the layer adds the display name, short name, slug, company and public
+# repository from tool/lib/brand.ts at run time. The company's public name (its domain and identifiers), and the
+# product's old name, which the maintainers track on their own, not through the exact-match layer.
+brand = ["vanjobber", "inkwire"]
+# The company's GitHub account (the publisher), public already: it opens the winget listing's pull requests on
+# microsoft/winget-pkgs and owns the public repository's organisation.
+brand_accounts = ["vanjobbers"]
+
+# Public identifiers that our local files share with the code: OpenAI's Codex CLI OAuth client id, published in
+# OpenAI's open-source Codex and used by every Codex sign-in (crates/core/src/chatgpt/mod.rs CODEX_OAUTH_CLIENT_ID).
+public_ids = ["app_EMoamEEZ73f0CkXaXp7hrann"]
+
+# The public model families the polish step names (gpt-6.1-terra is terra 6.1).
+models = ["gpt", "terra", "luna", "sol"]
+
+# Days and months: proper nouns in English, so not in the common-word list. The three months that are also first names
+# are left out, so in a template they are judged as names.
+calendar = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "January", "February", "March",
+  "July", "September", "October", "November", "December",
+]
+
+# Synthetic tokens the fixtures and the conformance edge set are made of (nonsense on purpose).
+[fixtures]
+tokens = ["SYNTH", "DOTJSON", "CJKEND", "SPACEDOT", "TURK", "andjson", "padme", "appleonly", "auq", "zqw", "zqi", "zqt", "zqb", "foo", "rc", "abc123"]
+# Common words the synthetic conformance set writes capitalised that the first-name lists also hold (human-names).
+synthetic_capitalised = ["Ace", "Kale", "Ko"]
+# Words the conformance edge set uses on purpose for Unicode case folding and CJK boundaries.
+unicode_cases = ["straße", "istanbul", "加拿大"]
+# The synthetic conformance set's stand-ins for accented and CJK words (golden/synthetic.custom-spelling.toml):
+# loanwords, and runs of the commonest Chinese characters with no meaning together.
+synthetic_unicode = [
+  "coöperate", "entrée", "protégé", "déjà", "façade", "cliché", "fiancé", "smörgåsbord", "soufflé", "zoë", "garçon",
+  "attaché", "décor", "的一是", "在不了", "有和人", "这中大", "为上个", "国我以", "要他时", "来用们生", "到作地于", "出就分对",
+  "成会可主", "发年动同",
+]

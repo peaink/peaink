@@ -1,0 +1,59 @@
+[package]
+name = "dictation-linux"
+version.workspace = true
+edition = "2021"
+description = "Inkwire's Linux adapters: the ChatGPT sign-in in the Secret Service (GNOME Keyring) with a logged 0600 file fallback; and, on Linux, HTTP, the evdev key reader, X11 (clipboard, paste, the pill), the microphone and the desktop's notifications"
+publish = false
+
+[features]
+default = ["http"]
+# HTTP through ureq + rustls (ring compiles C, so the Mac's cross type-check of this crate,
+# `moon run inkwire-core:linux-check`, runs without it; the real build is made on Linux).
+http = ["dep:ureq", "dep:rustls"]
+# Microphone backends, compared by measurement on an XFCE desktop (
+# § Audio). The default spawns pw-record and links no audio library.
+audio-pipewire = ["dep:pipewire"]
+audio-cpal = ["dep:cpal"]
+
+[dependencies]
+dictation-core = { path = "../core" }
+# The rename field moves its caret by visible character, as the core counts a name (UAX #29).
+unicode-segmentation = "1"
+
+# D-Bus (the Secret Service, notifications, the GNOME portal and the Shell extension's service): zbus 6's `core`, the
+# messages, their encoding and the authentication commands with no connection or runtime ("for programs that do their
+# own I/O", zbus 6.6.0's release notes); the blocking socket is ours (src/dbus.rs, 2026-12-02). It replaced zbus 5 with
+# blocking-api and async-io: 67 crates in the Linux build against 20, and no `blocking` worker thread, whose 1.7.0
+# release woke the idle GNOME daemon twice a second (smol-rs/blocking#83; the `=1.6.2` pin this made unnecessary).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6.6", default-features = false, features = ["core"] }
+serde = "1"
+libc = "0.2"
+serde_json = "1"
+# HTTP with rustls and bundled roots: nothing from the system but libc (the speech endpoint
+# and ChatGPT); proxies off, as the Python client's curl --noproxy '*'.
+# The cryptography is named, not taken from ureq's `rustls` feature: *ring* (src/http.rs `crypto`). ureq 3.6.0's
+# `rustls` builds aws-lc-rs, a C library compiled with cmake (2026-12-06).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# X11 in pure Rust (no libxcb): the clipboard, XTest for the paste chord, RandR for the
+# monitor, and the pill's window.
+x11rb = { version = "0.14", default-features = false, features = ["xtest", "randr"] }
+# The pill's text: one system font file, memory-mapped, rasterized in-process (no fontconfig,
+# no cairo or pango: none of them needed for one line of CJK text).
+ab_glyph = "0.2"
+memmap2 = "0.9"
+# Colour emoji glyphs are PNG bitmaps (Noto Color Emoji): decoded only when a name shows one.
+png = { version = "0.18", default-features = false }
+pipewire = { version = "0.10", optional = true }
+cpal = { version = "0.18", optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/portal.rs: the mock portal and the extension's side are another D-Bus implementation (zbus 5's own connection,
+# object server and proxies) on a private bus, so the client in src/dbus.rs is tested against one it did not write.
+zbus5 = { package = "zbus", version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[dev-dependencies]
+# examples/testkit (the fake servers' JWTs and PKCE check).
+base64 = "0.23"
+sha2 = "0.10"

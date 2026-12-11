@@ -1,0 +1,7 @@
+# custom-spelling.toml -- what the speech engine mishears (heard) and what to write instead (replace).
+# Added to the built-in spellings; `remove = ["..."]` drops a built-in one. More in custom-spelling.d/.
+schema = 1
+
+# [[term]]
+# replace = "Example Corp"
+# heard = ["example core", "example court"]

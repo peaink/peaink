@@ -1,0 +1,23 @@
+# Rendered by release/channels.ts. A portable app: winget extracts the release zip into its own per-user folder and
+# puts `{{id_name}}` on PATH. dictation.exe has no install switches of its own (the self-installing exe of plan I4 was
+# superseded by the Store MSIX on 2026-12-01 and never built), so portable is the type that needs none. The exe is
+# unsigned: winget marks a download from its community source as trusted (Zone 2), so no SmartScreen prompt appears,
+# but the submission must pass winget's antivirus scan and Smart App Control still blocks an unsigned program.
+# SSoT-OK: ManifestVersion is winget's manifest format version, not ours.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
+PackageIdentifier: {{winget_id}}
+PackageVersion: {{VERSION}}
+InstallerLocale: en-US
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: {{id_name}}.exe
+  PortableCommandAlias: {{id_name}}
+ReleaseDate: {{DATE}}
+Installers:
+- Architecture: x64
+  InstallerUrl: {{URL:windows.zip}}
+  InstallerSha256: {{SHA256_UPPER:windows.zip}}
+ManifestType: installer
+ManifestVersion: 1.12.0

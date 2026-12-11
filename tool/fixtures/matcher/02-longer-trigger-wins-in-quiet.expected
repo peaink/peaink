@@ -1,0 +1,4 @@
+arm git t=0 until=600
+cancel git t=100
+arm git- t=100 until=700
+fire git- t=800 erase=4

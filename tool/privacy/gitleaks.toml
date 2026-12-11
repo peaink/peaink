@@ -1,0 +1,48 @@
+# gitleaks.toml -- the privacy check's gitleaks config: gitleaks' default rules, complete, plus three narrow rules of
+# its own as a second opinion on the template layer (a home folder with a real user name, a tailnet host, a tailnet
+# address). Allowlists are added here only for a measured false positive, each with its reason; the check ignores
+# inline gitleaks:allow comments and .gitleaksignore files, so this file is the only place one can live.
+title = "privacy check"
+
+[extend]
+useDefault = true
+
+# A home folder with a user name in it, on macOS, Linux and Windows. The placeholder user "example" and the
+# system's shared folders are not findings.
+[[rules]]
+id = "privacy-home-path"
+description = "A home folder with a real user name in it"
+regex = '''(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9][A-Za-z0-9._-]+)'''
+keywords = ["/users/", "/home/", "users\\"]
+
+[[rules.allowlists]]
+description = "the placeholder users (example, example-<word>) and the system's shared folders"
+regexTarget = "match"
+regexes = ['''(?:/Users/|/home/|\\Users\\{1,2})(?:example(?:-[a-z]+)?|Shared|Public|Default)$''']
+
+# A Tailscale MagicDNS name: names a device on a private tailnet.
+[[rules]]
+id = "privacy-tailnet-host"
+description = "A host name on a private tailnet (MagicDNS)"
+regex = '''\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b'''
+keywords = [".net"]   # the prefilter: the regex then wants the tailnet suffix
+
+# An address in Tailscale's range, the shared address space of RFC 6598 (a /10 that starts at 100.64).
+[[rules]]
+id = "privacy-tailnet-address"
+description = "An address in the tailnet range (RFC 6598 shared address space)"
+regex = '''\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b'''
+keywords = ["100."]
+
+# Measured false positives of gitleaks' default generic-api-key rule (2026-12-03, over the whole tree).
+[[allowlists]]
+description = "a hotkey chord (keys = \"ctrl+opt+shift+cmd+j\"): modifier and key names joined by +, never a secret"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''keys?\s*=\s*"?(?:(?:ctrl|control|opt|option|alt|shift|cmd|command|hyper|fn)\+)+(?:[a-z0-9]|f[0-9]{1,2}|space|tab|return|enter|escape|delete|left|right|up|down)"?''']
+
+[[allowlists]]
+description = "an unsigned test token: a JWT whose header is {\"alg\":\"none\"} (eyJhbGciOiJub25lIn0) proves nothing and signs nothing"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''eyJhbGciOiJub25lIn0\.[A-Za-z0-9_-]*\.''']

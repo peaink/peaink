@@ -1,0 +1,50 @@
+[package]
+name = "dictation"
+version.workspace = true
+edition = "2021"
+description = "Inkwire, one binary per system on one core: on Windows, ChatGPT dictation on the Copilot key and the receiver for dictations sent from the Mac"
+publish = false
+
+[[bin]]
+name = "dictation"  # installed on each device under its old name until rename PR 6 (the deploy scripts copy it)
+path = "src/main.rs"
+
+[dependencies]
+# The shared logic (../core) and this system's adapters (../windows; its pure parts build on
+# every host, so the host build runs their tests and the conformance gate).
+dictation-core = { path = "../core", features = ["opus"] }
+dictation-win = { path = "../windows" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+
+[features]
+# The Linux microphone backends measured against pw-record.
+audio-pipewire = ["dictation-linux/audio-pipewire"]
+audio-cpal = ["dictation-linux/audio-cpal"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dictation-linux = { path = "../linux" }
+# `orca-speech serve`: the speech endpoint Orca's microphone uses (dictation-core's speech_server, the Mac's one
+# implementation); the Windows build leaves it out.
+dictation-core = { path = "../core", features = ["opus", "speech-server"] }
+libc = "0.2"
+
+# The resident's own window, session and power calls (src/resident.rs).
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+]

@@ -1,0 +1,15 @@
+# snippets.toml -- text snippets: type the trigger, get the text. Layered over the built-in snippets;
+# an entry with a built-in trigger replaces it, `enabled = false` hides it. More snippets can live in
+# snippets.d/, one file each (`dictation add snippet` writes them).
+schema = 1
+
+# Every trigger must start with this, when set (here or in any snippets layer; unset: no rule).
+# `dictation config check`, `dictation add`, `dictation commit` and the Snippets editor refuse a
+# trigger without it before anything is written.
+# trigger_prefix = "$"
+# A trigger that contains any of these needs no prefix (unset: none; nothing without trigger_prefix).
+# trigger_prefix_exempt = ["@"]
+
+# [[snippet]]
+# trigger = ";;mail"
+# text = "alex@example.com"

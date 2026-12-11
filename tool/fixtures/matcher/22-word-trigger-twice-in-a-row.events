@@ -1,0 +1,9 @@
+# A word trigger used twice in a row fires both times: its expansion ends with
+# the retyped boundary, so the bridge's own delivery keys leave a word start
+# (operator, 2026-10-30: `$am` expanded once in a terminal, then not again
+# until another app had been used).
+0 type $sell 
+10 own
+500 type $sell 
+510 own
+900 type $sell.

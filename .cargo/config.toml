@@ -1,0 +1,49 @@
+# The workspace's own build settings, read by cargo run anywhere inside inkwire/ (cargo finds a .cargo/config.toml
+# from the directory it runs in). The release and fast profiles, the Mac's release profile, and the dev profile.
+# Why each value: measured on a 14-core Mac and a 32-core Linux host, 2026-11-29.
+
+# What ships (packaging/windows/build.sh for dictation.exe, DICTATION_PROFILE=release for a Linux binary; the Mac shell
+# through [profile.mac-release] below). It also overrides ~/.cargo/config.toml's release profile, which aborts on
+# panic: unwinding keeps the Windows resident alive when a transcription thread fails.
+[profile.release]
+panic = "unwind"
+lto = true
+opt-level = "s"
+codegen-units = 1
+strip = "symbols"
+
+# The Mac shell as it ships (tool/build.sh with DICTATION_PROFILE=release, and packaging/mac/bundle.sh): the release
+# profile with its whole-program optimisation spread over 16 code generation units. Measured in 2026-11-29 on the
+# Swift bridge's static library of dictation-core (retired 2026-11-30), and kept for the Rust shell that replaced it. Measured
+# against the threshold stated first (at most 3 % larger, no measurable change in the dictation path's CPU or peak
+# RSS): the library linked into a program calling every C function +1.6 % (1,064,640 to 1,081,248 bytes), the
+# dictation path (Ogg Opus of 60 s, custom spelling over 42,935 lines, 2,000 keyterm corrections) -1.4 % CPU, peak RSS
+# -0.2 %, interleaved runs; build 19.2 to 14.3 s. The same setting failed the threshold for the Linux musl binary
+# (+6.1 % size), so dictation.exe and the Linux binaries keep [profile.release].
+[profile.mac-release]
+inherits = "release"
+codegen-units = 16
+
+# Every everyday build that is not a test: the gates' binaries (the conformance binary, the Mac shell's gate build), the Windows and Linux cross-builds for tests, the scratch machine's e2e build.
+# `--profile fast`; output in target/fast/. Same code as release (panic = "unwind", opt-level "s"), without the step
+# that made every release build end in one serial 23-25 s rustc: no link-time optimisation, code generation in many
+# parallel units, and incremental compilation of the workspace's own crates.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+# Not stripped: nothing built in this profile ships, and stripping is one more step per binary.
+strip = "none"
+
+# cargo test and cargo check. Line tables only for our crates (backtraces keep file and line), no debug information
+# for dependencies: cargo's own recommendation for build speed ("Reduce amount of generated debug information",
+# doc.rust-lang.org/cargo/guide/build-performance.html), the same on every host.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# No [build] rustc-wrapper here: tool/cargo-fast sets it (tool/rustc-wrapper, sccache shared across worktrees), so any
+# copy of the workspace without tool/ (another session's scratch-machine sync, a bare `cargo` elsewhere) still builds.

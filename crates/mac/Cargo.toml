@@ -1,0 +1,50 @@
+[package]
+name = "dictation-mac"
+version.workspace = true
+edition = "2021"
+description = "Phase 2 of the one-Rust-codebase study: the Mac shell of Inkwire in Rust, grown from the phase-0 spike, replacing the Swift bridge at phase 3's cutover. Not installed until then."
+publish = false
+
+# Its own binary until the cutover: crates/inkwire's `inkwire` is the Windows and Linux binary, and
+# the Windows conformance gate runs that binary's host build on this Mac (the Windows conformance task),
+# so the Mac shell does not take over its main() before phase 3.
+[[bin]]
+name = "dictation-mac"  # tool/build.sh stages it as .build/release/dictation; deploy.sh installs it as Inkwire/inkwire until PR 6
+path = "src/main.rs"
+
+[dependencies]
+dictation-core = { path = "../core", features = ["opus", "speech-server"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+# The self-test's log patterns (src/mac/self_test.rs): ASCII log lines, so the small engine of the regex
+# project does; the full regex crate and its Unicode tables were 893,344 bytes (16 %) of the shipped binary (2026-11-30). Voice-send's
+# thank-you forms and the snippet checks' Unicode properties match by hand (dictation-core's unicode_props.rs), checked
+# against the regex crate, a dev-dependency of the core only, over every scalar.
+regex-lite = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+# HTTP for the core's Http port: ureq 3 with rustls, the crates the Linux build already uses (no
+# new crate in the lock). Measured in the study: a 44 MB upload peaked at 1.3 MB through ureq
+# against URLSession's 16.4 MB.
+# The cryptography is named, not taken from ureq's `rustls` feature: *ring* (src/mac/http.rs `crypto`). ureq 3.6.0's
+# `rustls` builds aws-lc-rs, a C library compiled with cmake (2026-12-06).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSData", "NSArray", "NSObject", "NSProcessInfo", "NSURL", "NSValue", "NSGeometry", "NSNotification", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "objc2-quartz-core", "objc2-core-foundation", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSPanel", "NSWindow", "NSView", "NSScreen", "NSEvent", "NSMenu", "NSMenuItem", "NSColor", "NSFont", "NSFontDescriptor", "NSAccessibility", "NSCell", "NSGraphics", "NSUserInterfaceItemIdentification", "NSAnimation", "NSControl", "NSTextField", "NSText", "NSTextView", "NSTrackingArea", "NSAppearance", "NSAccessibilityCustomAction", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSOpenPanel", "NSSavePanel", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSImage", "NSImageRep", "NSBitmapImageRep", "block2"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "CFRunLoop", "CFMachPort", "CFDate", "CFString", "CFCGTypes", "CFNumber", "CFData", "CFDictionary"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGError", "CGColor", "CGWindowLevel"] }
+# The pill's layers (GPTRecordingPill.swift's, as CALayer properties and CATextLayers): the same
+# binding family as objc2-app-kit; a new crate in the lock, read from the cargo cache.
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATextLayer", "CAAnimation", "CAMediaTiming", "CAMediaTimingFunction", "CATransaction", "CATransform3D", "CAFrameRateRange", "CABase"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXUIElement", "AXError", "AXValue", "AXValueConstants"] }
+
+# The oracle the self-test's regex-lite patterns are checked against (src/mac/self_test.rs tests).
+[dev-dependencies]
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }

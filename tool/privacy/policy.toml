@@ -1,0 +1,145 @@
+# policy.toml -- what the privacy check (check.ts) reads: the scanners and their config, the default-deny template
+# layer, and the exact-match layer's rules. Paths are relative to this folder.
+#
+# IN scope: everything any contributor's check needs. OUT of scope: the exact-match layer's sources, which are a
+#   maintainer's own local files and live only in that maintainer's clone (git config privacy.exactSource).
+schema = 1
+
+[scanners]
+gitleaks = "gitleaks"
+trufflehog = "trufflehog"
+gitleaks_config = "gitleaks.toml"     # the default rules plus three narrow ones (home path, tailnet host and address)
+trufflehog_config = "trufflehog.yaml"  # two narrow custom detectors (home path, tailnet host)
+# detect-secrets over the template files only, pinned; its committed baseline must stay empty (a secret in a template is
+# never accepted, so there is nothing to baseline).
+detect_secrets = ["uv", "tool", "run", "--from", "detect-secrets==1.5.0", "detect-secrets"]
+detect_secrets_baseline = "detect-secrets.baseline"
+
+# The default-deny template layer (templates.ts): every value in a shipped example config (examples/, also the
+# compiled-in defaults) or a test fixture must be an approved placeholder, so a name no list has ever seen still fails.
+# Globs are paths from the repository's root.
+[templates]
+globs = ["examples/**", "tool/fixtures/**", "crates/core/conformance/golden/*.custom-spelling.toml"]
+vocabulary = "vocabulary.toml"               # committed, reviewed: fictional names, technical words, fixture tokens
+words = "node_modules/word-list/words.txt"   # the common words: the word-list package (MIT, SCOWL-derived, with inflections)
+fake_key = "sk-EXAMPLE-0000"                 # the one key-shaped literal a template may hold
+# First names, from the human-names package (MIT): a capitalised word in one is a name even when it is also a common
+# word, and the exact-match layer looks for one a maintainer's files write capitalised.
+given_names = [
+  "node_modules/human-names/data/female-human-names-en.json",
+  "node_modules/human-names/data/male-human-names-en.json",
+  "node_modules/human-names/data/female-human-names-de.json",
+  "node_modules/human-names/data/male-human-names-de.json",
+  "node_modules/human-names/data/female-human-names-es.json",
+  "node_modules/human-names/data/male-human-names-es.json",
+  "node_modules/human-names/data/female-human-names-fr.json",
+  "node_modules/human-names/data/male-human-names-fr.json",
+  "node_modules/human-names/data/female-human-names-it.json",
+  "node_modules/human-names/data/male-human-names-it.json",
+  "node_modules/human-names/data/female-human-names-nl.json",
+  "node_modules/human-names/data/male-human-names-nl.json",
+]
+
+# Every template file has a kind; the first matching glob wins, and a file with no kind is a finding.
+[[templates.kind]]
+glob = "**/*snippets*.toml"
+format = "toml"
+schema = "schemas/snippets.schema.json"
+
+[[templates.kind]]
+glob = "**/*custom-spelling*.toml"
+format = "toml"
+schema = "schemas/custom-spelling.schema.json"
+
+[[templates.kind]]
+glob = "**/*keyterms*.toml"
+format = "toml"
+schema = "schemas/keyterms.schema.json"
+
+[[templates.kind]]
+glob = "**/*hotkeys*.toml"
+format = "toml"
+schema = "schemas/hotkeys.schema.json"
+
+[[templates.kind]]
+glob = "**/*polish*.toml"
+format = "toml"
+schema = "schemas/polish.schema.json"
+
+# The device profiles' catalog (also the compiled-in default and the source of the Linux packages' hwdb file):
+# public, reviewed data about products (USB ids, HID usages), never a person's own device list.
+[[templates.kind]]
+glob = "**/*devices*.toml"
+format = "toml"
+schema = "schemas/devices.schema.json"
+
+[[templates.kind]]
+glob = "**/config.toml"
+format = "toml"
+schema = "schemas/config.schema.json"
+
+# A per-computer overlay of the starter settings (hosts/<computer>.toml): config keys and customization tables.
+[[templates.kind]]
+glob = "**/hosts/*.toml"
+format = "toml"
+schema = "schemas/host.schema.json"
+
+# The starter settings' own entry schemas (what `dictation add <kind> --schema` prints): checked as JSON Schemas.
+[[templates.kind]]
+glob = "**/schemas/*.schema.json"
+format = "json"
+schema = "schemas/json-schema.schema.json"
+
+# A template folder's own docs (README, SETTINGS, AGENTS) and the starter settings' gitignore: prose, so every
+# line's capitalised words are judged.
+[[templates.kind]]
+glob = "**/*.md"
+format = "prose"
+
+[[templates.kind]]
+glob = "**/gitignore"
+format = "prose"
+
+# The text expander's matcher vectors (tool/test-recognizer.sh): timed key events and the decisions expected.
+[[templates.kind]]
+glob = "tool/fixtures/matcher/*.events"
+format = "lines"
+grammar = '^\d+ (?:type(?: .*)?|tick|bs|ret|click|own|key \d+(?: [a-z]+)*)$'
+
+[[templates.kind]]
+glob = "tool/fixtures/matcher/*.expected"
+format = "lines"
+grammar = "^(?:arm \\S+ +t=\\d+ until=\\d+|cancel \\S+ +t=\\d+|fire(?:-if-word-start)? \\S+ +t=\\d+ erase=\\d+(?: boundary='.')?)$"
+
+# A fake server written as code: the value rules apply (hosts, addresses, phones, paths, keys); words in code do not.
+[[templates.kind]]
+glob = "tool/fixtures/**/*.ts"
+format = "code"
+
+# The exact-match layer (exact.ts), maintainers only: their real local customization files (each clone's git config
+# privacy.exactSource, one value per file or folder), hashed in memory with a per-run salt and never written anywhere;
+# the checked files are screened for the same hashes.
+[exact]
+# Program and doc files a settings folder keeps beside its data (a README, AGENTS.md, a lint script, hooks): about the
+# customizations, not customizations, and their prose matches ordinary docs. Skipped only while walking a folder;
+# dot-entries there (.git, ignore files, tool caches) are always skipped.
+skip_in_folders = [".md", ".py", ".sh", ".bash", ".zsh", ".ts", ".js", ".mjs", ".rs", ".swift", ".ps1"]
+
+# Files reviewed as public although they share text with a maintainer's local files: the exact-match layer passes each
+# only while its SHA-256 is the reviewed one (any edit lapses it). The template layer screens them regardless.
+[[exact.reviewed]]
+path = "examples/polish.toml"
+sha256 = "78c2ba8c60a65e335028ff9ba7563476f882ed635f2ed4a174c3a19ece53b858"
+reason = "the shipped polish styles, also the compiled-in defaults: their prompt prose began as a maintainer's own polish styles; reviewed 2026-12-01 as product text (neutral content only), and it passes the default-deny template layer with zero findings"
+
+# Lines reviewed as product text that a maintainer's files hold because the app writes it into them; keyed by the
+# SHA-256 of the line's exact text (any edit lapses the row).
+[[exact.reviewed_lines]]
+path = "examples/README.md"
+line_sha256 = "8068b4a7037149ad87cb019901c6a2ced906083b01ed1c06ae981baf1fb740fb"
+reason = "the product's own key feature named in prose, which a maintainer's hotkeys file also names"
+
+[[exact.reviewed_lines]]
+path = "examples/hotkeys.toml"
+line_sha256 = "b1113436c8afc33440de40b6b9eb8f25f7740f0cd5aed5f38e8e50ca592fadbf"
+reason = "the CLI's own usage line, which a hotkeys file's header comment repeats"

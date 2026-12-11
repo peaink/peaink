@@ -1,0 +1,31 @@
+# Synthetic hotkeys for tool/test-hotkeys.sh: chords nothing else on the Mac uses
+# (all four modifiers), commands that only append to @MARKER@ (the test substitutes a path: a command gets no environment from the bridge).
+schema = 1
+
+[[hotkey]]
+id = "probe-j"
+keys = "ctrl+opt+shift+cmd+j"
+run = ["/bin/sh", "-c", "echo \"j $HOTKEY_TAG tmp=${TMPDIR:+set}\" >> @MARKER@"]
+env = { HOTKEY_TAG = "env-ok" }
+
+[[hotkey]]
+id = "probe-k"
+keys = "cmd+shift+opt+ctrl+k"
+run = ["/bin/sh", "-c", "echo k >> @MARKER@"]
+
+# Multi-press: tap 1 and 2 sleep, so a later tap must stop them ("survived" never
+# appears); tap 3 is instant; a 4th tap inside the window is ignored.
+[[hotkey]]
+id = "probe-m"
+keys = "ctrl+opt+shift+cmd+m"
+run = ["/bin/sh", "-c", "echo m1 >> @MARKER@; sleep 3; echo m1-survived >> @MARKER@"]
+repeat_run = [["/bin/sh", "-c", "echo m2 >> @MARKER@; sleep 3; echo m2-survived >> @MARKER@"],
+              ["/bin/sh", "-c", "echo m3 >> @MARKER@"]]
+repeat_window_ms = 400
+
+# A parked alternative may share an enabled chord and need not exist.
+[[hotkey]]
+id = "probe-parked"
+keys = "ctrl+opt+shift+cmd+j"
+enabled = false
+run = ["/nonexistent/parked"]

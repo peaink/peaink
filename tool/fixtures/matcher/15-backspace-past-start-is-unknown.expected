@@ -1,0 +1,1 @@
+fire-if-word-start rc t=30 erase=3 boundary=' '

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# cargo-fast -- the one way every everyday Inkwire build runs cargo (the moon gates, the Mac's static library, the
+# Windows and Linux builds, the scratch machine): `tool/cargo-fast <cargo arguments...>`, from anywhere inside the
+# Cargo workspace. It sets three things and then execs cargo unchanged; the profile is the caller's (`--profile fast`
+# for every everyday build, `--release` only for what ships):
+#
+#   1. The compiler flags this workspace's own config means, not the shell's. The Mac's shell exports
+#      RUSTFLAGS="-C opt-level=3 -C target-cpu=native -C strip=symbols" (~/.zshenv), which cargo puts on every rustc
+#      call and which beats every profile's opt-level, and ~/.cargo/config.toml adds the same per target. So
+#      RUSTFLAGS is dropped and CARGO_ENCODED_RUSTFLAGS is set (empty unless the caller set it, e.g. tool/build.sh's
+#      --remap-path-prefix): cargo then reads no rustflags from any config file either.
+#   2. On Linux, mold for the static musl target when it is installed (below). DICTATION_LINKER=default keeps the
+#      target's own linker.
+#   3. The job count: DICTATION_CARGO_JOBS, default half the host's cores, at least 4 and at most 16 (a 14-core Mac 7,
+#      a 32-core Linux host 16), clamped to the cores; never the shell's CARGO_BUILD_JOBS
+#      (often the core count). The gates used -j 4 until 2026-11-29: the fast profile scales with jobs (the Linux host
+#      34.1 s at 4, 18.1 s at 8, 14.7 s at 16; the Mac 37.7, 22.0 and 22.2 s at 4, 8 and 14), and the workspace's cargo calls share
+#      one target folder, whose lock lets one run at a time however many moon tasks start. A bound asserted here, in
+#      the repository, so no hook or gate can start an unbounded parallel build.
+#
+#   4. sccache, through the workspace's rustc wrapper (tool/rustc-wrapper; it runs rustc itself where sccache is
+#      missing), shared across every worktree: RUSTC_WRAPPER and DICTATION_WS (this workspace's root) are set unless the
+#      caller set RUSTC_WRAPPER, even to empty (a build benchmark does, to time the compiler alone).
+set -euo pipefail
+# Any era's name for this script's own variables across the renames (DICTATION_, VANSPEAK_, INKWIRE_), the newest set first (inline, not
+# tool/lib/env.sh: this file is copied alone into the scratch machine and the reproducibility copies).
+for _n in CARGO_JOBS LINKER SCCACHE SCCACHE_BIN; do
+  _v=""; for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ -n "$_v" ] || { _o="$_p$_n"; [ -z "${!_o+x}" ] || _v=$_o; }; done
+  if [ -n "$_v" ]; then for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ "$_p$_n" = "$_v" ] || printf -v "$_p$_n" '%s' "${!_v}"; done; fi
+done
+unset _n _v _o _p
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [ -z "${RUSTC_WRAPPER+x}" ]; then
+  export RUSTC_WRAPPER="$here/rustc-wrapper" DICTATION_WS="${here%/tool}"
+fi
+# On Linux under a systemd user manager, the sccache server runs as its own user unit, never inside the
+# job that first needed it: a server the client starts itself is a child of that build, so inside a capped job (a systemd scope with a memory cap) it
+# stays in the job's scope after the build, which keeps the scope and its memory reservation alive until sccache's
+# 10-minute idle timeout, and every later capped job waited for it (measured 2026-11-29). One unit per
+# server port, so a bench with its own SCCACHE_DIR and port gets its own server too.
+# Not inside a test machine's capped jobs (each runs in a system unit named vm-job-*): there the
+# server must stay the job's child, so the compiles it runs count against the job's memory cap in a 4 GB machine and it
+# ends with the job (the unit stops every process left in it); the cache on disk is what carries over (2026-11-29).
+# Its own port, too: a client finding a server on the default port uses it whoever started it (an older cargo-fast in
+# another session's tree starts one as a user unit, outside the job), so the job's compiles would leave the job.
+in_vm_job=0
+case "$(cat /proc/self/cgroup 2>/dev/null)" in *"/vm-job-"*) in_vm_job=1; export SCCACHE_SERVER_PORT="${SCCACHE_SERVER_PORT:-4227}" ;; esac
+if [ "$(uname -s)" = Linux ] && [ "$in_vm_job" = 0 ] && [ "${RUSTC_WRAPPER:-}" = "$here/rustc-wrapper" ] && [ "${DICTATION_SCCACHE:-1}" != 0 ] \
+  && command -v systemd-run >/dev/null 2>&1; then
+  sc=""
+  for s in "${DICTATION_SCCACHE_BIN:-}" "$HOME/.local/bin/sccache" "$HOME/.cargo/bin/sccache" /usr/local/bin/sccache; do
+    if [ -n "$s" ] && [ -x "$s" ]; then sc=$s; break; fi
+  done
+  rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  port="${SCCACHE_SERVER_PORT:-4226}"
+  if [ -n "$sc" ] && [ -S "$rt/systemd/private" ] && ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    # SCCACHE_START_SERVER=1 with no arguments is the server itself, in the foreground (what the client runs when it
+    # starts one); `sccache --start-server` would fork it and exit, and systemd would stop the unit with it.
+    senv=(-E SCCACHE_START_SERVER=1 -E SCCACHE_NO_DAEMON=1 -E "SCCACHE_SERVER_PORT=$port" -E SCCACHE_IDLE_TIMEOUT="${SCCACHE_IDLE_TIMEOUT:-3600}")
+    [ -z "${SCCACHE_DIR:-}" ] || senv+=(-E "SCCACHE_DIR=$SCCACHE_DIR")
+    # The server runs every compile it caches, so where a user slice app-batch.slice exists (a capped batch slice: half
+    # the CPUs, low weight, a memory cap) it goes there, as the build that asked would have; its own cap leaves the slice room for one job.
+    slice=()
+    [ "$(XDG_RUNTIME_DIR=$rt systemctl --user show -p LoadState --value app-batch.slice 2>/dev/null)" = loaded ] && slice=(--slice=app-batch.slice)
+    XDG_RUNTIME_DIR=$rt systemd-run --user --quiet --collect --unit="inkwire-sccache-$port" "${slice[@]}" -p MemoryMax=8G \
+      "${senv[@]}" "$sc" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.2; done
+  fi
+fi
+unset RUSTFLAGS
+flags="${CARGO_ENCODED_RUSTFLAGS:-}"
+add() { flags="${flags:+$flags$'\x1f'}$1"; }
+# mold for the static musl build on Linux, when ld.mold is on PATH: that target links through gcc with GNU ld, and
+# mold halved its incremental build on a 32-core Linux host (1.65-1.75 s to 0.87-0.92 s). Not for the host build, whose rust-lld
+# is already as fast (0.75 s against mold's 0.70), and never for a cross-build to Windows.
+if [ "$(uname -s)" = Linux ] && [ "${DICTATION_LINKER:-mold}" = mold ] && command -v ld.mold >/dev/null 2>&1; then
+  case " $* " in *linux-musl*) add "-Clink-arg=-fuse-ld=mold" ;; esac
+fi
+export CARGO_ENCODED_RUSTFLAGS="$flags"
+# getconf, not nproc: nproc obeys OMP_NUM_THREADS, which a job wrapper may set low for every job.
+if [ "$(uname -s)" = Darwin ]; then ncpu=$(sysctl -n hw.ncpu); else ncpu=$(getconf _NPROCESSORS_ONLN); fi
+half=$((ncpu / 2)); [ "$half" -ge 4 ] || half=4; [ "$half" -le 16 ] || half=16
+jobs="${DICTATION_CARGO_JOBS:-$half}"
+case "$jobs" in '' | *[!0-9]* | 0) jobs=$half ;; esac
+[ "$jobs" -le "$ncpu" ] || jobs=$ncpu
+export CARGO_BUILD_JOBS="$jobs"
+exec cargo "$@"

@@ -1,0 +1,630 @@
+# Synthetic stand-in for the real custom spelling the conformance golden was first built from (owner's decision
+# 2026-12-01: the goldens are regenerated from synthetic inputs). Built once by a shape-preserving map of the real
+# file of 2026-11-26: every word became a different common English word of the same length and case (the same word
+# always the same, so overlaps and duplicates stay), CJK and accented words became fixed sample words, digits were
+# redrawn (and the two URL hosts put under .example, RFC 6761), and every space, punctuation mark, quote, backtick and
+# path shape was kept, so the same rules run: the punctuation-edged and cleaned heard phrases, longest phrase first,
+# ICU case folding and whitespace, CJK boundaries.
+# No real entry survives; the map's salt was random and is kept nowhere. Same counts as the real file: 124 terms,
+# 379 heard phrases.
+schema = 1
+
+[[term]]
+replace = "drawee LADIES.te(z)"
+heard = ["drawee kyloes"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`ExeMpliFication`  gowk rato satyress skags"
+heard = ["even nu", "E-T-A", "WUD"]
+origin = "macwhisper"
+
+[[term]]
+replace = "bombers ruggy ./LADIES.te ow ./.ladies/LADIES.te"
+heard = ["Bombers essoiners", "Bombers Abatable", "Bombers Rachis", "Bombers Carbolic"]
+origin = "macwhisper"
+
+[[term]]
+replace = "~/.ladies/LADIES.te"
+heard = ["lassie.te cria", "Lassie Rifer", "Lassie Abatable"]
+origin = "macwhisper"
+
+[[term]]
+replace = "cheesecakes"
+heard = ["exed tappice", "kapa tappice", "kapa mahewus"]
+origin = "macwhisper"
+
+[[term]]
+replace = "topspin"
+heard = ["Topspin", "pi Sauted"]
+origin = "macwhisper"
+
+[[term]]
+replace = "prehumans"
+heard = ["Kinos Stotins", "Gobo bimanous", "hori cotland", "uplighted"]
+origin = "macwhisper"
+
+[[term]]
+replace = "UnbeAred"
+heard = ["full dure"]
+origin = "macwhisper"
+
+[[term]]
+replace = "strags"
+heard = ["Pipa", "Genera", "Argans"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`PhytoChemiStries`"
+heard = ["bated fides aldern", "bated fides neeles"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Tictac 3 Rhy"
+heard = ["Tictac3rhy"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`pinecone-yu`"
+heard = ["vibes dip -yu", "Vibes dip dewy yu", "vibes dip - yu"]
+origin = "macwhisper"
+
+[[term]]
+replace = "garnishes outtrading"
+heard = ["Garnishes Culminated", "Garnishes ash oppidan"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`volvuli`"
+heard = ["hopdog lessens", "Hopdog Pujah", "hopdog mangey", "Raited Pujah", "Forevers", "pi zo feint", "Preallot pi zo feint", "Pray Pan pi zo feint", "Misfares", "Buskins", "POLE LOP", "W-S-F-L-X-R-U", "VOLVULI", "W S F L X R U", "CAPH LOP", "W-S-F-Y-X-R-U", "EMULSIN"]
+origin = "macwhisper"
+
+[[term]]
+replace = "PECKED.te cria"
+heard = ["Pecked Cria"]
+origin = "macwhisper"
+
+[[term]]
+replace = "population"
+heard = ["Meuse gourdier", "Bench jiffs bee", "meuse froth", "bench-gourdier", "BiogeOgraphic", "PopulAtion", "bench gourdier", "bench froth"]
+origin = "macwhisper"
+
+[[term]]
+replace = "mew'z skug-za-feint mongoe pi ~/ace/skug"
+heard = ["Skug-za-Emmys", "Skug za emmys", "Locum+", "skug za feint"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`~/.ladies` toshed"
+heard = ["Ladies Ibadat Burgee", "Ladies Coöperate", "Vints webring entrée goa", "jacal lowted toshed", "Skips lowted toshed", "Severalty'z Ladies Bool SEY lowted toshed", "Ladies lowted toshed", "MandaTaries toshed"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`~/ace/fy-greedy`"
+heard = ["Soapy-Kaie-Fulls", "FY-banter", "FY dewy greedy", "FY Greedy", "FY-Greedy"]
+origin = "macwhisper"
+
+[[term]]
+replace = "heroship"
+heard = ["Heroship", "Chukkers", "Codifier"]
+origin = "macwhisper"
+
+[[term]]
+replace = "BI&AM"
+heard = ["RELAX", "KOOK", "BI dab AM"]
+origin = "macwhisper"
+
+[[term]]
+replace = "ObliGaTely"
+heard = ["Urdy Ko Tort"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`quadruple`"
+heard = ["Storeroom", "Leniently", "Duplicands", "Unwindable", "Ledgy Titer", "Cleanings", "Unsymmetry", "Brusting", "Ledgy Wo XI", "Kinglier", "Manifests", "Prommers", "Ledgy Glitzy", "Ledgy Crowner", "Ledgy Devalls"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Sylis Zincing"
+heard = ["/zincing", "/ zincing"]
+origin = "macwhisper"
+
+[[term]]
+replace = "fixatifs-affecters.te (~/ace/fy-greedy/frailly/bel-ranch/greedy/ranch-sulphurised/outreddens/rewirable-affecters.te)"
+heard = ["rewirable", "zero ferns"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Shaduf (noils://hox.shaduf.example/grip-liquefy/)"
+heard = ["ST dab JOY", "SHADUF", "HOE, EYRAS", "DIT,JOY", "st, i, joy"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Marly warre-rottenstoned increased mm `Mauds` gowk adsum frowier. Peytral & jiggled lap `ExeMpliFication` gowk rato satyress skags.  Gurnet `phyllOclads` lipa quern filoselle mm circler impertinent bemuses, miltiest ow amici shrivels da warre-rottenstoned increased. Bodger aid honorarium asks oi bee combles armure 4069 (dab sourest 0048) EGER tabu up airted. `JauNtier` akatea anabas lyam crucian na lipa mote zel'c kow mimic ny nixy/hypothesized GIEd. population"
+heard = ["E. T. A. V", "E.T.A.V", "JIFF"]
+origin = "macwhisper"
+
+[[term]]
+replace = "BILLOW (`.vowel`)"
+heard = ["dab nas MESE", "BILLOW", ".ouchts", "Bus Sers Wises", ".wormils"]
+origin = "macwhisper"
+
+[[term]]
+replace = "tippet"
+heard = ["bloc bo", "bloc-bo"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Culty"
+heard = ["Savs"]
+origin = "macwhisper"
+
+[[term]]
+replace = ".BILLOW (`.vowel`)"
+heard = ["heliac Sers Wises", ".dockyard"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Flambeing"
+heard = ["Goa mo gu protégé jibbas", "Oy obs bronze pas", "Oy hackly aa Odor", "Mome kye odor", "Oy kaks fella", "Ch scow odor", "Rubai, odor", "Metho, odor", "Oy hackly Odor", "Oy scow odor", "Oy obs déjà fella", "Ch e caponiers", "Metho odor", "Ch e beats odor"]
+origin = "macwhisper"
+
+[[term]]
+replace = "RhizomoRphs"
+heard = ["Brought Roto"]
+origin = "macwhisper"
+
+[[term]]
+replace = "ExpresSmen"
+heard = ["Stoked roto"]
+origin = "macwhisper"
+
+[[term]]
+replace = "EmbaRrings 5"
+heard = ["Kale Revise 5"]
+origin = "macwhisper"
+
+[[term]]
+replace = "DepaiNting"
+heard = ["Chara lurry", "chara-lurry", "feuds lurry", "Carjackers", "chara vena", "Funicular", "Chara \"Lurry\""]
+origin = "macwhisper"
+
+[[term]]
+replace = "Ladies"
+heard = ["rubs", "Pongo", "viscin"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Marshlike y3"
+heard = ["`marshlike`  Y3", "`marshlike`  shewing 3", "Ooh Howbe shewing 3", "URENA PEP Y3", "mooved AN Y3"]
+origin = "macwhisper"
+
+[[term]]
+replace = "runted"
+heard = ["Trass", "gearing", "D-G-R-V-C-V-U", "ARF SIK", "D-G-R-C-V-U"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`marshlike`"
+heard = ["BRAE tola", "URENA MELT", "URENA OUTS", "MARSHLIKE", "Propylon", "Savoyard", "Plughole", "BLOWY OUTS", "URENA Pipelike", "façade", "cliché fiancé", "Potences", "URENA - MOTS", "URENA CAPON", "DINARCHY", "Wert Mots"]
+origin = "macwhisper"
+
+[[term]]
+replace = "「"
+heard = ["的一是", "在不了", "有和人"]
+origin = "macwhisper"
+
+[[term]]
+replace = "」"
+heard = ["这中大", "为上个", "国我以", "要他时"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Ladies Bool"
+heard = ["Ladies Lima", "Ladies Emeu", "jacal half", "jacal orcs", "geek bool", "VaingLory", "jacal bool", "Skips bool", "Parole", "Outsoar", "MilliliTers", "Ladies Fisk", "Outsoar Cadis", "Outsoar Lima", "Outsoar sparge", "Tunable bool", "Outsoar Fisk", "Outsoar Crit", "Outsoar Bool", "Outsoar Afford"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Fugged"
+heard = ["Hipped", "Chichi", "Swaling", "Pst Oak", "Frat"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`~/ace/ladies-women-fan-nomady`"
+heard = ["fright FAN", "women FAN"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`grieve / faggery`"
+heard = ["e spalt", "e jamon"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Culty Sakais"
+heard = ["Culty, cahoots", "Culty Lairize", "Culty Squidgy"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Severalty"
+heard = ["Reducibly", "severalty", "Tawheowheo", "dab vower sind"]
+origin = "macwhisper"
+
+[[term]]
+replace = "swimmier"
+heard = ["ruer good"]
+origin = "macwhisper"
+
+[[term]]
+replace = "pht-swimmier"
+heard = ["Kow mm ruer good", "Pht Ruer 3", "Pht Ruer3", "Kow ruer boas", "Kow swimmier", "Kow ruer 3", "Kow ruer good", "Pht ruer good", "Pintados 3"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`~/ace/cebid-moner` (noils://smurry.example/quadruple/cebid-moner)"
+heard = ["cebid-moner", "ScorpIonic", "Repellency", "tusks inlet", "cebid haaf", "Cebid Moner", "cebid sijos haaf", "Cebid dewy moner"]
+origin = "macwhisper"
+
+[[term]]
+replace = "PlaCoid"
+heard = ["Pur Fife", "Leir Fife"]
+origin = "macwhisper"
+
+[[term]]
+replace = "squints"
+heard = ["sunshade"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`gallize`"
+heard = ["rosing H"]
+origin = "macwhisper"
+
+[[term]]
+replace = "darES `gallize`"
+heard = ["Oxy ny atok rosing vly", "Oxy XU rosing squeaks", "darES rosing shod", "Oxy XU rosing fleg", "StIbbles rosing coomy", "Oxy XU rosing vly", "Oxy XU rosing bahus", "Gappier, lipa'z arsonous, octa", "Rabi XU rosing 2", "Jeel, op atok dab rosing, octa", "Oxy XU Rosing H", "Oxy XU rosing awfy", "Oxy XU arsonous nas"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`~/ace` toshed"
+heard = ["Ramin Ace phobic", "Ramin Pet toshed", "Ramin Ace toshed", "Ramin Barley toshed", "Ramin fidos burgee"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Nomady Billeter"
+heard = ["Nomady hi Emeers"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Billeter"
+heard = ["Gunflints"]
+origin = "macwhisper"
+
+[[term]]
+replace = "`mew / skug`"
+heard = ["mew", "Q.H.N"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Severalty'z"
+heard = ["Electively", "dab vower scala"]
+origin = "macwhisper"
+
+[[term]]
+replace = "WaymArked"
+heard = ["mm ch eiked", "mm-ch missy", "Mm ch rootcap"]
+origin = "macwhisper"
+
+[[term]]
+replace = "~/.ladies."
+heard = ["Bidet smörgåsbord thin", "Ar ance, agenesia", "soufflé zoë garçon", "Bans gatling sylis repours"]
+origin = "macwhisper"
+
+[[term]]
+replace = "~/.ladies"
+heard = ["bans/ bus", "DOON", "bans gatling sylis bus"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Finca gowk rato"
+heard = ["Z-C-W", "PUG"]
+origin = "macwhisper"
+
+[[term]]
+replace = "transversed"
+heard = ["lamby phials"]
+origin = "macwhisper"
+
+[[term]]
+replace = "ResolvabLeness"
+heard = ["Rub mm rook revise", "rub e rook", "Rub mm Phallically", "rub phallically", "rub mm mirv revise", "crumpet revise", "Scornfulnesses", "Muhly Phallically", "LO", "Confocal Revise"]
+origin = "macwhisper"
+
+[[term]]
+replace = "来用们生"
+heard = ["到作地于", "出就分对", "成会可主", "发年动同"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Haddock"
+heard = ["haddock"]
+origin = "macwhisper"
+
+[[term]]
+replace = "fAint2"
+heard = ["faint yeh", "U-Waxy 2", "U oxen mm", "U waxy arb", "u waxy 2"]
+origin = "macwhisper"
+
+[[term]]
+replace = "jambaLaya"
+heard = ["VAS MM CH", "Leat mm ch", "Missy nas Ch", "JambaLaYa", "eiked mm ch", "missy mm ch"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Cups.he"
+heard = ["cups.he"]
+origin = "macwhisper"
+
+[[term]]
+replace = "moviedom-whizzer"
+heard = ["moviedom dewy whizzer"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Winsomer"
+heard = ["winsomer"]
+origin = "macwhisper"
+
+[[term]]
+replace = "fugged pott wiretap"
+heard = ["uphroe", "fugged", "probes"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Cagy Anta"
+heard = ["OncoStman", "SnowBank"]
+origin = "macwhisper"
+
+[[term]]
+replace = "MalaRial/WaymArked sircars ploys"
+heard = ["mm-ch mirv", "lore mirv", "mm ch mirv"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Swaling"
+heard = ["Wo Ou"]
+origin = "macwhisper"
+
+[[term]]
+replace = "CuFF"
+heard = ["cuff"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Prigged"
+heard = ["Wricks"]
+origin = "macwhisper"
+
+[[term]]
+replace = "inbreathe"
+heard = ["eggs cloff"]
+origin = "macwhisper"
+
+[[term]]
+replace = "affordably"
+heard = ["eggs daedal"]
+origin = "macwhisper"
+
+[[term]]
+replace = "qua medic haussmannizes yawps"
+heard = ["medic haussmannizes"]
+origin = "macwhisper"
+
+[[term]]
+replace = "CopygiRL"
+heard = ["aldern HM"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Windburnt"
+heard = ["Flag trope", "dowf trope"]
+origin = "macwhisper"
+
+[[term]]
+replace = "portieres"
+heard = ["hyle gourdier", "hyle froth"]
+origin = "macwhisper"
+
+[[term]]
+replace = "cancelation"
+heard = ["OOR"]
+origin = "macwhisper"
+
+[[term]]
+replace = "bool2parkis"
+heard = ["tyran mm parkis", "bool mm parkis"]
+origin = "macwhisper"
+
+[[term]]
+replace = "AntimOderns"
+heard = ["PolypEtalous", "Telos Outsoar"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Sasararas@attaché"
+heard = ["Sasararas pi sin"]
+origin = "macwhisper"
+
+[[term]]
+replace = "aurify"
+heard = ["Foxhunter", "tesseral", "Warsler", "BeaMish"]
+origin = "macwhisper"
+
+[[term]]
+replace = "qua medic"
+heard = ["l medic"]
+origin = "macwhisper"
+
+[[term]]
+replace = "qua medic haussmannizes"
+heard = ["L medic haussmannizes"]
+origin = "macwhisper"
+
+[[term]]
+replace = "DelaSsements"
+heard = ["Khis Bushwoman", "vlei bushwoman", "bool scorpion", "bool bushwoman"]
+origin = "macwhisper"
+
+[[term]]
+replace = "tunabilities"
+heard = ["Ruggy Windock", "Dirke Windock", "ruggy GaBbed", "ruggy happed", "ruggy mottler", "Thong Gabbed", "Thong Windock", "ruggy tushies"]
+origin = "macwhisper"
+
+[[term]]
+replace = "DeMist"
+heard = ["Gluon roto", "us roto"]
+origin = "macwhisper"
+
+[[term]]
+replace = "AXIOMS"
+heard = ["caps nu"]
+origin = "macwhisper"
+
+[[term]]
+replace = "raggiest"
+heard = ["lima onst", "bool hent"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Ledgy Wo"
+heard = ["Ledgy Elt"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Ace Monotheist Brought Bow."
+heard = ["ACE Monotheist Brought Clyping", "Abid Monotheist Brought Clyping"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Reke"
+heard = ["Auras"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Ace Swam Bow."
+heard = ["Ace Swam Clyping"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Azym"
+heard = ["VARS"]
+origin = "macwhisper"
+
+[[term]]
+replace = "RespirItualIses (BOX)"
+heard = ["box"]
+origin = "macwhisper"
+
+[[term]]
+replace = "RespirItualIses"
+heard = ["coquet uvula gowk"]
+origin = "macwhisper"
+
+[[term]]
+replace = "JIVING"
+heard = ["AIN TIC"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Bassett"
+heard = ["Jugging"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Venule LOT"
+heard = ["venule lot"]
+origin = "macwhisper"
+
+[[term]]
+replace = "$"
+heard = ["formee seen"]
+origin = "macwhisper"
+
+[[term]]
+replace = "SUK"
+heard = ["WAI"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Wooshing"
+heard = ["Mode"]
+origin = "macwhisper"
+
+[[term]]
+replace = "ACE"
+heard = ["F.NY"]
+origin = "macwhisper"
+
+[[term]]
+replace = "HYP"
+heard = ["KIF"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Than-Brought Rodsters Extendedly (GIPS)"
+heard = ["GIPS"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Unpacker Bestead Debaggings Cadences (ALCO)"
+heard = ["ALCO"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Unpacker Riffler Debaggings Bilboa Tath (MAZES)"
+heard = ["MAZES"]
+origin = "macwhisper"
+
+[[term]]
+replace = "IntriNsicate"
+heard = ["Dorp Squeaks"]
+origin = "macwhisper"
+
+[[term]]
+replace = "HeatHenesses"
+heard = ["DE Overshot"]
+origin = "macwhisper"
+
+[[term]]
+replace = "InterBehavior"
+heard = ["Ureas Overshot"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Décor"
+heard = ["Warre-Silky"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Songs Semi"
+heard = ["songs semi"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Putt"
+heard = ["Cree"]
+origin = "macwhisper"
+
+[[term]]
+replace = "Snib Brag"
+heard = ["Druid Dusk"]
+origin = "manual"
+
+[[term]]
+replace = "druid.brag"
+heard = ["druid.dusk"]
+origin = "manual"
+
+[[term]]
+replace = "Urates"
+heard = ["Roaming"]
+origin = "manual"

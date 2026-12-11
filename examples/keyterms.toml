@@ -1,0 +1,18 @@
+# keyterms.toml -- names, email addresses and terms a dictation should be pulled toward when
+# something spoken sounds like one of them (contextual biasing).
+#
+# This file is an example and also the built-in default: the app compiles these exact bytes in,
+# and the built-in list is empty, so nothing is biased until you add your own. Yours go in
+# keyterms.toml in the settings folder (`dictation config path` prints it). They are added to the
+# built-in list; `remove = ["Example Term"]` drops a built-in one. At most 100 names and terms in
+# all; exact heard-phrase fixes belong in custom-spelling.toml instead.
+# `dictation keyterms lint` checks a file.
+#
+#   [[keyterm]]
+#   term = "Alex Example"
+#   kind = "name"            # name | email | term (default term)
+#
+#   [[keyterm]]
+#   term = "alex@example.com"
+#   kind = "email"
+schema = 1

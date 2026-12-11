@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "description": "false: hides an earlier style with this id",
+      "type": "boolean"
+    },
+    "id": {
+      "description": "the style's id",
+      "type": "string"
+    },
+    "name": {
+      "description": "the name the pill shows",
+      "type": "string"
+    },
+    "note": {
+      "description": "why",
+      "type": "string"
+    },
+    "prompt": {
+      "description": "the instructions",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "prompt"
+  ],
+  "title": "dictation add polish-style",
+  "type": "object"
+}

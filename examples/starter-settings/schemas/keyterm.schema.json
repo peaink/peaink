@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "description": "name, term or email",
+      "enum": [
+        "name",
+        "term",
+        "email"
+      ],
+      "type": "string"
+    },
+    "term": {
+      "description": "a name, term or e-mail address a dictation is pulled toward",
+      "type": "string"
+    }
+  },
+  "required": [
+    "term"
+  ],
+  "title": "dictation add keyterm",
+  "type": "object"
+}

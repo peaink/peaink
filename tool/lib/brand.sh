@@ -1,0 +1,26 @@
+# shellcheck shell=bash
+# Generated from brand.toml at the repository root: do not edit; edit brand.toml (the maintainers regenerate this file).
+# Sourced, never run: the product's names for shell scripts (no TOML parser needed).
+# shellcheck disable=SC2034  # read by the scripts that source this file
+BRAND_DISPLAY_NAME='VanSpeak'
+BRAND_SHORT_NAME='VanSpeak'
+BRAND_SLUG='vanspeak'
+BRAND_SUMMARY='Dictation for every app: speak, and the text is typed where you are writing'
+BRAND_DOMAIN='vanjobber.com'
+BRAND_COMPANY='1489258 B.C. LTD.'
+BRAND_GITHUB_ORG='peaink'
+BRAND_GITHUB_REPO='peaink'
+BRAND_HOMEPAGE='https://github.com/peaink/peaink'
+BRAND_TAG_PREFIX='v'
+IDENTITY_RDNS='com.vanjobber.dictation'
+IDENTITY_NAME='dictation'
+IDENTITY_ENV_PREFIX='DICTATION_'
+IDENTITY_DBUS_OBJECT='/com/vanjobber/dictation'
+IDENTITY_DBUS_INTERFACE='com.vanjobber.dictation1'
+IDENTITY_GNOME_UUID='dictation@vanjobber.com'
+IDENTITY_WINGET_ID='Vanjobber.Dictation'
+IDENTITY_VENDOR_RDNS='com.vanjobber'
+BRAND_TEXT_MIC_USAGE='VanSpeak records a dictation while you double-tap Left Option, sends it to your ChatGPT account'\''s dictation service, and types the text where you are working.'
+BRAND_TEXT_DESKTOP_COMMENT='Double tap Alt to dictate into any app (VanSpeak for Linux)'
+BRAND_TEXT_TASK_DESCRIPTION='VanSpeak for Windows'
+BRAND_TEXT_AUTOMATION_USAGE='VanSpeak types your dictation through System Events when a remote screen cannot take typed text.'

@@ -1,0 +1,22 @@
+# config.toml -- the app's own settings. Every key is optional: a missing key keeps its built-in
+# value. `dictation config check` reports any problem; `dictation config show --origin` prints
+# every value and the file it came from. Settings for one computer go in hosts/<computer>.toml or
+# config.local.toml (never committed).
+schema = 1
+
+# Add the built-in entries under your files (true, the default) or read your files alone (false).
+# [builtin]
+# snippets = true
+# custom_spelling = true
+# keyterms = true
+# polish = true
+# hotkeys = true
+
+# Where the pill lives, the same key on every computer (`dictation config check` reports a wrong value):
+#   "front"  the pill floats above every window (the default)
+#   "behind" the pill stays under the windows, so it never covers your work
+#   "tray"   the app lives in the menu bar (Mac), the notification area (Windows) or the panel's tray
+#            (Linux); a small pill appears only while a dictation records
+# A computer that cannot do the one you chose uses "front", and its log says why.
+# [pill]
+# placement = "front"

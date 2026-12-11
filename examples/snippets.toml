@@ -1,0 +1,44 @@
+# snippets.toml -- text snippets: type a trigger, get its text (the Mac's expander).
+#
+# This file is an example and also the built-in default: the app compiles these exact bytes in.
+# Your own snippets go in snippets.toml in the settings folder (`dictation config path` prints it),
+# holding only yours: a [[snippet]] with the same trigger as a built-in one replaces it, a new
+# trigger adds one, and `enabled = false` on a built-in trigger hides it. [mac] keys replace the
+# built-in values one by one. `dictation snippets lint` checks a file.
+schema = 1
+
+# When set, every trigger you write must start with this (in any snippets layer; a later layer's
+# wins): `dictation config check`, `dictation add`, `dictation commit` and the Snippets editor refuse
+# one that does not. The built-in snippets below are not checked. Unset: no rule.
+# trigger_prefix = "$"
+# A trigger that contains any of these needs no prefix ("@c", "it@"); nothing without trigger_prefix.
+# trigger_prefix_exempt = ["@"]
+
+# Where the Mac expander types. Apple's Text Replacement already works in Cocoa text views and web
+# fields, not in terminals: in the apps listed here every snippet expands; with
+# elsewhere = "non-apple", in all other apps only the snippets Apple does not carry (apple = false).
+[mac]
+apps = [
+  "com.apple.Terminal",
+  "com.mitchellh.ghostty",
+]
+skip_origins = []
+elsewhere = "non-apple"
+
+[[snippet]]
+trigger = ';;shrug'
+text = '¯\_(ツ)_/¯'
+
+[[snippet]]
+trigger = ';;mail'
+text = 'alex@example.com'
+
+# Steps: paste, then press keys (Return, Tab, arrows, Shift+Return, F1-F12), with optional delays.
+[[snippet]]
+trigger = ';;sig'
+[[snippet.step]]
+paste = 'Best regards,'
+[[snippet.step]]
+key = "Shift+Return"
+[[snippet.step]]
+paste = 'Alex Example'
