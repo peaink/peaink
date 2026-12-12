@@ -1732,7 +1732,7 @@ impl Resident {
     // ── The control socket ────────────────────────────────────────────────────────────
 
     fn cancel_point(&self) -> Option<[i32; 2]> {
-        self.pill.as_ref()?.cancel_point(&self.fonts).map(|(x, y)| [x, y])
+        self.pill.as_ref()?.cancel_point(self.x.as_ref()?, &self.fonts).map(|(x, y)| [x, y])
     }
 
     fn status_line(&self) -> String {
