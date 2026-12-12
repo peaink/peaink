@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.13.5](https://github.com/peaink/peaink/compare/v6.13.4...v6.13.5) - 2026-12-12
+
+### Fixed
+
+- *(mac)* an upgrade hands the background agent over with no gap ([#4](https://github.com/peaink/peaink/pull/4))
+
 ## [6.13.4](https://github.com/peaink/peaink/compare/v6.13.3...v6.13.4) - 2026-12-12
 
 ### Fixed
