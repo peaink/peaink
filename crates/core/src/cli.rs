@@ -638,7 +638,15 @@ pub fn config(args: &[String], h: &ConfigHost) -> Output {
             let mut m = serde_json::Map::new();
             for k in &kinds {
                 let r = (h.resolve)(*k);
-                m.insert(k.key().into(), json!({"files": r.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(), "builtin": r.builtin, "source": format!("{:?}", r.source).to_lowercase()}));
+                // `own` is the file the person edits ([`crate::layers::Resolved::own`], what the app's own
+                // snippet reconcile and every editor channel use); keyterms add their read-only lists. A settings
+                // editor reads these instead of guessing, so it opens the file the app reads.
+                let mut v = json!({"files": r.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(), "own": r.own().display().to_string(), "builtin": r.builtin, "source": format!("{:?}", r.source).to_lowercase()});
+                if *k == Kind::Keyterms {
+                    v["common"] = json!(r.files.first().map(|f| f.display().to_string()));
+                    v["contacts"] = json!(r.contacts.as_ref().map(|f| f.display().to_string()));
+                }
+                m.insert(k.key().into(), v);
             }
             Output::json(
                 0,
@@ -911,6 +919,56 @@ mod config_set_tests {
         assert_eq!(config(&["set".into(), "pill.placement=Behind".into()], &host).code, 0);
         let c = crate::layers::FolderConfig::parse("c", &std::fs::read_to_string(d.join("config.toml")).unwrap(), known).unwrap();
         assert_eq!(crate::placement::from_extra(&c.extra), Ok(Some(crate::placement::Placement::Behind)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `config path` names the file each customization's editor edits (`own`; keyterms also `common` and
+    /// `contacts`), so an editor opens the file the app reads instead of guessing the settings folder.
+    /// Three layouts: the folder's own files (the app as installed), config.toml `[files]` (adopt's point
+    /// mode), and environment overrides naming the exact files.
+    #[test]
+    fn config_path_names_the_file_each_editor_edits_in_every_layout() {
+        use crate::layers::Kind;
+        let d = std::env::temp_dir().join(format!("cli-config-path-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        let kinds = [Kind::Snippets, Kind::CustomSpelling, Kind::Keyterms, Kind::Polish, Kind::Hotkeys];
+        let path = |folder: crate::layers::FolderConfig, env: &dyn Fn(&str) -> Option<std::path::PathBuf>| {
+            let resolve = |k: Kind| crate::layers::resolve(k, &d, &d, &folder, env);
+            let host = ConfigHost { dir: d.clone(), source: crate::folders::Source::Default, state: d.join("state"), home: d.clone(), computer: "box".into(), state_files: &[], kinds: &kinds, resolve: &resolve, typed: &|_, _| None, config: Ok(Vec::new()), folder: folder.clone(), now: "t".into() };
+            let o = config(&["path".to_string()], &host);
+            assert_eq!(o.code, 0);
+            serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["customizations"].clone()
+        };
+        let s = |p: std::path::PathBuf| p.display().to_string();
+        // The folder's own files.
+        let c = path(Default::default(), &|_| None);
+        assert_eq!(c["snippets"]["own"], s(d.join("snippets.toml")));
+        assert_eq!(c["hotkeys"]["own"], s(d.join("hotkeys.toml")));
+        assert_eq!((c["keyterms"]["own"].clone(), c["keyterms"]["common"].clone(), c["keyterms"]["contacts"].clone()), (s(d.join("keyterms.toml")).into(), s(d.join("keyterms-common.toml")).into(), s(d.join("keyterms-contacts.toml")).into()));
+        assert!(c["snippets"].get("common").is_none(), "common and contacts are keyterms' only");
+        // config.toml [files] (adopt pointing at another folder).
+        std::fs::write(d.join("config.toml"), format!("version = 1\n[files]\nsnippets = {:?}\nkeyterms = {:?}\n", s(d.join("data/snippets.toml")), s(d.join("data/keyterms.toml")))).unwrap();
+        let folder = crate::layers::FolderConfig::load_for(&d, crate::layers::Known { scalars: &[], tables: &[] }, "box").unwrap();
+        let c = path(folder, &|_| None);
+        assert_eq!((c["snippets"]["own"].clone(), c["snippets"]["source"].clone()), (s(d.join("data/snippets.toml")).into(), "setting".into()));
+        assert_eq!(c["keyterms"]["own"], s(d.join("data/keyterms.toml")));
+        assert_eq!(c["polish"]["own"], s(d.join("polish.toml")), "a kind [files] leaves alone stays in the folder");
+        // Environment overrides, which win over config.toml.
+        let data = d.join("data");
+        let env = |v: &str| match v {
+            "DICTATION_SNIPPETS_FILE" => Some(data.join("s.toml")),
+            "DICTATION_HOTKEYS_FILE" => Some(data.join("h.toml")),
+            "DICTATION_KEYTERMS_COMMON_FILE" => Some(data.join("kc.toml")),
+            "DICTATION_KEYTERMS_FILE" => Some(data.join("k.toml")),
+            "DICTATION_KEYTERMS_CONTACTS_FILE" => Some(data.join("contacts.toml")),
+            _ => None,
+        };
+        let folder = crate::layers::FolderConfig::load_for(&d, crate::layers::Known { scalars: &[], tables: &[] }, "box").unwrap();
+        let c = path(folder, &env);
+        assert_eq!((c["snippets"]["own"].clone(), c["snippets"]["source"].clone()), (s(data.join("s.toml")).into(), "env".into()));
+        assert_eq!(c["hotkeys"]["own"], s(data.join("h.toml")));
+        assert_eq!((c["keyterms"]["own"].clone(), c["keyterms"]["common"].clone(), c["keyterms"]["contacts"].clone()), (s(data.join("k.toml")).into(), s(data.join("kc.toml")).into(), s(data.join("contacts.toml")).into()));
         let _ = std::fs::remove_dir_all(&d);
     }
 

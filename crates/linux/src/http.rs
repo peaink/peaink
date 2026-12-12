@@ -83,14 +83,22 @@ impl Client {
     }
 }
 
-/// rustls's cryptography, named here rather than left to ureq's features (2026-12-06): *ring*, with rustls's own
-/// order of key exchanges. ureq 3.6.0 made its `rustls` feature build aws-lc-rs instead, a C library: measured on a
+/// rustls's cryptography, named here rather than left to ureq's features (2026-12-06): *ring*, with our own order of
+/// key exchanges (below). ureq 3.6.0 made its `rustls` feature build aws-lc-rs instead, a C library: measured on a
 /// clean fast Linux musl build, 157 → 190 CPU-seconds, and then the static link failed (aws-lc-sys built against
 /// glibc's headers), so a plain `cargo update` would have broken that build; with this, an update keeps *ring*.
 /// Moving to aws-lc-rs for its post-quantum key exchange is a decision of its own, not an update's side effect.
+///
+/// The key exchanges are named too, X25519 first (2026-12-12): rustls 0.23.48 moved ring's order to P-384 first, and
+/// a new client config sends its one key share for the first group. chatgpt.com answers a P-384 share with a
+/// HelloRetryRequest for X25519, one more round trip. The config remembers the server's choice only while it lives,
+/// and ours goes with the agent after [`IDLE_S`], so every dictation's first handshake would pay it (measured from the
+/// Mac, 30 fresh handshakes each: 9.9 ms → 15.0 ms median, 318 → 621 bytes sent). P-256 and P-384 stay as fallbacks.
 fn crypto() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
     #[allow(deprecated)] // rustls 0.23.48 deprecates ring's provider: ring has no post-quantum key exchange
-    let p = rustls::crypto::ring::default_provider();
+    let mut p = rustls::crypto::ring::default_provider();
+    p.kx_groups = vec![X25519, SECP256R1, SECP384R1];
     std::sync::Arc::new(p)
 }
 
@@ -158,6 +166,14 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    /// The first key exchange is the one the client sends a share for: X25519, which chatgpt.com takes without a
+    /// HelloRetryRequest (see `crypto`).
+    #[test]
+    fn x25519_is_the_first_key_exchange() {
+        let names: Vec<_> = crypto().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(names, [rustls::NamedGroup::X25519, rustls::NamedGroup::secp256r1, rustls::NamedGroup::secp384r1]);
+    }
 
     /// A keep-alive HTTP/1.1 server on a free loopback port that answers every request `200 ok` and counts the TCP
     /// connections it accepted.
