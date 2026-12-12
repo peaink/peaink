@@ -7,10 +7,12 @@
 #   - signed ad hoc the way signing.toml says (hardened runtime, exactly the two entitlements, the bundle id);
 #   - --version must match the binary (65), a malformed one is usage (64), a foreign path is never replaced;
 #   - SOURCE_DATE_EPOCH sets every mtime;
-#   - the agent's plist has a label of its own (<rdns>.agent), and the 6.13.x agent's plist (<rdns>) is kept beside it
-#     only so the new app can unregister that agent;
-#   - restart-agent.sh (the cask's postflight) touches nothing on a fresh install, and on an upgrade (of the agent, or
-#     from a 6.13.x agent) starts the new app only when Homebrew carried the person's approval (quarantine flag 0x40).
+#   - the agent has two slots of its own (<rdns>.agent and <rdns>.agent.b; an upgrade registers the one the running
+#     agent does not hold), and the 6.13.x agent's plist (<rdns>) is kept beside them only so the new app can
+#     unregister that agent;
+#   - restart-agent.sh (the manual restart; no longer the cask's postflight) touches nothing on a fresh install, and on
+#     an upgrade (of either slot, or from a 6.13.x agent) starts the new app only when Homebrew carried the person's
+#     approval (quarantine flag 0x40).
 # Hermetic: the staged binary (no build here), a scratch folder, launchctl and open as logging stubs on PATH for
 # restart-agent.sh. The bundle's executable is run only with --version (with no argument it would open the setup).
 set -euo pipefail
@@ -51,7 +53,10 @@ retired="$app/Contents/Library/LaunchAgents/$IDENTITY_RDNS.plist"
 check "agent Label (its own, never the bare install's)" "$(pb "$agent" Label)" "$IDENTITY_RDNS.agent"
 check "retired 6.13.x agent plist Label" "$(pb "$retired" Label)" "$IDENTITY_RDNS"
 check "retired plist BundleProgram" "$(pb "$retired" BundleProgram)" "Contents/MacOS/$IDENTITY_NAME"
-check "LaunchAgents holds exactly the two plists" "$(ls "$app/Contents/Library/LaunchAgents" | tr '\n' ' ')" "$IDENTITY_RDNS.agent.plist $IDENTITY_RDNS.plist "
+agent_b="$app/Contents/Library/LaunchAgents/$IDENTITY_RDNS.agent.b.plist"
+check "slot B Label" "$(pb "$agent_b" Label)" "$IDENTITY_RDNS.agent.b"
+check "slot B is slot A but for its label" "$(sed "s/$IDENTITY_RDNS.agent.b</$IDENTITY_RDNS.agent</" "$agent_b" | cmp -s - "$agent" && echo same)" "same"
+check "LaunchAgents holds exactly the three plists" "$(ls "$app/Contents/Library/LaunchAgents" | tr '\n' ' ')" "$IDENTITY_RDNS.agent.b.plist $IDENTITY_RDNS.agent.plist $IDENTITY_RDNS.plist "
 check "agent BundleProgram" "$(pb "$agent" BundleProgram)" "Contents/MacOS/$IDENTITY_NAME"
 check "agent DICTATION_APP_AGENT" "$(pb "$agent" EnvironmentVariables:DICTATION_APP_AGENT)" "1"
 check "agent KeepAlive" "$(pb "$agent" KeepAlive)" "true"
@@ -61,7 +66,7 @@ check "agent has no ProgramArguments (BundleProgram only)" "$(pb "$agent" Progra
 if [ -x "$app/$(pb "$agent" BundleProgram)" ]; then ok "BundleProgram is the executable"; else bad "BundleProgram is not executable"; fi
 check "bundled --version" "$("$app/Contents/MacOS/$IDENTITY_NAME" --version)" "$IDENTITY_NAME $version"
 if sh -n "$app/Contents/Resources/restart-agent.sh"; then ok "restart-agent.sh parses"; else bad "restart-agent.sh does not parse"; fi
-if plutil -lint -s "$info" "$agent" "$retired"; then ok "the three plists lint"; else bad "plist lint"; fi
+if plutil -lint -s "$info" "$agent" "$agent_b" "$retired"; then ok "the four plists lint"; else bad "plist lint"; fi
 
 sig="$(codesign -dvv "$app" 2>&1)"
 case "$sig" in *"Identifier=$IDENTITY_RDNS"*) ok "signature identifier" ;; *) bad "signature identifier: $sig" ;; esac
@@ -114,8 +119,16 @@ check "approved upgrade of the agent: open called once" "$(wc -l < "$T/open.log"
 app_real="$(cd "$app" && pwd -P)"
 case "$(cat "$T/open.log")" in *"-n -g -a $app_real --args app restart --wait-seconds 900"*) ok "open starts the new app's restart" ;; *) bad "open args: $(cat "$T/open.log")" ;; esac
 : > "$T/open.log"
+o="$(run_restart "$app_print" "$IDENTITY_RDNS.agent.b")"
+check "approved upgrade of the agent in slot B: open called once" "$(wc -l < "$T/open.log" | tr -d ' ')" "1"
+: > "$T/open.log"
 o="$(run_restart "$app_print" "$IDENTITY_RDNS")"
 check "approved upgrade from a 6.13.x agent (on the bare label): open called once" "$(wc -l < "$T/open.log" | tr -d ' ')" "1"
+
+# The cask has no install steps: Homebrew 7 runs them in its sandbox, where `open` cannot reach LaunchServices, and
+# carries the approval only after them (item 132); the running agent's bundle watch starts the new app instead.
+cask="$root/packaging/templates/homebrew/Casks/cask.rb"
+if grep -Eq '^[[:space:]]*(postflight|preflight|postflight_steps|preflight_steps)\b' "$cask"; then bad "the cask template has install steps again"; else ok "the cask template has no install steps"; fi
 
 if [ "$fail" -eq 0 ]; then echo "test-app-bundle: all checks passed"; else echo "test-app-bundle: FAILED"; fi
 exit "$fail"

@@ -7,10 +7,13 @@
 #   Contents/Info.plist                                  Info.plist.in, brand.toml's values and --version filled in
 #   Contents/PkgInfo                                     APPL????
 #   Contents/MacOS/<identity name>                       the Mac shell (tool/build.sh), the bundle's only Mach-O
-#   Contents/Library/LaunchAgents/<rdns>.agent.plist     LaunchAgent.plist.in: the agent SMAppService registers
+#   Contents/Library/LaunchAgents/<rdns>.agent.plist     LaunchAgent.plist.in: the agent SMAppService registers, slot A
+#   Contents/Library/LaunchAgents/<rdns>.agent.b.plist   the same, label <rdns>.agent.b: slot B (an upgrade registers
+#                                                        the slot the running agent does not hold: make before break)
 #   Contents/Library/LaunchAgents/<rdns>.plist           the same, label <rdns>: the 6.13.x agent's, only so this app
 #                                                        can unregister it (never registered; remove once no Mac runs 6.13)
-#   Contents/Resources/restart-agent.sh                  the cask's postflight (run by /bin/sh, never executed)
+#   Contents/Resources/restart-agent.sh                  the manual restart (run by /bin/sh, never executed); no longer
+#                                                        the cask's postflight (Homebrew 7 sandboxes install steps)
 #
 # UNSIGNED by default: the release signs it elsewhere (rcodesign, the key in Cloud HSM) with signing.toml's inputs
 # (hardened runtime, entitlements.plist, identifier = the bundle id); the linker's ad hoc signature on the Mach-O
@@ -94,12 +97,13 @@ mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Library/LaunchAgents" "$STAGE/
 render "$HERE/Info.plist.in" > "$STAGE/Contents/Info.plist"
 AGENTS="$STAGE/Contents/Library/LaunchAgents"
 LABEL="$IDENTITY_RDNS.agent" render "$HERE/LaunchAgent.plist.in" > "$AGENTS/$IDENTITY_RDNS.agent.plist"
+LABEL="$IDENTITY_RDNS.agent.b" render "$HERE/LaunchAgent.plist.in" > "$AGENTS/$IDENTITY_RDNS.agent.b.plist"
 LABEL="$IDENTITY_RDNS" render "$HERE/LaunchAgent.plist.in" > "$AGENTS/$IDENTITY_RDNS.plist"
 printf 'APPL????' > "$STAGE/Contents/PkgInfo"
 install -m 644 "$HERE/restart-agent.sh" "$STAGE/Contents/Resources/restart-agent.sh"
 cp "$BINARY" "$STAGE/Contents/MacOS/$EXE_NAME"
 chmod 755 "$STAGE/Contents/MacOS/$EXE_NAME"
-plutil -lint -s "$STAGE/Contents/Info.plist" "$AGENTS/$IDENTITY_RDNS.agent.plist" "$AGENTS/$IDENTITY_RDNS.plist"
+plutil -lint -s "$STAGE/Contents/Info.plist" "$AGENTS/$IDENTITY_RDNS.agent.plist" "$AGENTS/$IDENTITY_RDNS.agent.b.plist" "$AGENTS/$IDENTITY_RDNS.plist"
 rm -rf -- "$APP"
 mv "$STAGE" "$APP"
 
