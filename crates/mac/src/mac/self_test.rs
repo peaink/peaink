@@ -711,6 +711,13 @@ fn live_run(trigger: &str, loopback: bool, overridden: bool, audio_path: &str, w
                 if wait_log(off, &format!("takeover id={id}: pasted"), 5.0).is_none() {
                     notes.push("no paste line from the bridge within 5 s of the delivery".into());
                 }
+                // Since item 525 the bridge puts the person's clipboard back about 0.4 s after its paste;
+                // the check below waits for that line (a bridge before it logs no "clipboard saved").
+                if log_since(off).contains(&format!("takeover id={id}: clipboard saved"))
+                    && wait_log(off, &format!("takeover id={id}: (clipboard (restored|not restored|left)|text left)"), 6.0).is_none()
+                {
+                    notes.push("no clipboard put-back line from the bridge within 6 s of the paste".into());
+                }
                 pause(0.3);
             } else if g[0].contains("delivered via") {
                 notes.push("delivered via another route, not the Mac".into());
@@ -892,6 +899,7 @@ mod tests {
 [gpt-dictate] id=gpt-1a2b: 识别完成, nothing delivered
 gpt-1a2b.wav is silent
 [voice-send] takeover id=gpt-1a2b: pasted
+[voice-send] takeover id=gpt-1a2b: clipboard restored by the keeper
 [gpt-dictate] id=gpt-1a2b stopped after 3.2 s
 [gpt] recorder stop timed out after 5 s, id=gpt-1a2b
 [gpt] recorder start timed out

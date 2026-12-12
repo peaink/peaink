@@ -26,7 +26,9 @@
 //   post option|f13 --pid P --title T [--dry-run] [--tag]   guarded post; --dry-run runs every guard, posts nothing;
 //                                      --tag stamps Inkwire's event tag on every key (validate-live --scratch-bin:
 //                                      only a scratch copy started with DICTATION_TEST_TAGGED_TRIGGERS=1 answers it,
-//                                      and the live bridge ignores it); untagged keys are a keyboard's to the bridge
+//                                      and the live bridge ignores it); untagged keys are a keyboard's to the bridge.
+//                                      Prints each event's post time (at_ms, from the first) and, for a double tap,
+//                                      the hold and gap it actually took (hold_ms, gap_ms; the bridge allows 250 and 350)
 //   clip-hash                          SHA-256 over every pasteboard item, type and byte
 //   clip-save --dir D / clip-restore --dir D   every item and type, byte for byte (the harness puts the clipboard back)
 //   clip-state                         the clipboard's state, never its content: "empty" (no item, no type), "text" (only
@@ -59,10 +61,14 @@
 //                                      control shows and the pill's window is topmost there; the pointer is put back. With
 //                                      --when-log it first waits (20 ms polls) for RE in F past byte OFFSET, so a click
 //                                      while a request is in flight comes as soon as the log says it went out (and
-//                                      --settle-ms after). Then how
+//                                      --settle-ms after). --unless-log RE2 (with --when-log): right before the click, RE2
+//                                      in F past OFFSET means the request is no longer in flight (the recording was found
+//                                      silent and never sent, or the service already answered): no click, exit 5, the
+//                                      line that matched in `not_in_flight`. Then how
 //                                      long until the pill's frame is gone (gone_ms) and the guard again (focus_kept)
 //
-// Exit codes: 0 ok · 2 usage · 3 a guard refused (nothing posted after it) · 4 not found / timed out · 1 other.
+// Exit codes: 0 ok · 2 usage · 3 a guard refused (nothing posted after it) · 4 not found / timed out · 5 not in flight
+// (click-cancel --unless-log) · 1 other.
 
 import AppKit
 import ApplicationServices
@@ -215,15 +221,22 @@ func describe(_ seq: [KeyEvent]) -> [[String: Any]] {
 let DICTATION_EVENT_TAG: Int64 = 0x0069_6e6b_7769_7265
 var postTag: Int64? = nil
 
+/// When each event of the last `post` went out, in ms from the first (the guard before a key-down is inside the gap).
+var postTimes: [Double] = []
+
 func post(_ seq: [KeyEvent], pid: pid_t, title: String, dryRun: Bool) -> (posted: Int, refused: String?) {
     guard let src = CGEventSource(stateID: .hidSystemState) else { return (0, "no event source") }
     var posted = 0
     var held: KeyEvent?   // a down without its up yet
+    var t0: UInt64? = nil
     for ev in seq {
         if ev.down, let why = guardRefusal(pid: pid, title: title) {
             if let h = held, !dryRun { releaseHeld(h, src) }
             return (posted, why)
         }
+        let now = DispatchTime.now().uptimeNanoseconds
+        if t0 == nil { t0 = now }
+        postTimes.append(Double(now - t0!) / 1e6)
         if !dryRun {
             guard let e = CGEvent(keyboardEventSource: src, virtualKey: ev.keycode, keyDown: ev.down) else { return (posted, "could not build an event") }
             e.type = ev.type
@@ -422,7 +435,13 @@ case "post":
     if flag("--tag") { postTag = DICTATION_EVENT_TAG }
     if !dry, !CGPreflightPostEventAccess() { jsonLine(["posted": 0, "refused": "no post-event access"]); exit(3) }
     let r = post(sequence(which), pid: pid, title: title, dryRun: dry)
-    jsonLine(["sequence": which, "posted": r.posted, "dry_run": dry, "refused": r.refused ?? NSNull()])
+    var line: [String: Any] = ["sequence": which, "posted": r.posted, "dry_run": dry, "refused": r.refused ?? NSNull(),
+                               "at_ms": postTimes.map { ($0 * 10).rounded() / 10 }]
+    // A double tap's hold (first down to its up) and gap (first up to the second down), as posted.
+    if postTimes.count == 4, which == "option" {
+        line["hold_ms"] = Int((postTimes[1] - postTimes[0]).rounded()); line["gap_ms"] = Int((postTimes[2] - postTimes[1]).rounded())
+    }
+    jsonLine(line)
     exit(r.refused == nil ? 0 : 3)
 
 case "clip-hash":
@@ -639,10 +658,36 @@ case "click-cancel":
         if !seen { finish("the log line did not come within \(Int(timeout)) s", 4) }
         // --settle-ms: a moment for the request the line announces to be on its way.
         if let ms = Int(opt("--settle-ms") ?? "0"), ms > 0 { usleep(useconds_t(ms) * 1000) }
+        // --unless-log: the request is no longer in flight (found silent and never sent, or already answered).
+        if let unless = opt("--unless-log") {
+            guard let re2 = try? NSRegularExpression(pattern: unless) else { die("--unless-log is not a regular expression", 2) }
+            if let h = FileHandle(forReadingAtPath: logPath) {
+                let end = h.seekToEndOfFile()
+                if end > from {
+                    h.seek(toFileOffset: from); let s = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+                    if let m = re2.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)), let r = Range(m.range, in: s) {
+                        let line = s[s.lineRange(for: r)].trimmingCharacters(in: .whitespacesAndNewlines)
+                        // The log line's text after its timestamp, at most 200 characters (ids and levels, never a transcript).
+                        out["not_in_flight"] = String(line.dropFirst(min(line.count, 21)).prefix(200))
+                        h.closeFile()
+                        finish("not in flight: the bridge had already logged the request's end before the click", 5)
+                    }
+                }
+                h.closeFile()
+            }
+        }
     }
     if let why = guardRefusal(pid: pid, title: title) { finish(why, 3) }
     if !dry, !CGPreflightPostEventAccess() { finish("no post-event access", 3) }
+    // The log's length now and at the click: a line before it was written before the pill was read (or clicked), so the
+    // caller tells a request that ended first (no × left to click, or a click after the end) from a pill without one.
+    func logBytes(_ key: String) {
+        if let logPath = opt("--when-log"), let a = try? FileManager.default.attributesOfItem(atPath: logPath), let n = a[.size] as? NSNumber {
+            out[key] = n.intValue
+        }
+    }
     guard let p = pill(owner: o) else { finish("the bridge has no pill window", 4) }
+    logBytes("log_bytes_at_check")
     let c = cancelCentre(p.frame)
     out["frame"] = rectJSON(p.frame); out["point"] = [c.x, c.y]; out["cancellable"] = p.cancellable
     if !p.cancellable { finish("the pill shows no cancel control (its view has no \(CANCEL_LABEL) action)", 4) }
@@ -650,6 +695,9 @@ case "click-cancel":
     out["topmost"] = top
     if !top { finish("the pill's window is not the topmost one at its cancel control: a click there could land elsewhere", 3) }
     out["front_pid_before"] = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+    // Lines before this were written before the click (a transcription still in flight or a polish: whether the id's
+    // "transcribed in" line is among them).
+    logBytes("log_bytes_at_click")
     if dry { finish(nil, 0) }
     guard let src = CGEventSource(stateID: .hidSystemState) else { finish("no event source", 1) }
     let back = CGEvent(source: nil)?.location ?? c

@@ -32,7 +32,7 @@ BIN="${DICTATION_MAC_BIN:-$WS/target/fast/dictation-mac}"
 # The suites the Rust shell passes, unmodified. Grows PR by PR; never shrinks, except for a feature retired with its
 # suite (test-mic-tap, 2026-12-11: the mic-button notification nothing posts any more, item 474).
 PORTED=(test-entry test-proc test-switch-files test-pointer-grammar test-pointer-watch
-        test-tap-retain test-clipboard-keeper test-custom-spelling test-remote-script test-vnc-path
+        test-tap-retain test-clipboard-keeper test-dictation-paste test-custom-spelling test-remote-script test-vnc-path
         test-chunk-join test-gpt-dictate test-voice-send test-memory-budget test-recorder-gate
         test-gpt-memory test-transcribe-file test-orca-speech test-recognizer test-hotkeys
         test-snippets-reconcile test-dictation-settle test-display-name test-device-profiles test-cancel)

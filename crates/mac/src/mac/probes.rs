@@ -7,14 +7,14 @@
 
 use crate::modes::Here as _;
 use super::counters::{bump, log, Counter, Heartbeat};
-use super::deliver::{self, Focus, HidPoster, Recorder, Start};
+use super::deliver::{self, Focus, HidPoster, Poster, Recorder, Start};
 use super::keeper::{Keeper, Save};
 use super::kq::{self, Kq};
 use super::pasteboard::{self, SAVE_CAP_BYTES};
 use super::watch::{ProcWatch, SwitchFiles, SynergyLog};
 use super::{proc, run, sys, tap};
 use crate::{config, modes, option_tap, pointer, snippets, sway};
-use objc2_core_graphics::{CGEvent, CGEventSource, CGEventSourceStateID, CGEventType};
+use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_core_foundation::CFRetained;
 use std::io::{Read, Write};
 use std::ptr::NonNull;
@@ -213,6 +213,8 @@ pub fn dispatch(a: &Args) -> Option<i32> {
         snippet_probe(a, has("--probe-snippet-deliver"))
     } else if has("--probe-mac-deliver") {
         mac_deliver(a)
+    } else if has("--probe-dictation-paste") {
+        dictation_paste(a)
     } else {
         return None;
     })
@@ -374,7 +376,7 @@ fn mic_button(a: &[String]) -> i32 {
 /// returns no event) only while a recording is on, each with the note the shell acts on; every
 /// other key, and the same keys outside a recording, pass. Hermetic: synthetic events, no tap.
 fn style_keys() -> i32 {
-    use objc2_core_graphics::{CGEventField, CGEventFlags};
+    use objc2_core_graphics::CGEventField;
     use std::sync::atomic::Ordering::SeqCst;
     tap::GPT_LIVE.store(true, SeqCst);
     let rx = tap::notes();
@@ -775,6 +777,96 @@ fn mac_deliver(a: &Args) -> i32 {
     let ok = r.pasted && cmd_v && r.returned == want_return && after.as_deref() == Some(marker.as_str()) && rec.0.len() == if want_return { 4 } else { 2 };
     println!("verdict: {}", if ok { "OK" } else { "FAILED" });
     i32::from(!ok)
+}
+
+/// A poster that cannot post (no event source): the dictation's text must stay on the clipboard.
+struct NoPost;
+
+impl Poster for NoPost {
+    fn press(&mut self, _: u16, _: CGEventFlags) -> bool {
+        false
+    }
+}
+
+/// --probe-dictation-paste --scenario S: a dictation's paste through the keeper (voice-send's
+/// takeover, item 525) on a private pasteboard, Cmd+V built and recorded, never posted. One line,
+/// `scenario S: clipboard right|WRONG (...)`, exit 0 when right. Scenarios:
+///   text        the person's text comes back after the paste, byte for byte
+///   empty       an empty clipboard comes back empty
+///   image       a 1 MB image comes back byte-identical
+///   user-copied another app copies after the paste: the newer copy stays
+///   not-posted  the Cmd+V cannot be posted: the dictation stays on the clipboard
+///   orca-unseen the paste is kept on purpose (Orca never showed it): the dictation stays
+///   over-cap    the person's clipboard is over the cap: pasted all the same, the dictation stays
+fn dictation_paste(a: &Args) -> i32 {
+    let scenario = arg(a, "--scenario").unwrap_or("text");
+    if !["text", "empty", "image", "user-copied", "not-posted", "orca-unseen", "over-cap"].contains(&scenario) {
+        return fail(&format!("unknown scenario {scenario}"), 2);
+    }
+    let name = format!("com.vanjobber.dictation.probe-dictation-paste-{}", sys::getpid());
+    let Ok(me) = std::env::current_exe().and_then(|p| p.canonicalize()) else { return 2 };
+    let helper = |args: &[&str]| -> Result<String, i32> {
+        let out = run::output(std::process::Command::new(&me).arg("--probe-pasteboard-helper").args(args)).map_err(|_| 2)?;
+        if !out.status.success() {
+            return Err(fail(&format!("helper {} exited {:?}: {}", args[0], out.status.code(), String::from_utf8_lossy(&out.stderr)), 2));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let pb = pasteboard::open(Some(&name));
+    match scenario {
+        "empty" => {
+            pb.clearContents();
+        }
+        "image" => {
+            if let Err(c) = helper(&["write", &name, "--tiff-bytes", "1048576"]) {
+                return c;
+            }
+        }
+        _ => pasteboard::set_string(&pb, &format!("the person's clipboard {}", sys::getpid())),
+    }
+    let before = match helper(&["hash", &name]) {
+        Ok(h) => h,
+        Err(c) => return c,
+    };
+    let keeper = Keeper::new(Some(&name));
+    keeper.prepare();
+    std::thread::sleep(Duration::from_millis(300));
+    let text = "This is the dictation 你好";
+    let cap = if scenario == "over-cap" { 1 } else { SAVE_CAP_BYTES };
+    let mut rec = Recorder::default();
+    let p = if scenario == "not-posted" { deliver::paste_dictation(text, &pb, &keeper, cap, &mut NoPost) } else { deliver::paste_dictation(text, &pb, &keeper, cap, &mut rec) };
+    let pasted_item = pasteboard::string(&pb).as_deref() == Some(text);
+    let (posted, saved) = (p.posted, p.saved.clone());
+    let mut copied = String::new();
+    if scenario == "user-copied" {
+        copied = match helper(&["copy", &name]) {
+            Ok(h) => h,
+            Err(c) => return c,
+        };
+    }
+    std::thread::sleep(deliver::DICTATION_RESTORE_AFTER);
+    let line = if matches!(scenario, "not-posted" | "orca-unseen") { p.keep() } else { p.put_back() };
+    // A keeper told to keep has exited; one left to its end of input would restore by now.
+    std::thread::sleep(Duration::from_millis(500));
+    let now = match helper(&["hash", &name]) {
+        Ok(h) => h,
+        Err(c) => return c,
+    };
+    let still_text = pasteboard::string(&pb).as_deref() == Some(text);
+    sys::pasteboard_release_globally(&pb);
+    let cmd_v = rec.0.first().is_some_and(|l| l == "key=9 down flags=0x100000 tag=inkwire source=private");
+    println!("saved: {saved}");
+    println!("after: {line}");
+    let (right, want) = match scenario {
+        "user-copied" => (posted && now == copied && line.starts_with("clipboard not restored"), "the newer copy"),
+        "not-posted" => (!posted && still_text, "the dictation, nothing posted"),
+        "orca-unseen" => (posted && still_text, "the dictation, kept"),
+        "over-cap" => (posted && still_text && saved.starts_with("not saved"), "the dictation, the clipboard over the cap"),
+        _ => (posted && cmd_v && now == before && line == "clipboard restored by the keeper", "the person's clipboard, byte for byte"),
+    };
+    let right = right && pasted_item;
+    println!("scenario {scenario}: clipboard {} ({want})", if right { "right" } else { "WRONG" });
+    i32::from(!right)
 }
 
 /// --probe-chunk-join FILE...: join {start, end, text} chunk files, print {"join_ms", "seams", "text"}.

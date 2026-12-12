@@ -275,6 +275,14 @@ tasks:
     options:
       cache: false
 
+  # A dictation's paste through the keeper (item 525): the person's clipboard (text, empty, a 1 MB image) comes back
+  # byte for byte; a newer copy stays; an unposted, Orca-unseen or over-the-cap paste leaves the dictation there.
+  test-dictation-paste:
+    script: 'bash tool/test-dictation-paste.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
   # ChatGPT dictation memory: ten dictations' layers against the local fake;
   # warm-up <= 24 MB once, then <= 1 MB growth over dictations 2..10.
   test-gpt-memory:
@@ -463,6 +471,7 @@ tasks:
       - '~:test-voice-send'
       - '~:test-memory-budget'
       - '~:test-clipboard-keeper'
+      - '~:test-dictation-paste'
       - '~:test-display-name'
       - '~:test-pill-placement'
       - '~:test-settings-folder'
