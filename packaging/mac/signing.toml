@@ -19,8 +19,9 @@ timestamp = false                             # self-signed: no Apple timestamp 
 # for a self-signed certificate is `certificate root = H"…"`, the same certificate; either form passes.
 requirement = 'identifier "com.vanjobber.dictation" and certificate leaf = H"<SHA-1 of the public certificate>"'
 
-# Inside-out order for the signer. One Mach-O, the main executable: signing the bundle signs it. The LaunchAgent
-# plist and Contents/Resources are resources, sealed in _CodeSignature/CodeResources.
+# Inside-out order for the signer. One Mach-O, the main executable: signing the bundle signs it. The two LaunchAgent
+# plists (the agent's, and the 6.13.x agent's kept for unregistering it) and Contents/Resources are resources, sealed
+# in _CodeSignature/CodeResources.
 nested_code = []
 main_executable = "Contents/MacOS/dictation"
-resources = ["Contents/Library/LaunchAgents/com.vanjobber.dictation.plist", "Contents/Resources/restart-agent.sh"]
+resources = ["Contents/Library/LaunchAgents/com.vanjobber.dictation.agent.plist", "Contents/Library/LaunchAgents/com.vanjobber.dictation.plist", "Contents/Resources/restart-agent.sh"]

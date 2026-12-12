@@ -252,8 +252,13 @@ const INSTALLED: [(&str, &str); 3] = [("inkwire", "/Library/Application Support/
 /// started together never both exit and flap. A scratch copy (validate-live, a probe) is never
 /// installed, so it is never refused, and a pill's menu helper is the bridge's child, so it
 /// never counts. A process of this same executable never counts either: launchd runs one instance of
-/// a label, so it is the app's setup window, not a second resident.
+/// a label, so it is the app's setup window, not a second resident. Nor does a bridge without a tap
+/// (`DICTATION_NO_TAP=1`, a footprint measurement or tool/test-app-handover.sh's scratch bundle): it
+/// cannot double a key.
 fn other_installed_bridge() -> Option<(i32, String)> {
+    if dictation_core::env::var("DICTATION_NO_TAP").as_deref() == Ok("1") {
+        return None;
+    }
     let me = sys::getpid();
     let own = super::proc::executable_path(me)?;
     if !INSTALLED.iter().any(|(_, p)| own.ends_with(p)) {
@@ -294,13 +299,18 @@ pub fn run() -> i32 {
         log(&format!("version={v}"));
     }
     log(&format!("pid={} host={} shell=rust", sys::getpid(), sys::host_name()));
+    if super::app_bundle::is_agent() {
+        super::app_bundle::note_start();
+        // Registered while the install it replaces still runs (the handover, app_bundle::hand_over): wait for that
+        // one to exit before taking the keys, instead of the guard's exit 75 below.
+        super::app_bundle::standby();
+    }
     if let Some((pid, path)) = other_installed_bridge() {
         // The switch boots the old LaunchAgent out first; this guards a mistake.
         log(&format!("[run] another installed bridge is running (pid {pid}, {path}): exiting 75; launchd starts this one again later"));
         return 75;
     }
     if super::app_bundle::is_agent() {
-        super::app_bundle::note_start();
         log(&super::app_bundle::permissions_line());
     }
     let cfg = crate::config::get();

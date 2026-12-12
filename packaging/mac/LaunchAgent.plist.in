@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The background agent, installed by bundle.sh as Contents/Library/LaunchAgents/(the label).plist and registered by
-     the app itself through SMAppService (crates/mac/src/mac/app_bundle.rs). BundleProgram is relative to the bundle,
-     so the plist names no user's path; the agent opens its log itself. The rest is the bare
-     install's plist: same label, KeepAlive, ThrottleInterval, ProcessType, PATH. -->
+     the app itself through SMAppService (crates/mac/src/mac/app_bundle.rs). bundle.sh renders it twice: the agent,
+     label (rdns).agent, never the bare install's label, so the two can run side by side during the handover; and the
+     6.13.x agent's, label (rdns), never registered, only so a newer app can unregister that agent. BundleProgram is
+     relative to the bundle, so the plist names no user's path; the agent opens its log itself. The rest is the bare
+     install's plist: KeepAlive, ThrottleInterval, ProcessType, PATH. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>{{rdns}}</string>
+	<string>{{label}}</string>
 	<key>BundleProgram</key>
 	<string>Contents/MacOS/{{name}}</string>
 	<key>RunAtLoad</key>
