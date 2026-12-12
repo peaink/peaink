@@ -22,13 +22,19 @@
 #   2. rollback: `app rollback` -> the agent unregistered, the bare plist back and running (the gap is reported).
 #   3. failed registration: the bundle rebuilt as new code (CFBundleVersion), so the agent label's BTM record from
 #      scenario 1 is stale and launchd refuses the first spawn ("Launch Constraint Violation", exit 78);
-#      `app register --budget-seconds 5` allows that one attempt only -> it fails, the bare job ran throughout, the
+#      `app register --budget-seconds 1` allows that one attempt only -> it fails, the bare job ran throughout, the
 #      agent is left unregistered. (With the default budget the second attempt, 20 s later, succeeded: 2026-12-12.)
 #   4. failed takeover (a second scratch id): the agent's environment lacks DICTATION_STATE_DIR, so it exits 78 right
 #      after its standby -> the handover starts the bare job again and unregisters the agent.
 #   5. from a 6.13.x agent (a third scratch id): an app agent registered on the bare label, as 6.13.x's was, then the
 #      bundle upgraded -> `app register` hands over to <id>.agent: the old one unregistered through the retired plist
 #      and booted out only once the new one runs. Never neither.
+#   6. in-place upgrades of the app's own agent (a fourth scratch id; item 132): the agent runs on slot A, then the
+#      bundle is replaced the way `brew upgrade` replaces it (the old bundle deleted, the new one moved in) while the
+#      agent runs, and nothing else is done: the running agent's bundle watch must see it and ask the new app, which
+#      hands over to slot B (no BTM record: starts at once) and only then stops slot A. A second upgrade goes back to
+#      slot A, whose record still names the first version's code, so launchd refuses its first spawn
+#      (OS_REASON_CODESIGNING) and the handover retries while slot B keeps serving. Never neither, both times.
 # Exit 0 when every check passed. Touches nothing of the live bridge, its app, agent, plist, folders or grants.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -57,7 +63,8 @@ RUN="$(date +%s)"
 ID1="com.vanjobber.handover-test.r$RUN"
 ID2="com.vanjobber.handover-test2.r$RUN"
 ID3="com.vanjobber.handover-test3.r$RUN"
-for id in "$ID1" "$ID2" "$ID3"; do
+ID4="com.vanjobber.handover-test4.r$RUN"
+for id in "$ID1" "$ID2" "$ID3" "$ID4"; do
   [ "$id" != "$IDENTITY_RDNS" ] && [[ "$id" != "$IDENTITY_RDNS".* ]] || { echo "refusing: $id is the product's identity" >&2; exit 1; }
 done
 fail=0
@@ -127,10 +134,12 @@ build_app() { # id [nostate|""] [version] -- bundle.sh's bundle, re-identified a
       --identifier "$id" --sign "$SIGN" "$a/Contents/MacOS/$IDENTITY_NAME" >/dev/null 2>&1
   else
     agent_plist "$id" "$id.agent" "${2:-}" > "$a/Contents/Library/LaunchAgents/$id.agent.plist"
+    agent_plist "$id" "$id.agent.b" "${2:-}" > "$a/Contents/Library/LaunchAgents/$id.agent.b.plist"
   fi
   codesign --force --timestamp=none --options runtime --entitlements "$root/packaging/mac/entitlements.plist" \
     --identifier "$id" --sign "$SIGN" "$a" >/dev/null 2>&1
   codesign --verify --strict "$a"
+  # As `brew upgrade` does it (cask/artifact/moved.rb): the old bundle deleted, then the new one moved in.
   rm -rf "$app"; mv "$a" "$app"; rm -rf "$st"
 }
 
@@ -180,23 +189,26 @@ app_cmd() { # id verb... -- the app run as itself (open -n), the scratch environ
   return "$rc"
 }
 
-sampler_start() { # id file -- every 100 ms: <ms> <bare state> | <agent state>
+sampler_start() { # id file -- every 100 ms: <ms> <bare state> | <slot A state> | <slot B state>
   local id="$1" f="$2"
-  ( while :; do printf '%s %s | %s\n' "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')" "$(state "$id")" "$(state "$id.agent")"; sleep 0.1; done ) > "$f" 2>/dev/null &
+  ( while :; do printf '%s %s | %s | %s\n' "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')" "$(state "$id")" "$(state "$id.agent")" "$(state "$id.agent.b")"; sleep 0.1; done ) > "$f" 2>/dev/null &
   SAMPLER=$!
 }
 sampler_stop() { kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true; }
 # Samples where neither label had a running process, and the longest run of them in ms.
-neither() { awk '{split($0,h,"|"); b=(h[1] ~ /running/); a=(h[2] ~ /running/); if (!a && !b) { n++; if (!s) s=$1; e=$1 } else if (s) { if (e-s>m) m=e-s; s=0 } } END { if (s && e-s>m) m=e-s; printf "%d %d\n", n, m }' "$1"; }
+neither() { awk '{split($0,h,"|"); b=(h[1] ~ /running/); a=(h[2] ~ /running/) || (h[3] ~ /running/); if (!a && !b) { n++; if (!s) s=$1; e=$1 } else if (s) { if (e-s>m) m=e-s; s=0 } } END { if (s && e-s>m) m=e-s; printf "%d %d\n", n, m }' "$1"; }
+
+# Samples where two of the three labels ran at once (two bridges), beyond the handover's own standby.
+both_slots() { awk '{split($0,h,"|"); if ((h[2] ~ /running/) && (h[3] ~ /running/)) n++} END {print n+0}' "$1"; }
 
 cleanup() {
   local id l
-  for id in "$ID1" "$ID2" "$ID3"; do
+  for id in "$ID1" "$ID2" "$ID3" "$ID4"; do
     if [ -d "$(app_of "$id")" ]; then
       app_cmd "$id" unregister >/dev/null 2>&1 || true
       app_cmd "$id" unregister-retired >/dev/null 2>&1 || true
     fi
-    for l in "$id.agent" "$id"; do launchctl bootout "gui/$U/$l" 2>/dev/null || true; done
+    for l in "$id.agent" "$id.agent.b" "$id"; do launchctl bootout "gui/$U/$l" 2>/dev/null || true; done
     rm -f "$(bare_plist_of "$id")" "$(bare_plist_of "$id").retired-by-app"
     [ "$KEEP" = 1 ] || rm -rf "$(dir_of "$id")"
   done
@@ -242,7 +254,7 @@ echo "== 3. failed registration: new code, stale BTM record for the agent's labe
 build_app "$ID1" "" 2   # a new CFBundleVersion: new code, so the record made in scenario 1 names other code
 bare_pid="$(pid_of "$ID1")"
 sampler_start "$ID1" "$(dir_of "$ID1")/s3.samples"
-out="$(app_cmd "$ID1" register --budget-seconds 5)" && rc=0 || rc=$?
+out="$(app_cmd "$ID1" register --budget-seconds 1)" && rc=0 || rc=$?
 sampler_stop
 echo "     $out"
 if [ "$rc" != 0 ]; then ok "app register failed (exit $rc)"; else bad "app register succeeded: the stale record was not stale (cannot test the failure path)"; fi
@@ -290,9 +302,42 @@ read -r n m < <(neither "$(dir_of "$ID3")/s5.samples")
 if [ "$n" = 0 ]; then ok "never neither"; else bad "neither running in $n samples (longest $m ms)"; fi
 grep "\[app\]" "$(dir_of "$ID3")/dictation.log" | sed 's/^/     log: /'
 
+echo "== 6. in-place upgrades of the app's agent: the running agent sees its bundle replaced and hands over"
+build_app "$ID4" "" 1
+out="$(app_cmd "$ID4" register --budget-seconds 60)" && rc=0 || rc=$?
+echo "     $out"
+if running "$ID4.agent"; then ok "version 1's agent running on slot A ($(state "$ID4.agent"))"; else bad "slot A not running ($(state "$ID4.agent"))"; fi
+log4="$(dir_of "$ID4")/dictation.log"
+for _ in $(seq 1 100); do grep -q "\[app\] bundle " "$log4" 2>/dev/null && break; sleep 0.1; done
+upgrade() { # version from to label-word -- replace the bundle under the running agent, then wait for the other slot
+  local v="$1" from="$2" to="$3" f t0 t1 old_pid asks
+  f="$(dir_of "$ID4")/s6-$v.samples"
+  old_pid="$(pid_of "$from")"
+  asks="$(grep -c "was replaced (an upgrade, seen by the bundle watch)" "$log4" || true)"
+  sampler_start "$ID4" "$f"
+  build_app "$ID4" "" "$v"   # nothing else: no app_cmd, no restart-agent.sh, as after `brew upgrade`
+  t0="$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')"
+  for _ in $(seq 1 1800); do
+    running "$to" && [ "$(state "$from")" = absent ] && break
+    sleep 0.1
+  done
+  t1="$(perl -MTime::HiRes=time -e 'printf "%d", time*1000')"
+  sleep 1; sampler_stop
+  if running "$to" && [ "$(state "$from")" = absent ]; then ok "version $v: $to running, $from gone, $((t1 - t0)) ms after the bundle was replaced"; else bad "version $v: $to $(state "$to"), $from $(state "$from") after $((t1 - t0)) ms"; fi
+  if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then ok "the old agent (pid $old_pid) exited"; else bad "the old agent (pid $old_pid) still runs"; fi
+  read -r n m < <(neither "$f")
+  if [ "$n" = 0 ]; then ok "never neither: $(wc -l < "$f" | tr -d ' ') samples, each with a running agent"; else bad "neither running in $n samples (longest $m ms)"; fi
+  if [ "$(grep -c "was replaced (an upgrade, seen by the bundle watch)" "$log4" || true)" -gt "$asks" ]; then ok "the old agent's bundle watch asked the new app"; else bad "no bundle-watch line (the minute tick, or nothing, asked)"; fi
+  echo "     slots A and B both running (the new agent in standby): $(both_slots "$f") samples"
+}
+upgrade 2 "$ID4.agent" "$ID4.agent.b"
+upgrade 3 "$ID4.agent.b" "$ID4.agent"
+if grep -q "for its code signature" "$log4"; then ok "version 3 met slot A's stale record (refused for its code signature) and retried while slot B served"; else echo "     note: slot A's record did not refuse version 3 (no retry needed)"; fi
+grep "\[app\]" "$log4" | sed 's/^/     log: /'
+
 echo "== no scratch process named a live label"
 live_hits=0
-for id in "$ID1" "$ID2" "$ID3"; do
+for id in "$ID1" "$ID2" "$ID3" "$ID4"; do
   n="$(grep -c "gui/$U/${IDENTITY_RDNS}[ ,).]" "$(dir_of "$id")/dictation.log" 2>/dev/null || true)"
   live_hits=$((live_hits + ${n:-0}))
 done

@@ -560,6 +560,8 @@ fn watch_main(taps: Option<Arc<tap::TapThread>>) {
     });
     *w.procs.borrow_mut() = Some(procs);
     check_tap_order(&w);
+    // The app's agent sees an upgrade replace its bundle as it happens (the minute tick is the backstop).
+    super::app_bundle::watch_bundle(&mut kq);
     let w5 = w.clone();
     kq.timer(kq::timer_id(), HEARTBEAT_S * 1000, true, 5000, move |kq, _| minute_tick(&w5, kq));
     kq.run();

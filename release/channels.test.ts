@@ -70,8 +70,9 @@ describe("render", () => {
       expect(readFileSync(files[0], "utf8")).toContain(`sha256 "${sums["mac.zip"]}"`);
       // The url interpolates the version stanza (brew audit refuses a cask url with the number typed in).
       expect(readFileSync(files[0], "utf8")).toContain('url "https://github.com/o/r/releases/download/v#{version}/vanspeak-#{version}-macos-arm64.zip"');
-      // Homebrew's install-step token passes through for brew to expand.
-      expect(readFileSync(files[0], "utf8")).toContain('"{{appdir}}/');
+      // No install steps (item 132): Homebrew 7 sandboxes them (no LaunchServices) and carries the approval only after
+      // them, so the running agent's bundle watch starts the new app instead.
+      expect(readFileSync(files[0], "utf8")).not.toMatch(/^\s*(pre|post)flight(_steps)?\b/m);
       expect(readdirSync(work).toSorted()).toEqual(["assets", "out"]);
     } finally {
       rmSync(work, { recursive: true, force: true });

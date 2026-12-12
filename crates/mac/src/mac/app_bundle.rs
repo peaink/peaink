@@ -86,53 +86,140 @@ pub fn quarantine_approved(value: &str) -> bool {
     u32::from_str_radix(value.split(';').next().unwrap_or("").trim(), 16).is_ok_and(|f| f & 0x40 != 0)
 }
 
+/// What the check of the agent's own app found.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Replaced {
+    /// The executable is the one this agent started from.
+    Same,
+    /// The executable is not there (mid-replace, or an uninstall).
+    Missing,
+    /// A new app: the new app was asked to hand over to its own agent.
+    Asked,
+    /// A new app not approved yet (Homebrew carries the approval only after its install steps; another signature
+    /// never gets it): asked again on a later check.
+    NotApproved,
+    /// A new app, asked already within the last 10 minutes.
+    AskedRecently,
+}
+
+/// The new app is asked at most once in 10 minutes per new executable (the inode); its `app restart` waits for a
+/// dictation being recorded to end and hands over, make before break, to the agent slot this one does not hold.
+const ASK_EVERY_S: u64 = 600;
+
+/// Check the app this agent runs from, and when an upgrade replaced it, ask the new app to take over
+/// (`open -n -g -a <app> --args app restart`: launched as the app, outside Homebrew's sandbox, after Homebrew carried
+/// the person's approval). Called by the bundle watch (at once) and the minute tick (the backstop).
+pub fn check_replaced(trigger: &str) -> Replaced {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static ASKED_AT: AtomicU64 = AtomicU64::new(0);
+    static ASKED_INODE: AtomicU64 = AtomicU64::new(0);
+    static UNAPPROVED_LOGGED: AtomicU64 = AtomicU64::new(0);
+    let Some(app) = agent_bundle() else { return Replaced::Same };
+    let exe = app.join("Contents/MacOS").join(identity::NAME);
+    let Ok(m) = std::fs::metadata(&exe) else { return Replaced::Missing };
+    let ino = m.ino();
+    if start_inode().is_none_or(|i| i == ino) {
+        return Replaced::Same;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if ASKED_INODE.load(Relaxed) == ino && now.saturating_sub(ASKED_AT.load(Relaxed)) <= ASK_EVERY_S {
+        return Replaced::AskedRecently;
+    }
+    if !approved(app) {
+        // Homebrew writes the carried approval (quarantine flag 0x40) after the cask's install steps, so the first
+        // look right after the move can see it missing; an app signed by another identity never gets it, and the
+        // person opens that one (the grants would not apply to it either). Logged once per new executable.
+        if UNAPPROVED_LOGGED.swap(ino, Relaxed) != ino {
+            log(&format!("[app] {} was replaced by an app not approved yet ({trigger}): waiting for Homebrew to carry the approval; another signature starts when the person opens it", app.display()));
+        }
+        return Replaced::NotApproved;
+    }
+    ASKED_INODE.store(ino, Relaxed);
+    ASKED_AT.store(now, Relaxed);
+    let app = app.display().to_string();
+    log(&format!("[app] {app} was replaced (an upgrade, seen by {trigger}): asking the new app to hand over to its agent"));
+    if let Err(e) = open_app(&app, &["app", "restart", "--wait-seconds", "900"]) {
+        log(&format!("[app] could not start the new app: {e}"));
+    }
+    Replaced::Asked
+}
+
 /// The minute tick's check of the app the agent runs from.
 ///
-/// - **Replaced** (an upgrade: Homebrew moves the new bundle in): launchd cannot respawn this agent from Background
-///   Task Management's old record of the bundle ("copy_bundle_path ... Invalid or missing Program", exit 78), and a
-///   plain restart fails the same way (rehearsal 2026-12-01). So the agent asks the new app to register its agent
-///   again (`open -n -g -a <app> --args app restart`: launched as the app, outside Homebrew's sandbox; it waits for a
-///   dictation being recorded to end) and keeps serving until that replaces it. Asked at most once in 10 minutes.
+/// - **Replaced** (an upgrade: Homebrew moves the new bundle in): `check_replaced`, the backstop of the bundle watch.
+///   Homebrew's own postflight cannot do this: Homebrew 7 runs a cask's install steps in its sandbox, where `open`
+///   fails (LaunchServices refused, -10810), and it carries the approval only after them (item 132, 2026-12-12).
 /// - **Gone** two ticks in a row (an uninstall): the agent boots itself out of launchd, so it neither runs on nor
 ///   is respawned against a missing file. The cask has no `launchctl:` directive because Homebrew runs it on every
 ///   upgrade too.
 pub fn bundle_tick() {
-    use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static MISSES: AtomicU32 = AtomicU32::new(0);
-    static ASKED_AT: AtomicU64 = AtomicU64::new(0);
     let Some(app) = agent_bundle() else { return };
+    if check_replaced("the minute tick") != Replaced::Missing {
+        MISSES.store(0, Relaxed);
+        return;
+    }
     let exe = app.join("Contents/MacOS").join(identity::NAME);
-    match std::fs::metadata(&exe) {
-        Ok(m) => {
-            MISSES.store(0, Relaxed);
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            if start_inode().is_some_and(|i| i != m.ino()) && now.saturating_sub(ASKED_AT.load(Relaxed)) > 600 {
-                ASKED_AT.store(now, Relaxed);
-                if !approved(app) {
-                    // Signed by another identity (the rehearsal's ad-hoc control): Homebrew did not carry the
-                    // person's approval, and the grants do not apply to it either. The person opens it once.
-                    log(&format!("[app] {} was replaced by an app not approved yet (another signature): it starts when the person opens it", app.display()));
-                    return;
-                }
-                let app = app.display().to_string();
-                log(&format!("[app] {app} was replaced (an upgrade): asking the new app to register its agent again"));
-                let r = run_process("/usr/bin/open", &["-n", "-g", "-a", &app, "--args", "app", "restart", "--wait-seconds", "900"], None, Duration::from_secs(15), None);
-                if !r.ok() {
-                    log(&format!("[app] could not start the new app: {}", r.stderr_text()));
-                }
-            }
+    let n = MISSES.fetch_add(1, Relaxed) + 1;
+    log(&format!("[app] {} is missing ({n} minute tick(s) in a row)", exe.display()));
+    if n >= 2 {
+        log("[app] the app was removed: booting this agent out of launchd");
+        if let Some(l) = own_label() {
+            let _ = launchctl(&["bootout", &target_of(&l)]);
         }
-        Err(_) => {
-            let n = MISSES.fetch_add(1, Relaxed) + 1;
-            log(&format!("[app] {} is missing ({n} minute tick(s) in a row)", exe.display()));
-            if n >= 2 {
-                log("[app] the app was removed: booting this agent out of launchd");
-                let _ = launchctl(&["bootout", &target()]);
-                std::process::exit(0);
+        std::process::exit(0);
+    }
+}
+
+/// The bundle watch: the agent sees its app replaced as it happens, not at the next minute tick. Two vnode watches
+/// on the shell's one kqueue (no thread, no timer while nothing changes): the executable it started from (Homebrew's
+/// upgrade deletes the old bundle before moving the new one in) and the folder holding the bundle (the new bundle
+/// arriving, or a replacement that moves the old one aside). Any event starts a 2 s debounce, then `check_replaced`;
+/// a missing executable or an approval not carried yet is looked at again every 3 s for up to 2 minutes, after which
+/// the minute tick is the backstop.
+pub fn watch_bundle(kq: &mut super::kq::Kq) {
+    use super::kq;
+    let Some(app) = agent_bundle() else { return };
+    let timer = kq::timer_id();
+    let mut armed = 0;
+    let exe = app.join("Contents/MacOS").join(identity::NAME).display().to_string();
+    if let Some(fd) = kq::open_evtonly(&exe) {
+        let ok = kq.watch_vnode(fd, libc::NOTE_DELETE | libc::NOTE_RENAME | libc::NOTE_REVOKE, move |kq, _| {
+            // The file this agent started from is gone or moved: nothing more to see on it.
+            kq.cancel_vnode(fd);
+            kq::close(fd);
+            bundle_changed(kq, timer, 0);
+        });
+        if ok {
+            armed += 1;
+        } else {
+            kq::close(fd);
+        }
+    }
+    if let Some(dir) = app.parent().map(|d| d.display().to_string()) {
+        if let Some(fd) = kq::open_evtonly(&dir) {
+            if kq.watch_vnode(fd, libc::NOTE_WRITE | libc::NOTE_DELETE | libc::NOTE_RENAME, move |kq, _| bundle_changed(kq, timer, 0)) {
+                armed += 1;
+            } else {
+                kq::close(fd);
             }
         }
     }
+    if armed < 2 {
+        log(&format!("[app] bundle watch: {armed} of 2 watches armed on {}; the minute tick checks for upgrades", app.display()));
+    }
+}
+
+fn bundle_changed(kq: &mut super::kq::Kq, timer: u64, round: u32) {
+    // Re-armed by every event, so the check runs 2 s after the last one (Homebrew's move and xattr writes settle).
+    kq.cancel_timer(timer);
+    let delay = if round == 0 { 2000 } else { 3000 };
+    kq.timer(timer, delay, false, 250, move |kq, _| match check_replaced("the bundle watch") {
+        Replaced::Missing | Replaced::NotApproved if round < 40 => bundle_changed(kq, timer, round + 1),
+        _ => {}
+    });
 }
 
 // ── Labels ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -161,26 +248,46 @@ fn bundle_id() -> &'static str {
     })
 }
 
-/// What the app agent's label adds to the bundle identifier.
+/// What the app agent's labels add to the bundle identifier: two slots, A and B.
 pub const AGENT_SUFFIX: &str = ".agent";
+pub const AGENT_B_SUFFIX: &str = ".agent.b";
 
 /// The bare install's label (`~/Library/LaunchAgents/<bundle id>.plist`), which the app agents of 6.13.x held too.
 pub fn bare_label() -> String {
     bundle_id().to_string()
 }
 
-/// The app agent's own label, never the bare install's. Background Task Management keeps a record per label
-/// (`identifier=8.<label>`), and a register binds to an existing record: with one label for both, the app's register
-/// was bound to the bare plist's legacy-agent record and launchd never spawned the agent until BTM's garbage
-/// collection dropped that record (a developer's Mac, 2026-12-12: 62 s, four attempts). With its own label the agent registers
-/// and runs at once, beside the bare job, so the bare job is stopped only after the agent is seen running (hand_over).
-pub fn agent_label() -> String {
-    format!("{}{AGENT_SUFFIX}", bundle_id())
+/// The app agent's two labels (slots A and B), never the bare install's. Background Task Management keeps a record
+/// per label (`identifier=8.<label>`), and a register binds to an existing record:
+/// - with one label for the bare install and the agent, the app's register was bound to the bare plist's
+///   legacy-agent record and launchd never spawned the agent until BTM's garbage collection dropped that record (a
+///   developer's Mac, 2026-12-12: 62 s, four attempts), hence labels of the app's own;
+/// - with one label for every version, an upgrade had to unregister the running agent (stopping it) before
+///   registering the same label with the new code, and the first spawn of that label then meets the record's launch
+///   constraint, taken from the old code ("Launch Constraint Violation", exit 78), until a later attempt replaces it:
+///   about 21 s without dictation on that Mac the same day (item 132), hence two slots. An upgrade registers the
+///   slot the running agent does not hold, while that agent keeps serving, and stops the old one only once the new
+///   one runs (`hand_over`): make before break. A slot's own stale record only costs retries, never a gap.
+///
+/// Slot A is the label 6.13.5 and 6.13.6 registered, so the first upgrade from those lands on slot B, which has no
+/// record yet and starts at once (0.011 to 0.014 s in the spike).
+pub fn agent_labels() -> [String; 2] {
+    [format!("{}{AGENT_SUFFIX}", bundle_id()), format!("{}{AGENT_B_SUFFIX}", bundle_id())]
 }
 
-/// The agent's plist in the bundle, `Contents/Library/LaunchAgents/<agent label>.plist`.
+/// Slot A's label (a Mac's first agent, and the one a 6.13.5/6.13.6 app registered).
+pub fn agent_label() -> String {
+    agent_labels()[0].clone()
+}
+
+/// A slot's plist in the bundle, `Contents/Library/LaunchAgents/<label>.plist`.
+pub fn plist_of(label: &str) -> String {
+    format!("{label}.plist")
+}
+
+/// Slot A's plist.
 pub fn plist_name() -> String {
-    format!("{}.plist", agent_label())
+    plist_of(&agent_label())
 }
 
 /// The 6.13.x agent's plist (its label the bundle identifier), kept in the bundle only so this version can unregister
@@ -237,7 +344,8 @@ fn service(plist: &str) -> Option<Retained<AnyObject>> {
 /// SMAppServiceStatus of the agent: not-registered, enabled, requires-approval (the person switched it off in Login
 /// Items), not-found (no such plist in this bundle).
 pub fn agent_status() -> &'static str {
-    let Some(s) = service(&plist_name()) else { return "unavailable" };
+    let plist = plist_of(&serving_label().unwrap_or_else(agent_label));
+    let Some(s) = service(&plist) else { return "unavailable" };
     let v: isize = unsafe { msg_send![&*s, status] };
     match v {
         0 => "not-registered",
@@ -279,10 +387,6 @@ fn domain() -> String {
 }
 fn target_of(label: &str) -> String {
     format!("{}/{label}", domain())
-}
-/// The app agent's launchd target.
-fn target() -> String {
-    target_of(&agent_label())
 }
 fn launchctl(args: &[&str]) -> (bool, String) {
     let r = run_process("/bin/launchctl", args, None, Duration::from_secs(15), None);
@@ -336,18 +440,46 @@ pub fn job_of(label: &str) -> Job {
 fn pid_of(label: &str) -> Option<i32> {
     print_of(label).and_then(|p| parse_pid(&p))
 }
-/// The app agent's job.
-pub fn job() -> Job {
-    job_of(&agent_label())
+/// The slot whose agent serves: the one running (when both run, the earlier process: the other waits or yields in
+/// `standby`), else the one loaded. None when neither slot is loaded.
+pub fn serving_label() -> Option<String> {
+    let jobs: Vec<(String, Job)> = agent_labels().into_iter().map(|l| (job_of(&l), l)).map(|(j, l)| (l, j)).collect();
+    let running: Vec<&String> = jobs.iter().filter(|(_, j)| *j == Job::App { running: true }).map(|(l, _)| l).collect();
+    match running.as_slice() {
+        [one] => return Some((*one).clone()),
+        [_, _] => {
+            let start = |l: &String| pid_of(l).and_then(start_of).unwrap_or(f64::MAX);
+            return running.into_iter().min_by(|a, b| start(a).total_cmp(&start(b))).cloned();
+        }
+        _ => {}
+    }
+    jobs.into_iter().find(|(_, j)| matches!(j, Job::App { .. })).map(|(l, _)| l)
 }
 
-/// What held the dictation before this version's agent: nothing, the bare install, or a 6.13.x app agent (both on
-/// the bare label).
-#[derive(Debug, PartialEq, Clone, Copy)]
+/// The app agent's job (the serving slot's), Job::None when neither slot is loaded.
+pub fn job() -> Job {
+    serving_label().map(|l| job_of(&l)).unwrap_or(Job::None)
+}
+
+/// The slot this agent process runs under (launchd shows its pid there).
+fn own_label() -> Option<String> {
+    let me = unsafe { libc::getpid() };
+    agent_labels().into_iter().find(|l| pid_of(l) == Some(me))
+}
+
+/// A process's start, seconds since the epoch.
+fn start_of(pid: i32) -> Option<f64> {
+    super::proc::processes(identity::NAME).into_iter().find(|e| e.pid == pid).and_then(|e| e.start_epoch())
+}
+
+/// What held the dictation before the agent being started: nothing, the bare install, a 6.13.x app agent (both on
+/// the bare label), or this app's agent in its other slot (an upgrade, or the setup opened again).
+#[derive(Debug, PartialEq, Clone)]
 pub enum Earlier {
     None,
     Bare,
     OldAgent,
+    Slot(String),
 }
 
 pub fn earlier_of(bare: &Job) -> Earlier {
@@ -358,11 +490,26 @@ pub fn earlier_of(bare: &Job) -> Earlier {
     }
 }
 
-fn earlier_name(e: Earlier) -> &'static str {
+fn earlier_name(e: &Earlier) -> String {
     match e {
-        Earlier::None => "nothing",
-        Earlier::Bare => "the bare install",
-        Earlier::OldAgent => "the earlier app's agent",
+        Earlier::None => "nothing".into(),
+        Earlier::Bare => "the bare install".into(),
+        Earlier::OldAgent => "the earlier app's agent".into(),
+        Earlier::Slot(l) => format!("the agent on {l}"),
+    }
+}
+
+/// Where a handover goes: which slot it starts, and what it replaces. A loaded slot (an upgrade, or the setup opened
+/// again) is replaced by the other slot; with no slot loaded, slot A replaces whatever the bare label holds.
+pub fn handover_plan(slots: &[(String, Job); 2], bare: &Job) -> (String, Earlier) {
+    let running = slots.iter().find(|(_, j)| *j == Job::App { running: true });
+    let loaded = running.or_else(|| slots.iter().find(|(_, j)| matches!(j, Job::App { .. })));
+    match loaded {
+        Some((l, _)) => {
+            let other = slots.iter().find(|(o, _)| o != l).map(|(o, _)| o.clone()).unwrap_or_default();
+            (other, Earlier::Slot(l.clone()))
+        }
+        None => (slots[0].0.clone(), earlier_of(bare)),
     }
 }
 
@@ -408,18 +555,18 @@ fn stop_label(label: &str) -> Result<(), String> {
     }
 }
 
-/// The agent unregistered and booted out (a failed or rolled back handover), so nothing of it is left to start at
-/// the next login.
-fn undo_agent() {
-    if let Err(e) = in_child("unregister", || job() == Job::None) {
-        append_log(&format!("[app] could not unregister the new agent: {e}"));
+/// A slot's agent unregistered and booted out (a failed or rolled back handover, or the old slot after an upgrade),
+/// so nothing of it is left to start at the next login.
+fn undo_slot(label: &str) {
+    if let Err(e) = in_child(&format!("unregister-slot:{label}"), || job_of(label) == Job::None) {
+        append_log(&format!("[app] could not unregister {label}: {e}"));
     }
-    let _ = launchctl(&["bootout", &target()]);
-    spin_sleep(Duration::from_secs(5), || job() == Job::None);
+    let _ = launchctl(&["bootout", &target_of(label)]);
+    spin_sleep(Duration::from_secs(5), || job_of(label) == Job::None);
 }
 
 /// Wait until `done`, up to `limit`, without a run loop (the handover runs in a process without a window).
-fn spin_sleep(limit: Duration, done: impl Fn() -> bool) -> bool {
+fn spin_sleep(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + limit;
     loop {
         if done() {
@@ -435,103 +582,132 @@ fn spin_sleep(limit: Duration, done: impl Fn() -> bool) -> bool {
 /// How long a registration keeps trying (see start_agent).
 pub const REGISTER_BUDGET: Duration = Duration::from_secs(300);
 
-/// The agent registered and seen running, its pid steady for a second (a job launchd cannot spawn never reaches
-/// `state = running`: it shows `spawn scheduled` and exit 78). Learned in the 2026-12-01 rehearsal and the 2026-12-12
-/// spike, each the cause of an agent that was registered and never started:
+/// The agent on `label` registered and seen running, its pid steady for a second (a job launchd cannot spawn never
+/// reaches `state = running`: it shows `spawn scheduled` and exit 78). Learned in the 2026-12-01 rehearsal and the
+/// 2026-12-12 spike, each the cause of an agent that was registered and never started:
 /// - Background Task Management keeps one record per label after an unregister (disabled, not removed) with a launch
 ///   constraint taken from the code first registered under it; registering that label again after the code changed
-///   (an upgrade) fails with "Launch Constraint Violation" (exit 78) until the record is replaced, while a label BTM
+///   (an upgrade) fails with "Launch Constraint Violation" (exit 78, `OS_REASON_CODESIGNING`) until the record is
+///   replaced, which an unregister and a second register do (a developer's Mac, 2026-12-12: attempt 2, 21 s), while a label BTM
 ///   has no record of, or one recorded from the same code, starts at once (spike: 0.011 to 0.014 s after the register);
 /// - within one process the framework keeps the record it first saw (through a status read, an unregister or a
 ///   register), and so do its child processes: each SMAppService call runs in a separate launch of the app (`open -n`),
 ///   and this process makes none;
 /// - SMAppService's status is not evidence: it said `enabled` for an agent never registered; only launchd is.
 ///
-/// Attempts repeat, 10 s apart, until `budget` is spent; whoever held the dictation before keeps it meanwhile.
-fn start_agent(budget: Duration, started: Instant) -> Result<(i32, u32), String> {
+/// Attempts repeat, 10 s apart, until `budget` is spent; whoever held the dictation before keeps it meanwhile (the
+/// other slot or the bare label: this never touches them). A spawn refused for its code signature is first left to
+/// launchd's own respawn, which updates the constraint (see the wait below).
+fn start_agent(label: &str, budget: Duration, started: Instant) -> Result<(i32, u32), String> {
     let mut last = String::new();
     let mut attempt = 0;
+    let mut pause = Duration::ZERO;
     while attempt == 0 || started.elapsed() < budget {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_secs(10));
-        }
+        std::thread::sleep(pause);
+        pause = Duration::from_secs(10);
         attempt += 1;
-        if attempt > 1 || job() != Job::None {
-            if let Err(e) = in_child("unregister", || job() == Job::None) {
-                append_log(&format!("[app] attempt {attempt}: could not unregister the agent first: {e}"));
+        if attempt > 1 || job_of(label) != Job::None {
+            if let Err(e) = in_child(&format!("unregister-slot:{label}"), || job_of(label) == Job::None) {
+                append_log(&format!("[app] attempt {attempt}: could not unregister {label} first: {e}"));
             }
-            let _ = launchctl(&["bootout", &target()]);
-            spin_sleep(Duration::from_secs(5), || job() == Job::None);
+            let _ = launchctl(&["bootout", &target_of(label)]);
+            spin_sleep(Duration::from_secs(5), || job_of(label) == Job::None);
             std::thread::sleep(Duration::from_secs(1));
         }
-        if let Err(e) = in_child("register-now", || matches!(job(), Job::App { .. })) {
-            last = format!("could not register the background agent: {e}");
+        if let Err(e) = in_child(&format!("register-slot:{label}"), || matches!(job_of(label), Job::App { .. })) {
+            last = format!("could not register the background agent on {label}: {e}");
             append_log(&format!("[app] attempt {attempt}: {last}"));
             continue;
         }
-        if spin_sleep(Duration::from_secs(8), || job() == (Job::App { running: true })) {
-            if let Some(pid) = pid_of(&agent_label()) {
+        // A spawn refused for its code signature is left to launchd: it keeps the job, logs "Requesting LWCR update on
+        // next spawn" and spawns it again after the throttle (10 s), and that spawn carries the new code's constraint.
+        // Registering again before then would start over with the stale one (a scratch test, 2026-12-12: 50 attempts
+        // 3 s apart, all refused). So the wait grows from 8 s to 25 s once a refusal is seen.
+        let wait_from = Instant::now();
+        let mut refused = false;
+        let up = spin_sleep(Duration::from_secs(25), || {
+            let p = print_of(label).unwrap_or_default();
+            refused |= codesigning_refused(&p);
+            parse_job(&p) == (Job::App { running: true }) || (!refused && wait_from.elapsed() >= Duration::from_secs(8))
+        });
+        if up && job_of(label) == (Job::App { running: true }) {
+            if let Some(pid) = pid_of(label) {
                 std::thread::sleep(Duration::from_secs(1));
-                if job() == (Job::App { running: true }) && pid_of(&agent_label()) == Some(pid) {
+                if job_of(label) == (Job::App { running: true }) && pid_of(label) == Some(pid) {
                     return Ok((pid, attempt));
                 }
             }
         }
-        last = format!("the background agent was registered but did not start ({:?})", job());
+        last = if refused {
+            format!("launchd refused the agent on {label} for its code signature (the label's record names earlier code), also on its own respawn")
+        } else {
+            format!("the background agent on {label} was registered but did not start ({:?})", job_of(label))
+        };
         append_log(&format!("[app] attempt {attempt}: {last}"));
     }
     Err(last)
 }
 
-/// One handover at a time (the cask's postflight and the old agent's minute tick can both start one after an
-/// upgrade): an exclusive lock on a file in the user's temporary folder, released when the process exits.
+/// launchd's print of a job whose spawn was refused for its code signature: the launch constraint of the label's
+/// Background Task Management record names other code (`last exit reason = OS_REASON_CODESIGNING`).
+pub fn codesigning_refused(print: &str) -> bool {
+    print.lines().map(str::trim).any(|l| l.starts_with("last exit reason = ") && l.contains("OS_REASON_CODESIGNING")) && !print.lines().any(|l| l.trim() == "state = running")
+}
+
+/// The handover lock's file, in the user's own temporary folder as the system names it (confstr), not `$TMPDIR`: a
+/// launchd agent and a launch of the app may not see the same environment.
+fn handover_lock_path() -> PathBuf {
+    let mut buf = [0u8; 1024];
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+    let dir = if n > 0 && (n as usize) <= buf.len() { PathBuf::from(String::from_utf8_lossy(&buf[..n as usize - 1]).into_owned()) } else { std::env::temp_dir() };
+    dir.join(format!("{}.handover.lock", bundle_id()))
+}
+
+/// One handover at a time (a launch of the new app from the old agent's bundle watch and one from its minute tick, or
+/// the setup, can each start one after an upgrade): an exclusive lock on a file in the user's temporary folder,
+/// released when the process exits.
 fn handover_lock() -> Result<std::fs::File, String> {
-    let path = std::env::temp_dir().join(format!("{}.handover.lock", bundle_id()));
+    let path = handover_lock_path();
     let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("could not open {}: {e}", path.display()))?;
     f.lock().map_err(|e| format!("could not lock {}: {e}", path.display()))?;
     Ok(f)
 }
 
-/// Move the dictation onto this version's agent, make before break, and never leave the Mac with neither:
-/// 1. the agent is registered while whoever held the dictation keeps running (its own label makes that possible;
-///    the agent waits in `standby` until that process exits);
-/// 2. only once launchd shows the agent running is the earlier one stopped: the bare install booted out, or a 6.13.x
-///    agent unregistered (through the retired plist) and booted out;
-/// 3. the agent must still run, the same process, 3 s after that: then the bare install's plist is parked, so it
-///    stays as the rollback (`app rollback`).
+/// Whether a handover holds the lock now (the agent's standby asks: only then does it wait for the other slot).
+fn handover_running() -> bool {
+    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(handover_lock_path()) else { return false };
+    match f.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
+}
+
+/// Move the dictation onto an agent of this version, make before break, and never leave the Mac with neither:
+/// 1. the agent is registered on the slot nobody holds (`handover_plan`) while whoever held the dictation keeps
+///    running (the bare install, a 6.13.x agent, or this app's agent in the other slot, still running the old code
+///    after an upgrade); the new agent waits in `standby` until that process exits;
+/// 2. only once launchd shows the new agent running is the earlier one stopped: the bare install booted out, a 6.13.x
+///    agent unregistered (through the retired plist) and booted out, the other slot unregistered and booted out;
+/// 3. the new agent must still run, the same process, 3 s after that: then the bare install's plist, if any, is
+///    parked, so it stays as the rollback (`app rollback`).
 ///
-/// A failure before 2 unregisters the new agent and leaves the earlier one running; a failure at 3 starts the bare
-/// install again from its plist (a 6.13.x agent cannot be registered again from this bundle: its launch constraint
-/// names the old code) and then unregisters the new agent. Each step is logged to the bridge's log.
+/// A failure before 2 unregisters the new agent and leaves the earlier one running. A failure at 3 starts the bare
+/// install again from its plist where there is one, then unregisters the new agent; otherwise (an earlier agent
+/// cannot be registered again from this bundle: its record names the old code) the new agent stays registered, so
+/// launchd keeps starting it. Each step is logged to the bridge's log.
 pub fn hand_over(budget: Duration) -> Result<String, String> {
     let _lock = handover_lock()?;
     let started = Instant::now();
-    if job() != Job::None {
-        // This version's agent is loaded already (an upgrade replaced the bundle, or the setup was opened again):
-        // one label, so it is registered again in place; if that never succeeds, back to the bare install.
-        return match start_agent(budget, started) {
-            Ok((_, n)) => Ok(say_log(format!("background agent running ({}) after {n} attempt(s), {} s", target(), started.elapsed().as_secs()))),
-            Err(e) => {
-                // Back to the bare install where there is one (then the agent is unregistered, so the next login does not
-                // start both); otherwise the agent stays registered and launchd keeps trying it.
-                let fallback = match restore_bare() {
-                    Ok(m) => {
-                        undo_agent();
-                        m
-                    }
-                    Err(f) => format!("and {f}: the agent stays registered"),
-                };
-                Err(say_log(format!("{e}; {fallback}")))
-            }
-        };
-    }
-    let earlier = earlier_of(&job_of(&bare_label()));
-    append_log(&format!("[app] handover to {}: {} keeps running until the agent is seen running", target(), earlier_name(earlier)));
-    let (pid, n) = match start_agent(budget, started) {
+    let [a, b] = agent_labels();
+    let slots = [(a.clone(), job_of(&a)), (b.clone(), job_of(&b))];
+    let (target, earlier) = handover_plan(&slots, &job_of(&bare_label()));
+    append_log(&format!("[app] handover to {}: {} keeps running until the agent is seen running", target_of(&target), earlier_name(&earlier)));
+    let (pid, n) = match start_agent(&target, budget, started) {
         Ok(v) => v,
         Err(e) => {
-            undo_agent();
-            return Err(say_log(format!("{e}; {} keeps running (the new agent was unregistered)", earlier_name(earlier))));
+            undo_slot(&target);
+            return Err(say_log(format!("{e}; {} keeps running (the new agent was unregistered)", earlier_name(&earlier))));
         }
     };
     let ran = started.elapsed();
@@ -542,38 +718,44 @@ pub fn hand_over(budget: Duration) -> Result<String, String> {
             std::thread::sleep(Duration::from_secs(2));
         }
         let stopped_at = Instant::now();
-        let stop = match earlier {
+        let (stop, still) = match &earlier {
             Earlier::OldAgent => {
                 if let Err(e) = in_child("unregister-retired", || job_of(&bare_label()) == Job::None) {
                     append_log(&format!("[app] the earlier app's agent: unregister through the retired plist: {e}"));
                 }
-                stop_label(&bare_label())
+                (stop_label(&bare_label()), earlier_of(&job_of(&bare_label())) != Earlier::None)
             }
-            _ => stop_label(&bare_label()),
+            Earlier::Slot(old) => {
+                if let Err(e) = in_child(&format!("unregister-slot:{old}"), || job_of(old) == Job::None) {
+                    append_log(&format!("[app] {}: unregister: {e}", earlier_name(&earlier)));
+                }
+                (stop_label(old), job_of(old) != Job::None)
+            }
+            _ => (stop_label(&bare_label()), earlier_of(&job_of(&bare_label())) != Earlier::None),
         };
         if let Err(e) = stop {
-            if earlier_of(&job_of(&bare_label())) != Earlier::None {
-                undo_agent();
-                return Err(say_log(format!("could not stop {}: {e}; it keeps running (the new agent was unregistered)", earlier_name(earlier))));
+            if still {
+                undo_slot(&target);
+                return Err(say_log(format!("could not stop {}: {e}; it keeps running (the new agent was unregistered)", earlier_name(&earlier))));
             }
         }
         let stop_ms = stopped_at.elapsed().as_millis();
-        let held = spin_sleep(Duration::from_secs(3), || job() != (Job::App { running: true }) || pid_of(&agent_label()) != Some(pid));
-        if held || job() != (Job::App { running: true }) || pid_of(&agent_label()) != Some(pid) {
-            // Back to the bare install, and only then is the agent unregistered; with no bare install to go back to,
-            // the agent stays registered, so launchd keeps starting it (KeepAlive): never neither.
+        let held = spin_sleep(Duration::from_secs(3), || job_of(&target) != (Job::App { running: true }) || pid_of(&target) != Some(pid));
+        if held || job_of(&target) != (Job::App { running: true }) || pid_of(&target) != Some(pid) {
+            // Back to the bare install where there is one, and only then is the agent unregistered; with none to go
+            // back to, the agent stays registered, so launchd keeps starting it (KeepAlive): never neither.
             return Err(say_log(match restore_bare() {
                 Ok(m) => {
-                    undo_agent();
-                    format!("the agent did not keep running after {} stopped ({:?}); {m}", earlier_name(earlier), job())
+                    undo_slot(&target);
+                    format!("the agent did not keep running after {} stopped ({:?}); {m}", earlier_name(&earlier), job_of(&target))
                 }
-                Err(f) => format!("the agent did not keep running after {} stopped ({:?}), and {f}: the agent stays registered, so launchd keeps starting it; open the app again", earlier_name(earlier), job()),
+                Err(f) => format!("the agent did not keep running after {} stopped ({:?}), and {f}: the agent stays registered, so launchd keeps starting it; open the app again", earlier_name(&earlier), job_of(&target)),
             }));
         }
-        append_log(&format!("[app] {} stopped in {stop_ms} ms; the agent (pid {pid}) left its standby and still runs 3 s later", earlier_name(earlier)));
+        append_log(&format!("[app] {} stopped in {stop_ms} ms; the agent (pid {pid}) left its standby and still runs 3 s later", earlier_name(&earlier)));
     }
     let parked = park_legacy().map(|p| format!("; {p}")).unwrap_or_default();
-    Ok(say_log(format!("background agent running ({}, pid {pid}) after {n} attempt(s), {} ms; it replaced {}{parked}", target(), ran.as_millis(), earlier_name(earlier))))
+    Ok(say_log(format!("background agent running ({}, pid {pid}) after {n} attempt(s), {} ms; it replaced {}{parked}", target_of(&target), ran.as_millis(), earlier_name(&earlier))))
 }
 
 /// The line logged to the bridge's log, and returned.
@@ -582,24 +764,62 @@ fn say_log(m: String) -> String {
     m
 }
 
-/// The agent's standby (hand_over, step 1): while the bare label still has a running process (the bare install, or
-/// a 6.13.x agent), wait for it to exit, blocked in one `kevent` call (no CPU, no polling), then go on and serve.
-/// The handover stops that job only once this agent is seen running; if it rolls back instead, it unregisters this
-/// agent and launchd ends it here. If launchd starts the earlier job again (KeepAlive after a crash), the wait repeats.
+/// The agent's standby (hand_over, step 1): while the earlier install still has a running process, wait for it to
+/// exit, blocked in one `kevent` call (no CPU, no polling), then go on and serve. The earlier install is the bare
+/// label's process (the bare install, or a 6.13.x agent), or this app's agent in the other slot while a handover holds
+/// its lock (an upgrade). The handover stops that job only once this agent is seen running; if it rolls back instead,
+/// it unregisters this agent and launchd ends it here. If launchd starts the earlier job again (KeepAlive after a
+/// crash), the wait repeats.
+///
+/// Both slots running with no handover under way (a handover that died half way, or a login with both registered):
+/// two agents would deliver everything twice, so the later started of the two (then the higher pid) boots itself out
+/// and the earlier keeps serving.
 pub fn standby() {
-    let label = bare_label();
+    let bare = bare_label();
     let me = unsafe { libc::getpid() };
     let mut waited = false;
-    // Never wait for itself: an agent started under the bare label (as a 6.13.x app's was) is the earlier install.
-    while let Some(pid) = pid_of(&label).filter(|&p| p != me) {
-        if !waited {
-            log(&format!("[app] standby: {} still runs ({}, pid {pid}); this agent serves once it exits", earlier_name(earlier_of(&job_of(&label))), target_of(&label)));
-            waited = true;
+    loop {
+        // Never wait for itself: an agent started under the bare label (as a 6.13.x app's was) is the earlier install.
+        if let Some(pid) = pid_of(&bare).filter(|&p| p != me) {
+            if !waited {
+                log(&format!("[app] standby: {} still runs ({}, pid {pid}); this agent serves once it exits", earlier_name(&earlier_of(&job_of(&bare))), target_of(&bare)));
+                waited = true;
+            }
+            wait_exit(pid);
+            continue;
         }
-        wait_exit(pid);
+        let other = agent_labels().into_iter().find_map(|l| pid_of(&l).filter(|&p| p != me).map(|p| (l, p)));
+        let Some((label, pid)) = other else { break };
+        if handover_running() {
+            if !waited {
+                log(&format!("[app] standby: the agent on {} still runs (pid {pid}, the version being replaced); this agent serves once the handover stops it", target_of(&label)));
+                waited = true;
+            }
+            wait_exit(pid);
+            continue;
+        }
+        if yields_to(me, pid) {
+            let own = own_label();
+            log(&format!("[app] the agent on {} (pid {pid}) serves already and no handover is under way: this one ({}) boots itself out", target_of(&label), own.as_deref().map(target_of).unwrap_or_else(|| "its label unknown".into())));
+            if let Some(l) = own {
+                let _ = launchctl(&["bootout", &target_of(&l)]);
+            }
+            std::process::exit(0);
+        }
+        // The other one started later: it yields (a 6.13.5/6.13.6 agent in slot A never does; then both run until
+        // the next handover).
+        break;
     }
     if waited {
         log("[app] standby over: the earlier install exited; serving now");
+    }
+}
+
+/// Of two agents running at once with no handover, the later started (then the higher pid) yields.
+fn yields_to(me: i32, other: i32) -> bool {
+    match (start_of(me), start_of(other)) {
+        (Some(mine), Some(theirs)) if mine != theirs => mine > theirs,
+        _ => me > other,
     }
 }
 
@@ -639,16 +859,7 @@ fn append_log(msg: &str) {
 /// instance logs and locks where this one does.
 fn in_child(verb: &str, done: impl Fn() -> bool) -> Result<(), String> {
     let app = bundle_root().ok_or("this binary is not inside an app bundle")?.display().to_string();
-    let env: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with(identity::ENV_PREFIX) && k != AGENT_ENV).map(|(k, v)| format!("{k}={v}")).collect();
-    let mut args: Vec<&str> = vec!["-n", "-g"];
-    for e in &env {
-        args.extend(["--env", e.as_str()]);
-    }
-    args.extend(["-a", &app, "--args", "app", verb]);
-    let o = run_process("/usr/bin/open", &args, None, Duration::from_secs(30), None);
-    if !o.ok() {
-        return Err(format!("open -n {app} failed: {}", o.stderr_text()));
-    }
+    open_app(&app, &["app", verb])?;
     if spin_sleep(Duration::from_secs(10), done) {
         Ok(())
     } else {
@@ -656,10 +867,28 @@ fn in_child(verb: &str, done: impl Fn() -> bool) -> Result<(), String> {
     }
 }
 
-/// What `app restart` does, from the agent's label and the bare label.
+/// A fresh launch of the app at `app` (`open -n -g`) with `args`, this process's `DICTATION_*` variables along (`open
+/// --env`, the agent role's own left out), so the launch logs, locks and refuses live folders where this one does.
+fn open_app(app: &str, verb_args: &[&str]) -> Result<(), String> {
+    let env: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with(identity::ENV_PREFIX) && k != AGENT_ENV).map(|(k, v)| format!("{k}={v}")).collect();
+    let mut args: Vec<&str> = vec!["-n", "-g"];
+    for e in &env {
+        args.extend(["--env", e.as_str()]);
+    }
+    args.extend(["-a", app, "--args"]);
+    args.extend(verb_args);
+    let o = run_process("/usr/bin/open", &args, None, Duration::from_secs(30), None);
+    if o.ok() {
+        Ok(())
+    } else {
+        Err(format!("open -n {app} failed: {}", o.stderr_text()))
+    }
+}
+
+/// What `app restart` does, from the agent's slots and the bare label.
 #[derive(Debug, PartialEq)]
 pub enum RestartPlan {
-    /// This version's agent is loaded: register it again on the binary now in the bundle.
+    /// This app's agent is loaded (either slot): hand over to the other slot, on the binary now in the bundle.
     Reregister,
     /// A 6.13.x agent holds the bare label: hand over to this version's agent.
     HandOver,
@@ -686,10 +915,10 @@ pub fn restart(wait: Duration) -> Result<String, String> {
         RestartPlan::LeaveBare(p) => return Ok(format!("the bare install runs ({p}): left alone")),
         RestartPlan::Reregister | RestartPlan::HandOver => {}
     }
-    // The cask's postflight and the old agent's minute tick can both ask after one upgrade: the second, once the first
-    // is done, finds the agent already running the binary now in the bundle and leaves it.
+    // The old agent's bundle watch and its minute tick (or a person) can each ask after one upgrade: the second, once
+    // the first is done, finds the agent already running the binary now in the bundle and leaves it.
     if plan == RestartPlan::Reregister && agent_runs_current_binary() {
-        return Ok(format!("the agent ({}) already runs the binary in the bundle: nothing to restart", target()));
+        return Ok(format!("the agent ({}) already runs the binary in the bundle: nothing to restart", serving_label().map(|l| target_of(&l)).unwrap_or_default()));
     }
     let dir = super::gpt::recordings_dir();
     let deadline = Instant::now() + wait;
@@ -709,7 +938,7 @@ const RECORDING_WAIT: Duration = Duration::from_secs(300);
 /// running from a replaced bundle). Creation, not modification: a release sets every file's mtime to
 /// SOURCE_DATE_EPOCH, while Homebrew's extraction creates the file at install time.
 fn agent_runs_current_binary() -> bool {
-    let Some(pid) = pid_of(&agent_label()) else { return false };
+    let Some(pid) = serving_label().and_then(|l| pid_of(&l)) else { return false };
     let Some(exe) = bundle_root().map(|a| a.join("Contents/MacOS").join(identity::NAME)) else { return false };
     let written = std::fs::metadata(&exe).ok().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
     let started = super::proc::processes(identity::NAME).into_iter().find(|e| e.pid == pid).and_then(|e| e.start_epoch());
@@ -729,10 +958,12 @@ fn recording_now(dir: &Path) -> bool {
 /// neither.
 pub fn rollback() -> Result<String, String> {
     let _lock = handover_lock()?;
-    if job() != Job::None {
-        undo_agent();
-        if job() != Job::None {
-            return Err(format!("could not unregister the background agent ({:?}); open the app once and run this again", job()));
+    for l in agent_labels() {
+        if job_of(&l) != Job::None {
+            undo_slot(&l);
+            if job_of(&l) != Job::None {
+                return Err(format!("could not unregister the background agent on {l} ({:?}); open the app once and run this again", job_of(&l)));
+            }
         }
     }
     if matches!(job_of(&bare_label()), Job::App { .. }) {
@@ -742,7 +973,7 @@ pub fn rollback() -> Result<String, String> {
     match restore_bare() {
         Ok(m) => Ok(format!("{m}; the bundle can be removed")),
         Err(e) => {
-            let again = match start_agent(REGISTER_BUDGET, Instant::now()) {
+            let again = match start_agent(&agent_label(), REGISTER_BUDGET, Instant::now()) {
                 Ok(_) => "the app's agent was registered again".to_string(),
                 Err(f) => format!("the app's agent did not start again either ({f}): open the app"),
             };
@@ -1031,7 +1262,7 @@ pub fn setup() -> i32 {
     0
 }
 
-const USAGE: &str = "usage: dictation app status [--json] | register [--budget-seconds N] | unregister | register-now | unregister-retired | restart [--wait-seconds N] | rollback";
+const USAGE: &str = "usage: dictation app status [--json] | register [--budget-seconds N] | unregister | register-now | register-slot:LABEL | unregister-slot:LABEL | unregister-retired | restart [--wait-seconds N] | rollback";
 
 /// `dictation app <verb>`: the setup's steps from a shell (Homebrew's postflight runs `restart`).
 pub fn cli(args: &[String]) -> i32 {
@@ -1066,8 +1297,26 @@ pub fn cli(args: &[String]) -> i32 {
             },
             _ => super::usage(USAGE),
         },
-        Some("unregister") if args.len() == 1 => say(unregister(&plist_name()).map(|()| "unregistered".to_string())),
+        // Both slots; a slot that was not registered is not an error unless neither unregisters.
+        Some("unregister") if args.len() == 1 => {
+            let results: Vec<(String, Result<(), String>)> = agent_labels().into_iter().map(|l| (unregister(&plist_of(&l)), l)).map(|(r, l)| (l, r)).collect();
+            let text = results.iter().map(|(l, r)| format!("{l}: {}", r.as_ref().map(|()| "unregistered".to_string()).unwrap_or_else(|e| e.clone()))).collect::<Vec<_>>().join("; ");
+            say(if results.iter().any(|(_, r)| r.is_ok()) { Ok(text) } else { Err(text) })
+        }
         // The raw calls, each run by hand_over in a launch of its own; a person uses `register` and `rollback`.
+        // `register-slot:<label>` / `unregister-slot:<label>` name one of this bundle's two slot labels in full.
+        Some(v) if args.len() == 1 && (v.starts_with("register-slot:") || v.starts_with("unregister-slot:")) => {
+            let (verb, label) = v.split_once(':').unwrap_or_default();
+            if !agent_labels().iter().any(|l| l == label) {
+                eprintln!("dictation app: {label} is not one of this app's agent labels ({})", agent_labels().join(", "));
+                return 64;
+            }
+            if verb == "register-slot" {
+                say(register(&plist_of(label)).map(|()| format!("registered {label}")))
+            } else {
+                say(unregister(&plist_of(label)).map(|()| format!("unregistered {label}")))
+            }
+        }
         Some("register-now") if args.len() == 1 => say(register(&plist_name()).map(|()| "registered".to_string())),
         Some("unregister-retired") if args.len() == 1 => say(unregister(&retired_agent_plist_name()).map(|()| "the earlier app's agent is unregistered".to_string())),
         Some("restart") => {
@@ -1147,7 +1396,7 @@ mod tests {
         assert_eq!(earlier_of(&Job::None), Earlier::None);
         assert_eq!(earlier_of(&bare), Earlier::Bare);
         assert_eq!(earlier_of(&Job::App { running: true }), Earlier::OldAgent);
-        // This version's agent loaded: registered again in place, whatever the bare label holds.
+        // This app's agent loaded (either slot): handed over to the other slot, whatever the bare label holds.
         assert_eq!(restart_plan(&Job::App { running: true }, &Job::None), RestartPlan::Reregister);
         assert_eq!(restart_plan(&Job::App { running: false }, &bare), RestartPlan::Reregister);
         // A 6.13.x agent on the bare label (the first Mac on the cask, 2026-12-12): handed over to this version's agent.
@@ -1158,12 +1407,49 @@ mod tests {
     }
 
     #[test]
+    fn handover_goes_to_the_slot_nobody_holds() {
+        let (a, b) = ("x.agent".to_string(), "x.agent.b".to_string());
+        let bare = Job::Bare("/b".into());
+        let none = [(a.clone(), Job::None), (b.clone(), Job::None)];
+        // No slot loaded: slot A replaces whatever the bare label holds.
+        assert_eq!(handover_plan(&none, &Job::None), (a.clone(), Earlier::None));
+        assert_eq!(handover_plan(&none, &bare), (a.clone(), Earlier::Bare));
+        assert_eq!(handover_plan(&none, &Job::App { running: true }), (a.clone(), Earlier::OldAgent));
+        // An upgrade from 6.13.5/6.13.6 (slot A runs the old code): slot B, while A keeps serving.
+        let on_a = [(a.clone(), Job::App { running: true }), (b.clone(), Job::None)];
+        assert_eq!(handover_plan(&on_a, &Job::None), (b.clone(), Earlier::Slot(a.clone())));
+        // The next upgrade goes back to A; a bare install parked meanwhile changes nothing.
+        let on_b = [(a.clone(), Job::None), (b.clone(), Job::App { running: true })];
+        assert_eq!(handover_plan(&on_b, &bare), (a.clone(), Earlier::Slot(b.clone())));
+        // A slot loaded but not running (spawn refused) is still the one being replaced, never the target.
+        let stuck_a = [(a.clone(), Job::App { running: false }), (b.clone(), Job::None)];
+        assert_eq!(handover_plan(&stuck_a, &Job::None), (b.clone(), Earlier::Slot(a.clone())));
+        // Both loaded: the running one is replaced; the other (left over) is the target, re-registered fresh.
+        let both = [(a.clone(), Job::App { running: false }), (b.clone(), Job::App { running: true })];
+        assert_eq!(handover_plan(&both, &Job::None), (a, Earlier::Slot(b)));
+    }
+
+    #[test]
+    fn codesigning_refusal_read_from_launchd() {
+        // A developer's Mac, 2026-12-12: the first spawn of the re-registered label.
+        let refused = "gui/501/x = {\n\tmanaged_by = com.apple.xpc.ServiceManagement\n\tstate = spawn scheduled\n\tlast exit reason = OS_REASON_CODESIGNING\n\tjob state = spawn failed\n}";
+        assert!(codesigning_refused(refused));
+        assert!(!codesigning_refused(&refused.replace("spawn scheduled", "running")));
+        assert!(!codesigning_refused("gui/501/x = {\n\tstate = spawn scheduled\n\tlast exit code = 78: EX_CONFIG\n}"));
+        assert!(!codesigning_refused(""));
+    }
+
+    #[test]
     fn plist_names() {
         // Outside a bundle (a test) the identifier is brand.toml's; the agent's label is never the bare install's.
         assert_eq!(bare_label(), identity::RDNS);
         assert_eq!(agent_label(), format!("{}.agent", identity::RDNS));
         assert_ne!(agent_label(), bare_label());
         assert_eq!(plist_name(), format!("{}.agent.plist", identity::RDNS));
+        // Two slots, A the label 6.13.5/6.13.6 registered, B beside it; neither is the bare install's.
+        assert_eq!(agent_labels(), [format!("{}.agent", identity::RDNS), format!("{}.agent.b", identity::RDNS)]);
+        assert_eq!(plist_of(&agent_labels()[1]), format!("{}.agent.b.plist", identity::RDNS));
+        assert!(!agent_labels().contains(&bare_label()));
         assert_eq!(retired_agent_plist_name(), format!("{}.plist", identity::RDNS));
         // retired_plist() itself names the live LaunchAgents folder, which the test tripwire refuses.
         assert_eq!(retired_of(Path::new("/x/LaunchAgents/a.plist")), PathBuf::from("/x/LaunchAgents/a.plist.retired-by-app"));

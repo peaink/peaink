@@ -1,27 +1,27 @@
 #!/bin/sh
-# restart-agent.sh -- installed as <app>/Contents/Resources/restart-agent.sh; the Homebrew cask's postflight runs it
-# with /bin/sh after every install and upgrade. Always exits 0: an install or upgrade never fails on this step.
+# restart-agent.sh -- installed as <app>/Contents/Resources/restart-agent.sh: hand the dictation to the app now in the
+# bundle after an upgrade, run by hand with /bin/sh (a person, or a fleet tool). Always exits 0.
 #
-# On an upgrade (the label is already the app's own SMAppService agent) the agent must be registered again: launchd
-# resolves the agent's program through Background Task Management's record of the bundle, and once Homebrew has
-# replaced the bundle a plain restart fails ("copy_bundle_path ... Invalid or missing Program", exit 78; seen in the
-# 2026-12-01 rehearsal). So it starts the new app's `dictation app restart` through `open` (SMAppService refuses to
-# unregister for a process run from a shell, and the app launched as itself may), which waits for a dictation being
-# recorded to end (at most 900 s), unregisters the old agent and registers it again; the
-# grants and the Open Anyway approval carry over because the signature's requirement is unchanged. `open` returns at
-# once, so brew does not wait for that.
+# It is not the cask's postflight any more (item 132, 2026-12-12). Homebrew 7 runs a cask's install steps inside its
+# sandbox, where `open` cannot reach LaunchServices (`kLSUnknownErr` -10810, the lookup of launchservicesd denied),
+# and on an upgrade it writes the carried approval (quarantine flag 0x40) only after those steps, so this script
+# stopped at its approval check on every upgrade and the agent was never asked. The running agent watches its own
+# bundle instead and asks the new app itself, at once (app_bundle.rs, watch_bundle and check_replaced).
 #
-# It executes the app only when Homebrew carried the person's approval to the new bundle (the quarantine's
-# user-approved flag, 0x40; cask/quarantine.rb inherit_user_approval!, done only when the designated requirement
-# matches). Otherwise, as on a fresh install, executing it would show Gatekeeper's dialog mid-install: nothing runs,
-# and the person opens the app once.
+# What it does: when one of the app's agents is loaded (slot <rdns>.agent or <rdns>.agent.b, or a 6.13.x agent on
+# <rdns>, the bare install's label), it starts the new app's `dictation app restart` through `open` (SMAppService
+# refuses to unregister for a process run from a shell, and the app launched as itself may). That waits for a
+# dictation being recorded to end (at most 900 s) and hands over, make before break, to the slot the running agent
+# does not hold; the grants and the Open Anyway approval carry over because the signature's requirement is
+# unchanged. `open` returns at once.
 #
-# The app's agent is the label com.vanjobber.dictation.agent; a 6.13.x app's agent held com.vanjobber.dictation (the bare
-# install's label), and the new app's `app restart` hands that one over to its own agent, make before break.
+# It executes the app only when the person's approval applies to the new bundle (no quarantine, or Homebrew's
+# carried user-approved flag 0x40). Otherwise, as on a fresh install, executing it would show Gatekeeper's dialog:
+# nothing runs, and the person opens the app once.
 label="com.vanjobber.dictation"
 app="$(cd "$(dirname "$0")/../.." && pwd -P)"
 app_agent=""
-for l in "$label.agent" "$label"; do
+for l in "$label.agent" "$label.agent.b" "$label"; do
   case "$(launchctl print "gui/$(id -u)/$l" 2>/dev/null)" in
     *"parent bundle identifier = $label"*) app_agent="$l"; break ;;
   esac
