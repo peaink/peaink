@@ -60,8 +60,8 @@ fn main() {
     let (csp, ktp) = (dir.join("custom-spelling.toml"), dir.join("keyterms.toml"));
     std::fs::write(&csp, &cs).unwrap();
     std::fs::write(&ktp, &kt).unwrap();
-    let r_cs = Resolved { kind: Kind::CustomSpelling, builtin: true, files: vec![csp.clone()], dir: dir.clone(), own_file: csp.clone(), dirs: vec![], warnings: vec![], source: Source::Default, ignored: None };
-    let r_kt = Resolved { kind: Kind::Keyterms, builtin: true, files: vec![dir.join("absent-common.toml"), ktp.clone(), dir.join("absent-contacts.toml")], dir: dir.clone(), own_file: ktp.clone(), dirs: vec![], warnings: vec![], source: Source::Default, ignored: None };
+    let r_cs = Resolved { kind: Kind::CustomSpelling, builtin: true, files: vec![csp.clone()], dir: dir.clone(), own_file: csp.clone(), contacts: None, dirs: vec![], warnings: vec![], source: Source::Default, ignored: None };
+    let r_kt = Resolved { kind: Kind::Keyterms, builtin: true, files: vec![dir.join("absent-common.toml"), ktp.clone(), dir.join("absent-contacts.toml")], dir: dir.clone(), own_file: ktp.clone(), contacts: Some(dir.join("absent-contacts.toml")), dirs: vec![], warnings: vec![], source: Source::Default, ignored: None };
 
     let (p, k, v) = cost(|| dictation_core::custom_spelling::CustomSpelling::parse(&std::fs::read_to_string(&csp).unwrap()).unwrap());
     println!("custom spelling direct : peak {:>8} B, kept {:>8} B", p, k);

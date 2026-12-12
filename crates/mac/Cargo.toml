@@ -33,7 +33,7 @@ libc = "0.2"
 # The cryptography is named, not taken from ureq's `rustls` feature: *ring* (src/mac/http.rs `crypto`). ureq 3.6.0's
 # `rustls` builds aws-lc-rs, a C library compiled with cmake (2026-12-06).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSData", "NSArray", "NSObject", "NSProcessInfo", "NSURL", "NSValue", "NSGeometry", "NSNotification", "NSEnumerator"] }

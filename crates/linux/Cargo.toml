@@ -35,7 +35,7 @@ serde_json = "1"
 # The cryptography is named, not taken from ureq's `rustls` feature: *ring* (src/http.rs `crypto`). ureq 3.6.0's
 # `rustls` builds aws-lc-rs, a C library compiled with cmake (2026-12-06).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # X11 in pure Rust (no libxcb): the clipboard, XTest for the paste chord, RandR for the
 # monitor, and the pill's window.
 x11rb = { version = "0.14", default-features = false, features = ["xtest", "randr"] }

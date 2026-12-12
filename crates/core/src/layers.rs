@@ -837,6 +837,9 @@ pub struct Resolved {
     pub dir: PathBuf,
     /// The file the person edits (keyterms: their own list), the editor channels' target.
     pub own_file: PathBuf,
+    /// Keyterms only: the generated contacts list (`keyterms-contacts.toml`, or its override), also
+    /// in `files`; the editor shows it read-only.
+    pub contacts: Option<PathBuf>,
     /// The drop-in folders read (their own changes count for a reload).
     pub dirs: Vec<PathBuf>,
     /// Sync-conflict copies skipped in the drop-in folders.
@@ -905,6 +908,7 @@ pub fn resolve(kind: Kind, dir: &Path, home: &Path, cfg: &FolderConfig, env: &dy
         let (p, s) = one(var(kind), kind.key(), kind.file());
         (vec![p.clone()], p, None, s)
     };
+    let contacts_file = contacts.clone();
     let mut files = base;
     let (mut dirs, mut warnings) = (Vec::new(), Vec::new());
     if source != Source::Env {
@@ -926,7 +930,7 @@ pub fn resolve(kind: Kind, dir: &Path, home: &Path, cfg: &FolderConfig, env: &dy
     } else {
         files.extend(contacts);
     }
-    Resolved { kind, builtin: source != Source::Env && cfg.builtin_on(kind), files, dir: dir.to_path_buf(), own_file: own, dirs, warnings, source, ignored }
+    Resolved { kind, builtin: source != Source::Env && cfg.builtin_on(kind), files, dir: dir.to_path_buf(), own_file: own, contacts: contacts_file, dirs, warnings, source, ignored }
 }
 
 /// Whether `f` is one of this computer's overlays (under `dir/hosts/`): its `[<kind>]` table is the layer.
