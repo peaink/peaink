@@ -1065,12 +1065,19 @@ pub fn permissions_line() -> String {
     )
 }
 
+/// `app status --json`. `agent_label`, `agent_pid` and `agent_slots` are what a tool reads to find the agent that
+/// serves, so a slot added here needs no label list in any tool: `agent_label` is the serving slot (`serving_label`),
+/// null when neither slot is loaded; `agent_pid` its process, null when it is not running; `agent_slots` both labels.
 fn report_json() -> serde_json::Value {
+    let serving = serving_label();
     serde_json::json!({
         "bundle": bundle_root().map(|p| p.display().to_string()),
         "version": super::daemon::version(),
         "agent": agent_status(),
-        "agent_job": format!("{:?}", job()),
+        "agent_job": format!("{:?}", serving.as_deref().map(job_of).unwrap_or(Job::None)),
+        "agent_label": serving,
+        "agent_pid": serving.as_deref().and_then(pid_of),
+        "agent_slots": agent_labels(),
         "accessibility": super::sys::ax_trusted(),
         "microphone": super::sys::microphone_status(),
         "automation": automation_status(false),

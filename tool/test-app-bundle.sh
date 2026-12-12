@@ -9,12 +9,14 @@
 #   - SOURCE_DATE_EPOCH sets every mtime;
 #   - the agent has two slots of its own (<rdns>.agent and <rdns>.agent.b; an upgrade registers the one the running
 #     agent does not hold), and the 6.13.x agent's plist (<rdns>) is kept beside them only so the new app can
-#     unregister that agent;
+#     unregister that agent; every plist is named for its label, and the binary's `app status --json` agent_slots are
+#     exactly the slot plists (a tool may read either to find the agent's labels);
 #   - restart-agent.sh (the manual restart; no longer the cask's postflight) touches nothing on a fresh install, and on
 #     an upgrade (of either slot, or from a 6.13.x agent) starts the new app only when Homebrew carried the person's
 #     approval (quarantine flag 0x40).
 # Hermetic: the staged binary (no build here), a scratch folder, launchctl and open as logging stubs on PATH for
-# restart-agent.sh. The bundle's executable is run only with --version (with no argument it would open the setup).
+# restart-agent.sh. The bundle's executable is run only with --version and `app status --json` (a read of launchd and
+# the grants; with no argument it would open the setup).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd "$here/.." && pwd -P)"
@@ -57,6 +59,11 @@ agent_b="$app/Contents/Library/LaunchAgents/$IDENTITY_RDNS.agent.b.plist"
 check "slot B Label" "$(pb "$agent_b" Label)" "$IDENTITY_RDNS.agent.b"
 check "slot B is slot A but for its label" "$(sed "s/$IDENTITY_RDNS.agent.b</$IDENTITY_RDNS.agent</" "$agent_b" | cmp -s - "$agent" && echo same)" "same"
 check "LaunchAgents holds exactly the three plists" "$(ls "$app/Contents/Library/LaunchAgents" | tr '\n' ' ')" "$IDENTITY_RDNS.agent.b.plist $IDENTITY_RDNS.agent.plist $IDENTITY_RDNS.plist "
+# Each plist is named for its label, and the slots the binary reports (`app status --json` agent_slots) are exactly the
+# bundle's slot plists, so a tool reading either finds the same labels.
+for p in "$app"/Contents/Library/LaunchAgents/*.plist; do check "$(basename "$p") is named for its Label" "$(pb "$p" Label).plist" "$(basename "$p")"; done
+slots="$("$app/Contents/MacOS/$IDENTITY_NAME" app status --json | jq -r '.agent_slots | sort | join(" ")')"
+check "app status --json agent_slots = the bundle's slot plists" "$slots" "$(ls "$app/Contents/Library/LaunchAgents" | sed -n "s/^\($IDENTITY_RDNS\.agent.*\)\.plist$/\1/p" | sort | paste -sd ' ' -)"
 check "agent BundleProgram" "$(pb "$agent" BundleProgram)" "Contents/MacOS/$IDENTITY_NAME"
 check "agent DICTATION_APP_AGENT" "$(pb "$agent" EnvironmentVariables:DICTATION_APP_AGENT)" "1"
 check "agent KeepAlive" "$(pb "$agent" KeepAlive)" "true"

@@ -8,9 +8,10 @@
 # stopped at its approval check on every upgrade and the agent was never asked. The running agent watches its own
 # bundle instead and asks the new app itself, at once (app_bundle.rs, watch_bundle and check_replaced).
 #
-# What it does: when one of the app's agents is loaded (slot <rdns>.agent or <rdns>.agent.b, or a 6.13.x agent on
-# <rdns>, the bare install's label), it starts the new app's `dictation app restart` through `open` (SMAppService
-# refuses to unregister for a process run from a shell, and the app launched as itself may). That waits for a
+# What it does: when one of the app's agents is loaded (any label whose plist the bundle carries: slot <rdns>.agent or
+# <rdns>.agent.b, or a 6.13.x agent on <rdns>, the bare install's label), it starts the new app's
+# `dictation app restart` through `open` (SMAppService refuses to unregister for a process run from a shell, and the
+# app launched as itself may). That waits for a
 # dictation being recorded to end (at most 900 s) and hands over, make before break, to the slot the running agent
 # does not hold; the grants and the Open Anyway approval carry over because the signature's requirement is
 # unchanged. `open` returns at once.
@@ -21,7 +22,12 @@
 label="com.vanjobber.dictation"
 app="$(cd "$(dirname "$0")/../.." && pwd -P)"
 app_agent=""
-for l in "$label.agent" "$label.agent.b" "$label"; do
+# The labels are the ones this bundle declares (Contents/Library/LaunchAgents, one plist per label: both slots and the
+# 6.13.x agent's), not a list kept here, so a slot added to the bundle needs no change here. Not the app's own
+# `app status`: the binary may not run before the approval check below.
+for p in "$app"/Contents/Library/LaunchAgents/*.plist; do
+  [ -e "$p" ] || continue
+  l="$(basename "$p" .plist)"
   case "$(launchctl print "gui/$(id -u)/$l" 2>/dev/null)" in
     *"parent bundle identifier = $label"*) app_agent="$l"; break ;;
   esac
