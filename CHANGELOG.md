@@ -4,6 +4,16 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.13.6](https://github.com/peaink/peaink/compare/v6.13.5...v6.13.6) - 2026-12-12
+
+### Fixed
+
+- *(config)* config path names the file each customization is edited in ([#6](https://github.com/peaink/peaink/pull/6))
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [6.13.5](https://github.com/peaink/peaink/compare/v6.13.4...v6.13.5) - 2026-12-12
 
 ### Fixed
