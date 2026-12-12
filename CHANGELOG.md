@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.13.7](https://github.com/peaink/peaink/compare/v6.13.6...v6.13.7) - 2026-12-12
+
+### Fixed
+
+- *(linux)* the pill stays clear of panels and reports its cancel control where it is ([#8](https://github.com/peaink/peaink/pull/8))
+
 ## [6.13.6](https://github.com/peaink/peaink/compare/v6.13.5...v6.13.6) - 2026-12-12
 
 ### Fixed
