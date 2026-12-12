@@ -15,13 +15,21 @@
 # user-approved flag, 0x40; cask/quarantine.rb inherit_user_approval!, done only when the designated requirement
 # matches). Otherwise, as on a fresh install, executing it would show Gatekeeper's dialog mid-install: nothing runs,
 # and the person opens the app once.
+#
+# The app's agent is the label com.vanjobber.dictation.agent; a 6.13.x app's agent held com.vanjobber.dictation (the bare
+# install's label), and the new app's `app restart` hands that one over to its own agent, make before break.
 label="com.vanjobber.dictation"
 app="$(cd "$(dirname "$0")/../.." && pwd -P)"
-print="$(launchctl print "gui/$(id -u)/$label" 2>/dev/null)"
-case "$print" in
-  *"parent bundle identifier = $label"*) ;;
-  *) echo "restart-agent: the label is not the app's agent (a fresh install, or the bare install holds it); open the app to set it up"; exit 0 ;;
-esac
+app_agent=""
+for l in "$label.agent" "$label"; do
+  case "$(launchctl print "gui/$(id -u)/$l" 2>/dev/null)" in
+    *"parent bundle identifier = $label"*) app_agent="$l"; break ;;
+  esac
+done
+if [ -z "$app_agent" ]; then
+  echo "restart-agent: no app agent is loaded (a fresh install, or the bare install runs); open the app to set it up"
+  exit 0
+fi
 flags="$(xattr -p com.apple.quarantine "$app" 2>/dev/null | cut -d';' -f1)"
 if [ -n "$flags" ] && [ $(( 0x$flags & 0x40 )) -eq 0 ]; then
   echo "restart-agent: $app is not approved yet (quarantine $flags): open it once; the agent restarts then"

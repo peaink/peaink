@@ -7,8 +7,10 @@
 #   - signed ad hoc the way signing.toml says (hardened runtime, exactly the two entitlements, the bundle id);
 #   - --version must match the binary (65), a malformed one is usage (64), a foreign path is never replaced;
 #   - SOURCE_DATE_EPOCH sets every mtime;
-#   - restart-agent.sh (the cask's postflight) touches nothing on a fresh install, and on an upgrade starts the new
-#     app only when Homebrew carried the person's approval (quarantine flag 0x40).
+#   - the agent's plist has a label of its own (<rdns>.agent), and the 6.13.x agent's plist (<rdns>) is kept beside it
+#     only so the new app can unregister that agent;
+#   - restart-agent.sh (the cask's postflight) touches nothing on a fresh install, and on an upgrade (of the agent, or
+#     from a 6.13.x agent) starts the new app only when Homebrew carried the person's approval (quarantine flag 0x40).
 # Hermetic: the staged binary (no build here), a scratch folder, launchctl and open as logging stubs on PATH for
 # restart-agent.sh. The bundle's executable is run only with --version (with no argument it would open the setup).
 set -euo pipefail
@@ -44,8 +46,12 @@ check "NSMicrophoneUsageDescription" "$(pb "$info" NSMicrophoneUsageDescription)
 check "NSAppleEventsUsageDescription" "$(pb "$info" NSAppleEventsUsageDescription)" "$BRAND_TEXT_AUTOMATION_USAGE"
 check "PkgInfo" "$(cat "$app/Contents/PkgInfo")" "APPL????"
 
-agent="$app/Contents/Library/LaunchAgents/$IDENTITY_RDNS.plist"
-check "agent Label" "$(pb "$agent" Label)" "$IDENTITY_RDNS"
+agent="$app/Contents/Library/LaunchAgents/$IDENTITY_RDNS.agent.plist"
+retired="$app/Contents/Library/LaunchAgents/$IDENTITY_RDNS.plist"
+check "agent Label (its own, never the bare install's)" "$(pb "$agent" Label)" "$IDENTITY_RDNS.agent"
+check "retired 6.13.x agent plist Label" "$(pb "$retired" Label)" "$IDENTITY_RDNS"
+check "retired plist BundleProgram" "$(pb "$retired" BundleProgram)" "Contents/MacOS/$IDENTITY_NAME"
+check "LaunchAgents holds exactly the two plists" "$(ls "$app/Contents/Library/LaunchAgents" | tr '\n' ' ')" "$IDENTITY_RDNS.agent.plist $IDENTITY_RDNS.plist "
 check "agent BundleProgram" "$(pb "$agent" BundleProgram)" "Contents/MacOS/$IDENTITY_NAME"
 check "agent DICTATION_APP_AGENT" "$(pb "$agent" EnvironmentVariables:DICTATION_APP_AGENT)" "1"
 check "agent KeepAlive" "$(pb "$agent" KeepAlive)" "true"
@@ -55,7 +61,7 @@ check "agent has no ProgramArguments (BundleProgram only)" "$(pb "$agent" Progra
 if [ -x "$app/$(pb "$agent" BundleProgram)" ]; then ok "BundleProgram is the executable"; else bad "BundleProgram is not executable"; fi
 check "bundled --version" "$("$app/Contents/MacOS/$IDENTITY_NAME" --version)" "$IDENTITY_NAME $version"
 if sh -n "$app/Contents/Resources/restart-agent.sh"; then ok "restart-agent.sh parses"; else bad "restart-agent.sh does not parse"; fi
-if plutil -lint -s "$info" "$agent"; then ok "both plists lint"; else bad "plist lint"; fi
+if plutil -lint -s "$info" "$agent" "$retired"; then ok "the three plists lint"; else bad "plist lint"; fi
 
 sig="$(codesign -dvv "$app" 2>&1)"
 case "$sig" in *"Identifier=$IDENTITY_RDNS"*) ok "signature identifier" ;; *) bad "signature identifier: $sig" ;; esac
@@ -81,7 +87,8 @@ check "SOURCE_DATE_EPOCH: files at the epoch" "$others" "$total"
 mkdir -p "$T/stub"
 cat > "$T/stub/launchctl" <<'EOF'
 #!/bin/sh
-[ "$1" = print ] && [ -n "${PRINT:-}" ] && { printf '%s\n' "$PRINT"; exit 0; }
+# print: $PRINT for the label $PRINT_LABEL (any label when unset), else "not found"
+[ "$1" = print ] && [ -n "${PRINT:-}" ] && { [ -z "${PRINT_LABEL:-}" ] || [ "${2##*/}" = "$PRINT_LABEL" ]; } && { printf '%s\n' "$PRINT"; exit 0; }
 exit 113
 EOF
 cat > "$T/stub/open" <<'EOF'
@@ -89,22 +96,26 @@ cat > "$T/stub/open" <<'EOF'
 printf '%s\n' "$*" >> "$OPEN_LOG"
 EOF
 chmod +x "$T/stub/launchctl" "$T/stub/open"
-run_restart() { PATH="$T/stub:$PATH" OPEN_LOG="$T/open.log" PRINT="$1" sh "$app/Contents/Resources/restart-agent.sh"; }
+run_restart() { PATH="$T/stub:$PATH" OPEN_LOG="$T/open.log" PRINT="$1" PRINT_LABEL="${2:-}" sh "$app/Contents/Resources/restart-agent.sh"; }
+app_print="$(printf '\tparent bundle identifier = %s' "$IDENTITY_RDNS")"
 : > "$T/open.log"
 o="$(run_restart "")"
-case "$o" in *"not the app's agent"*) ok "fresh install: nothing restarted" ;; *) bad "fresh install: $o" ;; esac
-o="$(run_restart "$(printf '\tprogram = /Users/example/Library/Application Support/dictation/dictation')")"
-case "$o" in *"not the app's agent"*) ok "bare install holds the label: left alone" ;; *) bad "bare install: $o" ;; esac
+case "$o" in *"no app agent is loaded"*) ok "fresh install: nothing restarted" ;; *) bad "fresh install: $o" ;; esac
+o="$(run_restart "$(printf '\tprogram = /Users/example/Library/Application Support/dictation/dictation')" "$IDENTITY_RDNS")"
+case "$o" in *"no app agent is loaded"*) ok "bare install holds its label: left alone" ;; *) bad "bare install: $o" ;; esac
 check "open not called so far" "$(wc -l < "$T/open.log" | tr -d ' ')" "0"
 xattr -w com.apple.quarantine '0181;6b0f7c03;Homebrew Cask;' "$app"
-o="$(run_restart "$(printf '\tparent bundle identifier = %s' "$IDENTITY_RDNS")")"
+o="$(run_restart "$app_print" "$IDENTITY_RDNS.agent")"
 case "$o" in *"not approved yet"*) ok "upgrade without the carried approval: not started" ;; *) bad "unapproved upgrade: $o" ;; esac
 check "open still not called" "$(wc -l < "$T/open.log" | tr -d ' ')" "0"
 xattr -w com.apple.quarantine '01c1;6b0f7c03;Homebrew Cask;' "$app"
-o="$(run_restart "$(printf '\tparent bundle identifier = %s' "$IDENTITY_RDNS")")"
-check "approved upgrade: open called once" "$(wc -l < "$T/open.log" | tr -d ' ')" "1"
+o="$(run_restart "$app_print" "$IDENTITY_RDNS.agent")"
+check "approved upgrade of the agent: open called once" "$(wc -l < "$T/open.log" | tr -d ' ')" "1"
 app_real="$(cd "$app" && pwd -P)"
 case "$(cat "$T/open.log")" in *"-n -g -a $app_real --args app restart --wait-seconds 900"*) ok "open starts the new app's restart" ;; *) bad "open args: $(cat "$T/open.log")" ;; esac
+: > "$T/open.log"
+o="$(run_restart "$app_print" "$IDENTITY_RDNS")"
+check "approved upgrade from a 6.13.x agent (on the bare label): open called once" "$(wc -l < "$T/open.log" | tr -d ' ')" "1"
 
 if [ "$fail" -eq 0 ]; then echo "test-app-bundle: all checks passed"; else echo "test-app-bundle: FAILED"; fi
 exit "$fail"
