@@ -17,9 +17,10 @@ fn main() {
         Some("clear-selection") => clear_selection(&arg(&args, "--name").unwrap_or("CLIPBOARD".into())),
         Some("shot") => shot(&PathBuf::from(arg(&args, "--out").unwrap()), arg(&args, "--crop"), arg(&args, "--scale").map(|s| s.parse().unwrap()).unwrap_or(1)),
         Some("sni-watcher") => sni_watcher(&PathBuf::from(arg(&args, "--out").unwrap()), arg(&args, "--icon").map(PathBuf::from)),
+        Some("panel") => panel(arg(&args, "--height").map(|h| h.parse().unwrap()).unwrap_or(27)),
         Some("tone") => tone(&PathBuf::from(arg(&args, "--out").unwrap()), arg(&args, "--seconds").unwrap().parse().unwrap(), arg(&args, "--db").map(|d| d.parse().unwrap()).unwrap_or(-20.0)),
         _ => {
-            eprintln!("usage: testkit serve|paste-target|keyboard|tone|shot|sni-watcher");
+            eprintln!("usage: testkit serve|paste-target|keyboard|tone|shot|sni-watcher|panel");
             std::process::exit(64);
         }
     }
@@ -330,6 +331,35 @@ fn clear_selection(name: &str) {
     c.set_selection_owner(x11rb::NONE, sel, x11rb::CURRENT_TIME).unwrap();
     let owner = c.get_selection_owner(sel).unwrap().reply().unwrap().owner;
     assert_eq!(owner, x11rb::NONE, "{name} still has an owner");
+}
+
+// ── panel ───────────────────────────────────────────────────────────────────────────────────
+
+/// A stand-in for Xfce's top panel (xfce4-panel: a dock across the top, 27 pixels high, stacked above the pill): a
+/// dock window across the screen's top, `height` high, with its strut, so the window manager
+/// publishes a work area without it and keeps managed windows off it. Runs until killed.
+fn panel(height: u32) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::*;
+    use x11rb::wrapper::ConnectionExt as _;
+    let (c, screen) = x11rb::connect(None).unwrap();
+    let s = &c.setup().roots[screen];
+    let (root, width) = (s.root, s.width_in_pixels as u32);
+    let intern = |n: &str| c.intern_atom(false, n.as_bytes()).unwrap().reply().unwrap().atom;
+    let w = c.generate_id().unwrap();
+    c.create_window(x11rb::COPY_DEPTH_FROM_PARENT, w, root, 0, 0, width as u16, height as u16, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new().background_pixel(0x303030)).unwrap();
+    c.change_property8(PropMode::REPLACE, w, AtomEnum::WM_CLASS, AtomEnum::STRING, b"testkit-panel\0Testkit-panel\0").unwrap();
+    c.change_property8(PropMode::REPLACE, w, AtomEnum::WM_NAME, AtomEnum::STRING, b"testkit panel").unwrap();
+    c.change_property32(PropMode::REPLACE, w, intern("_NET_WM_WINDOW_TYPE"), AtomEnum::ATOM, &[intern("_NET_WM_WINDOW_TYPE_DOCK")]).unwrap();
+    c.change_property32(PropMode::REPLACE, w, intern("_NET_WM_STRUT"), AtomEnum::CARDINAL, &[0, 0, height, 0]).unwrap();
+    c.change_property32(PropMode::REPLACE, w, intern("_NET_WM_STRUT_PARTIAL"), AtomEnum::CARDINAL, &[0, 0, height, 0, 0, 0, 0, 0, 0, width - 1, 0, 0]).unwrap();
+    c.map_window(w).unwrap();
+    c.flush().unwrap();
+    loop {
+        if c.wait_for_event().is_err() {
+            return;
+        }
+    }
 }
 
 // ── paste-target ────────────────────────────────────────────────────────────────────────────

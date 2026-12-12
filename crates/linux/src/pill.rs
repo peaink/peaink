@@ -188,7 +188,33 @@ pub fn monitor(x: &X) -> (i32, i32, i32, i32) {
     (0, 0, s.width_in_pixels as i32, s.height_in_pixels as i32)
 }
 
-/// Every monitor (RandR), else the whole screen, for `pill_spot::fit`.
+/// The current desktop's work area (EWMH `_NET_WORKAREA`: the root window less every panel's strut), if the window
+/// manager publishes one.
+pub fn work_area(x: &X) -> Option<dictation_core::pill_spot::Rect> {
+    let a = &x.atoms;
+    let card = |prop: Atom, n: u32| x.conn.get_property(false, x.root, prop, AtomEnum::CARDINAL, 0, n).ok()?.reply().ok()?.value32().map(|v| v.collect::<Vec<u32>>());
+    let desk = card(a._NET_CURRENT_DESKTOP, 1).and_then(|v| v.first().copied()).unwrap_or(0) as usize;
+    let v = card(a._NET_WORKAREA, 4 * 64)?;
+    let r = v.get(4 * desk..4 * desk + 4).or_else(|| v.get(0..4))?;
+    (r[2] > 0 && r[3] > 0).then(|| dictation_core::pill_spot::Rect { x: r[0] as i32 as f64, y: r[1] as i32 as f64, w: r[2] as f64, h: r[3] as f64 })
+}
+
+/// Every monitor's work area, for `pill_spot::fit` and the default place: the monitor less the panels (before 6.13.7
+/// the default place, 6 pixels from the monitor's top, was under Xfce's top panel; xfwm4 moved the window below the
+/// panel while the pill went on reporting the place it had asked for, so the status's × was on the panel).
+pub fn work_areas(x: &X) -> Vec<dictation_core::pill_spot::Rect> {
+    dictation_core::pill_spot::work_areas(&monitors(x), work_area(x))
+}
+
+/// The primary monitor's work area: (x, y, w, h).
+pub fn home_area(x: &X) -> (i32, i32, i32, i32) {
+    let (mx, my, mw, mh) = monitor(x);
+    let m = dictation_core::pill_spot::Rect { x: mx as f64, y: my as f64, w: mw as f64, h: mh as f64 };
+    let a = dictation_core::pill_spot::work_areas(&[m], work_area(x))[0];
+    (a.x as i32, a.y as i32, a.w as i32, a.h as i32)
+}
+
+/// Every monitor (RandR), else the whole screen.
 pub fn monitors(x: &X) -> Vec<dictation_core::pill_spot::Rect> {
     use x11rb::protocol::randr::ConnectionExt as _;
     let r = |x0: i32, y0: i32, w: i32, h: i32| dictation_core::pill_spot::Rect { x: x0 as f64, y: y0 as f64, w: w as f64, h: h as f64 };
@@ -222,7 +248,7 @@ impl Pill {
     /// `_NET_WM_STATE_ABOVE` (EWMH: "below most windows … mainly meant for user preferences").
     pub fn new(x: &X, anchor: Anchor, behind: bool) -> Result<Pill, String> {
         let e = |e: x11rb::errors::ConnectionError| e.to_string();
-        let (mx, my, mw, _) = monitor(x);
+        let (mx, my, mw, _) = home_area(x);
         let (cx, top) = match anchor {
             Anchor::Spot(l, t) => (l + 40, t),
             Anchor::LegacyCentre(c, t) => (c, t),
@@ -403,6 +429,18 @@ fn draw_cancel(cv: &mut Canvas, fonts: &mut Fonts, view: &View, w: f32) {
     fonts.draw(cv, tx, y + (side - fonts.height(PX_CANCEL)) / 2.0, s, PX_CANCEL, DIM);
 }
 
+/// The working dots after a busy label (resident.rs: `识别中·`, then two, then three, padded with spaces): the view is
+/// measured as if all three showed, so the pill keeps its size, and its × its place, while they count. Measured with the
+/// spaces, a dot and a space differing in width, the pill was resized every 360 ms while it transcribed, moving the ×
+/// under a person's pointer by that difference. A label with no dots is measured as it is.
+fn busy_measure(label: &str) -> String {
+    let base = label.trim_end_matches([' ', '·']);
+    if base.len() == label.len() {
+        return label.to_string();
+    }
+    format!("{base}···")
+}
+
 /// Any view's size (no X needed: the pill_shot example renders views to a file with it).
 pub fn layout_view(view: &View, fonts: &mut Fonts) -> (f32, f32) {
     {
@@ -431,7 +469,7 @@ pub fn layout_view(view: &View, fonts: &mut Fonts) -> (f32, f32) {
                 let lines = lower_lines(stop, hint, input, w, fonts).len() as f32 * line_step(fonts);
                 return (w, below + 6.0 + lines + 6.0);
             }
-            View::Busy { label } => PAD_L + 14.0 + GAP + fonts.width(label, PX_MAIN) + GAP + CANCEL_BOX + PAD_R,
+            View::Busy { label } => PAD_L + 14.0 + GAP + fonts.width(&busy_measure(label), PX_MAIN) + GAP + CANCEL_BOX + PAD_R,
             View::Done { text } => PAD_L + 14.0 + GAP + fonts.width(text, PX_MAIN) + PAD_R,
             View::Failed { text } => {
                 let lines = fonts.wrap(text, PX_MAIN, 34.0 * PX_MAIN * 0.95);
@@ -472,10 +510,10 @@ impl Pill {
         if let Anchor::LegacyCentre(c, t) = self.anchor {
             self.anchor = Anchor::Spot(c - w / 2, t);
         }
-        let (mx, my, mw, _) = monitor(x);
+        let (mx, my, mw, _) = home_area(x);
         let default = (mx + (mw - w).max(0) / 2, my + 6);
         let (px, py) = match self.anchor {
-            Anchor::Spot(l, t) => dictation_core::pill_spot::fit(dictation_core::pill_spot::Spot { x: l as f64, top: t as f64 }, w as f64, h as f64, &monitors(x), dictation_core::pill_spot::MIN_VISIBLE).map(|(a, b)| (a.round() as i32, b.round() as i32)).unwrap_or(default),
+            Anchor::Spot(l, t) => dictation_core::pill_spot::fit(dictation_core::pill_spot::Spot { x: l as f64, top: t as f64 }, w as f64, h as f64, &work_areas(x), dictation_core::pill_spot::MIN_VISIBLE).map(|(a, b)| (a.round() as i32, b.round() as i32)).unwrap_or(default),
             _ => default,
         };
         self.size_hints(x, px, py);
@@ -734,7 +772,9 @@ impl Pill {
                 return Some(PillEvent::Dismiss);
             }
             Event::ConfigureNotify(c) if c.window == self.win && self.drag.is_none() => {
-                self.pos = (c.x as i32, c.y as i32);
+                if let Some(p) = screen_place(x, self.win, c) {
+                    self.pos = p;
+                }
             }
             Event::EnterNotify(e) if e.event == self.win => self.hover_since = Some(Instant::now()),
             Event::LeaveNotify(e) if e.event == self.win => {
@@ -758,13 +798,23 @@ impl Pill {
     }
 
     /// The cancel control's centre on the screen, while it shows (the control socket's status
-    /// reports it, so a test can click it as a person would).
-    pub fn cancel_point(&self, fonts: &Fonts) -> Option<(i32, i32)> {
+    /// reports it, so a test can click it as a person would). From where the X server has the
+    /// window, not from the place the pill asked for: a window manager may put it elsewhere (xfwm4
+    /// keeps a managed window off a panel), and before 6.13.7 the status could put the × on the panel.
+    /// None until the window has the view's size: between a view's request and the window
+    /// manager's answer the window is still the last view's, at the last view's place (the
+    /// transcribing × was once reported at the recording window's corner).
+    pub fn cancel_point(&self, x: &X, fonts: &Fonts) -> Option<(i32, i32)> {
         if !self.mapped {
             return None;
         }
         let (cx, cy, side) = cancel_box(&self.view, self.w as f32, fonts)?;
-        Some((self.pos.0 + (cx + side / 2.0) as i32, self.pos.1 + (cy + side / 2.0) as i32))
+        let g = x.conn.get_geometry(self.win).ok()?.reply().ok()?;
+        if (g.width, g.height) != (self.w, self.h) {
+            return None;
+        }
+        let t = x.conn.translate_coordinates(self.win, x.root, 0, 0).ok()?.reply().ok()?;
+        Some((t.dst_x as i32 + (cx + side / 2.0) as i32, t.dst_y as i32 + (cy + side / 2.0) as i32))
     }
 
     fn hot_at(&self, fonts: &mut Fonts, name: String, chip: String, ex: i16) -> Hot {
@@ -891,6 +941,23 @@ impl Pill {
     }
 }
 
+/// Where a ConfigureNotify puts the pill on the screen. A window manager's synthetic one (ICCCM 4.1.5) carries root
+/// coordinates; the X server's own carries the place in the parent, which under a reparenting window manager (xfwm4) is
+/// its frame, so (0, 0). The pill took either for its place on the screen before 6.13.7; the server's is now read
+/// through the server.
+fn screen_place(x: &X, win: Window, c: &x11rb::protocol::xproto::ConfigureNotifyEvent) -> Option<(i32, i32)> {
+    if is_synthetic(c.response_type) {
+        return Some((c.x as i32, c.y as i32));
+    }
+    let t = x.conn.translate_coordinates(win, x.root, 0, 0).ok()?.reply().ok()?;
+    Some((t.dst_x as i32, t.dst_y as i32))
+}
+
+/// An event's SendEvent bit (the high bit of its code): sent by a client (a window manager), not by the server.
+fn is_synthetic(response_type: u8) -> bool {
+    response_type & 0x80 != 0
+}
+
 pub fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -959,6 +1026,24 @@ mod tests {
 
     /// The cancel control (item 473) shows on the recording and busy pills, inside the pill, right of the meter; and
     /// never on the idle, done or failed ones.
+    #[test]
+    fn a_busy_pill_keeps_its_size_while_its_dots_count() {
+        let mut fonts = Fonts::load();
+        let sizes: Vec<(f32, f32)> = ["识别中·  ", "识别中·· ", "识别中···"].iter().map(|l| layout_view(&View::Busy { label: l.to_string() }, &mut fonts)).collect();
+        assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+        let w = sizes[0].0;
+        let points: Vec<_> = ["识别中·  ", "识别中···"].iter().map(|l| cancel_box(&View::Busy { label: l.to_string() }, w, &fonts)).collect();
+        assert_eq!(points[0], points[1]);
+        // A label with no dots is measured as written.
+        assert_eq!(busy_measure("转写中…"), "转写中…");
+    }
+
+    #[test]
+    fn only_a_window_managers_configure_notify_carries_the_screen_place() {
+        assert!(is_synthetic(22 | 0x80));
+        assert!(!is_synthetic(22));
+    }
+
     #[test]
     fn the_cancel_control_shows_while_a_dictation_works() {
         let mut fonts = crate::draw::Fonts::load();

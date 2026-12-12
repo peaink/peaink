@@ -52,6 +52,27 @@ impl Rect {
     }
 }
 
+/// Each monitor's work area where the desktop gives one rectangle for the whole screen (X11's `_NET_WORKAREA`, the
+/// root window less every panel's strut): the monitor's intersection with it. A monitor the work area misses keeps its
+/// whole rectangle, and with no work area every monitor does. Linux used the monitors themselves before 6.13.7, so
+/// the default place (6 pixels from the monitor's top) was under a top panel such as Xfce's, and xfwm4 moved the pill
+/// below it.
+pub fn work_areas(monitors: &[Rect], work: Option<Rect>) -> Vec<Rect> {
+    monitors
+        .iter()
+        .map(|m| {
+            let Some(a) = work else { return *m };
+            let (x0, y0) = (m.x.max(a.x), m.y.max(a.y));
+            let (x1, y1) = ((m.x + m.w).min(a.x + a.w), (m.y + m.h).min(a.y + a.h));
+            if x1 > x0 && y1 > y0 {
+                Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+            } else {
+                *m
+            }
+        })
+        .collect()
+}
+
 /// Where a pill of `w` x `h` goes for `spot`, given every monitor's work area: inside the work area
 /// it overlaps most, or `None` when it would show less than `min_visible` on every one.
 pub fn fit(spot: Spot, w: f64, h: f64, work_areas: &[Rect], min_visible: (f64, f64)) -> Option<(f64, f64)> {
@@ -122,6 +143,26 @@ mod tests {
 
     const PRIMARY: Rect = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1040.0 };
     const RIGHT: Rect = Rect { x: 1920.0, y: -200.0, w: 2560.0, h: 1400.0 };
+
+    #[test]
+    fn x11s_one_work_area_clips_each_monitor() {
+        // A 1920x1080 screen with Xfce's top panel, 27 pixels high.
+        let screen = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let work = Rect { x: 0.0, y: 27.0, w: 1920.0, h: 1053.0 };
+        assert_eq!(work_areas(&[screen], Some(work)), vec![work]);
+        assert_eq!(work_areas(&[screen], None), vec![screen]);
+        // Two monitors side by side, one work area over both: each keeps its own width.
+        let right = Rect { x: 1920.0, y: 0.0, w: 1280.0, h: 1024.0 };
+        let both = Rect { x: 0.0, y: 27.0, w: 3200.0, h: 997.0 };
+        assert_eq!(work_areas(&[screen, right], Some(both)), vec![Rect { x: 0.0, y: 27.0, w: 1920.0, h: 997.0 }, Rect { x: 1920.0, y: 27.0, w: 1280.0, h: 997.0 }]);
+        // A monitor the work area misses keeps its whole rectangle.
+        assert_eq!(work_areas(&[right], Some(work)), vec![right]);
+        // A spot mostly under the panel shows too little of the pill: the default place (in the work area) applies; one
+        // half under it slides down below it.
+        let areas = work_areas(&[screen], Some(work));
+        assert_eq!(fit(Spot { x: 800.0, top: 6.0 }, 118.0, 26.0, &areas, MIN_VISIBLE), None);
+        assert_eq!(fit(Spot { x: 800.0, top: 20.0 }, 420.0, 106.0, &areas, MIN_VISIBLE), Some((800.0, 27.0)));
+    }
 
     #[test]
     fn a_spot_inside_a_work_area_is_kept_exactly() {
