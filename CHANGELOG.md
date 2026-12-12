@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.13.4](https://github.com/peaink/peaink/compare/v6.13.3...v6.13.4) - 2026-12-12
+
+### Fixed
+
+- *(mac)* a dictation's paste puts the person's clipboard back ([#2](https://github.com/peaink/peaink/pull/2))
+
 ## [6.13.3](https://github.com/peaink/peaink/releases/tag/v6.13.3) - 2026-12-11
 
 ### Other
