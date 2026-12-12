@@ -43,6 +43,7 @@ tasks:
       - 'inkwire:test-pointer-watch'
       - 'inkwire:test-tap-retain'
       - 'inkwire:test-clipboard-keeper'
+      - 'inkwire:test-dictation-paste'
       - 'inkwire:test-custom-spelling'
       - 'inkwire:test-remote-script'
       - 'inkwire:test-vnc-path'

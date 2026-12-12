@@ -8,7 +8,7 @@
 //! Key posting and focus reading are traits, so `--probe-mac-deliver` runs the whole tier on a
 //! private pasteboard with a recorder that builds the real events and posts none.
 
-use super::keeper::{Keeper, Save};
+use super::keeper::{Hold, Keeper, Save};
 use super::pasteboard::{self, SAVE_CAP_BYTES};
 use super::tap::DICTATION_EVENT_TAG;
 use objc2_app_kit::{NSPasteboard, NSWorkspace};
@@ -174,3 +174,68 @@ pub fn deliver(req: &Request, pb: &NSPasteboard, keeper: &Keeper, poster: &mut d
     let _ = pasteboard::change_count(pb);
     r
 }
+
+/// A ChatGPT dictation's paste (voice-send's takeover; since item 525, 2026-12-12): the person's
+/// clipboard saved whole in a keeper, the text put on as this delivery's transient paste item, a
+/// tagged Cmd+V; then [`DictationPaste::put_back`] once the paste has settled (and after any
+/// Return), as Windows and Linux do and as the Mac's snippets always did. Before, the Mac left
+/// every dictation on the clipboard (a Typeless-era design; Typeless itself restored it), so
+/// validate-live's clipboard_restored failed on every delivered Mac run from 5.4.0 to 6.13.3.
+///
+/// Unlike a snippet, a dictation is never dropped for the clipboard's sake: when the keeper
+/// cannot save it (over `cap`, or the keeper did not start), the text is pasted all the same and
+/// stays on the clipboard, the old behaviour, and the line says so.
+pub struct DictationPaste {
+    hold: Option<(Hold, isize)>,
+    /// The Cmd+V was posted.
+    pub posted: bool,
+    /// What happened to the person's clipboard before the paste, for the log.
+    pub saved: String,
+}
+
+pub fn paste_dictation(text: &str, pb: &NSPasteboard, keeper: &Keeper, cap: usize, poster: &mut dyn Poster) -> DictationPaste {
+    let (hold, saved) = match keeper.save(cap) {
+        Save::Held(h) => {
+            let cc = h.write_paste_item(text, pb);
+            let saved = format!("saved {} bytes in the keeper", h.bytes);
+            (Some((h, cc)), saved)
+        }
+        Save::OverCap(sizes) => {
+            pasteboard::set_string(pb, text);
+            (None, format!("not saved: the clipboard is over {} MB [{sizes}], so the text stays on it", cap >> 20))
+        }
+        Save::Failed(why) => {
+            pasteboard::set_string(pb, text);
+            (None, format!("not saved: {why}, so the text stays on the clipboard"))
+        }
+    };
+    let posted = poster.press(KC_V, CGEventFlags::MaskCommand);
+    DictationPaste { hold, posted, saved }
+}
+
+impl DictationPaste {
+    /// The person's clipboard back, iff it still holds this paste item (a newer copy wins).
+    pub fn put_back(self) -> String {
+        match self.hold {
+            None => "clipboard left holding the text (it was not saved)".into(),
+            Some((h, cc)) => match h.restore(cc) {
+                None => "clipboard restored by the keeper".into(),
+                Some(why) => format!("clipboard not restored: {why}"),
+            },
+        }
+    }
+
+    /// The text stays on the clipboard (the Cmd+V was not posted, or Orca never showed it).
+    pub fn keep(self) -> String {
+        match self.hold {
+            None => "text left on the clipboard".into(),
+            Some((h, _)) => match h.keep() {
+                None => "text left on the clipboard".into(),
+                Some(why) => format!("text left on the clipboard, unless the keeper restores it ({why})"),
+            },
+        }
+    }
+}
+
+/// After a dictation's Cmd+V, before its put-back: the paste settles, then espanso's delay.
+pub const DICTATION_RESTORE_AFTER: Duration = Duration::from_millis(PASTE_SETTLE.as_millis() as u64 + RESTORE_DELAY.as_millis() as u64);

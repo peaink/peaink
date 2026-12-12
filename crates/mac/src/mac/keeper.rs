@@ -5,6 +5,7 @@
 //!   "save <cap>"            -> "saved <bytes> <type=bytes ...>" | "overcap <type=bytes ...>"
 //!   "pasting <changeCount>" -> no reply: this delivery's own paste item
 //!   "restore <changeCount>" -> restores iff the clipboard is still at it: "restored" | "kept: <why>"
+//!   "keep"                  -> "kept": exits without restoring (a dictation whose text stays on the clipboard)
 //!   end of input            -> restores iff still at the last "pasting" changeCount
 //! Each keeper is the leader of its own process group, so launchd's kill of a dead shell's
 //! group leaves it alive to put the clipboard back. Every keeper is reaped by a thread that
@@ -70,6 +71,10 @@ pub fn run_keeper(pb_name: Option<&str>) -> ! {
                     (Some(_), Some(_)) => reply("kept: the clipboard changed after the paste (the newer copy wins)"),
                     _ => reply("kept: nothing was saved"),
                 }
+                std::process::exit(0);
+            }
+            Some("keep") => {
+                reply("kept");
                 std::process::exit(0);
             }
             _ => {
@@ -181,6 +186,21 @@ impl Hold {
                 self.child.close_input();
                 Some("the clipboard keeper did not answer within 5 s (left to finish)".into())
             }
+        }
+    }
+}
+
+impl Hold {
+    /// Leaves this delivery's paste item on the clipboard: the keeper exits without restoring.
+    /// None = kept; else why the keeper may still restore at its end of input.
+    pub fn keep(self) -> Option<String> {
+        if !self.child.send("keep") {
+            return Some("the clipboard keeper is gone".into());
+        }
+        match self.child.read_line(RESTORE_TIMEOUT) {
+            Some(r) if r == "kept" => None,
+            Some(r) => Some(format!("the clipboard keeper answered {}", r.chars().take(80).collect::<String>())),
+            None => Some("the clipboard keeper did not answer within 5 s".into()),
         }
     }
 }

@@ -10,7 +10,7 @@
 
 use crate::modes::Here as _;
 use super::counters::log;
-use super::deliver::{self, Focus, HidPoster, Poster, SystemFocus, KC_RETURN, KC_V};
+use super::deliver::{self, Focus, HidPoster, Poster, SystemFocus, KC_RETURN};
 use super::{cues, pasteboard, run, sys};
 use crate::voice_send::{self as vs, Mode, Verdict};
 use objc2_application_services::AXUIElement;
@@ -221,7 +221,11 @@ fn tick(row: &str) {
     }
 }
 
-/// The paste (main thread), then the Return decision on a worker.
+/// Dictation pastes one at a time: each one's keeper saves the clipboard the one before put back.
+static PASTE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The front read on the main thread; the paste, the Return decision and the person's clipboard
+/// put back on a worker (the keeper's save is a pipe round trip, up to 5 s for a big image).
 fn paste(row: &str, t: Takeover) {
     let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
     let front = ws.frontmostApplication();
@@ -229,62 +233,78 @@ fn paste(row: &str, t: Takeover) {
     let bundle = front.as_ref().and_then(|a| a.bundleIdentifier()).map(|b| b.to_string());
     let at = t.at.unwrap_or(At { pid: None, window: None });
     let same_app = at.pid.is_some() && front_now == at.pid;
-    let len = t.text.chars().count();
-    if !t.text.is_empty() {
-        let pb = pasteboard::open(None);
-        pasteboard::set_string(&pb, &t.text);
-        if !HidPoster.press(KC_V, CGEventFlags::MaskCommand) {
-            return log(&format!("[voice-send] takeover id={row}: could not post Cmd+V -- text left on the clipboard, nothing sent"));
-        }
-    }
-    log(&format!("[voice-send] takeover id={row}: pasted {len} chars"));
-    if !t.send_return {
-        return;
-    }
-    if !same_app {
-        return log(&format!("[voice-send] takeover id={row}: Return NOT sent -- the frontmost app changed since the dictation started"));
-    }
     let row = row.to_string();
-    let text = t.text;
-    let since_ms = sys::epoch_ms() - 250.0;
+    let (text, send_return) = (t.text, t.send_return);
     let _ = std::thread::Builder::new().name("inkwire-takeover".into()).spawn(move || {
         // The whole At moves here (its Send), not its fields one by one.
         let at = at;
-        let same_window = |a: &Option<CFRetained<AXUIElement>>, b: &Option<CFRetained<AXUIElement>>| Some(**a.as_ref()? == **b.as_ref()?);
-        if same_window(&at.window, &SystemFocus.window(front_now)) == Some(false) {
-            return log(&format!("[voice-send] takeover id={row}: Return NOT sent -- a different window of the same app has focus now"));
-        }
-        let press = |how: String| {
-            let pid_now = SystemFocus.front_pid();
-            if pid_now != at.pid || same_window(&at.window, &SystemFocus.window(pid_now)) == Some(false) {
-                return log(&format!("[voice-send] takeover id={row}: Return NOT sent -- focus moved during the paste"));
+        let _one = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let len = text.chars().count();
+        let mut held = None;
+        if !text.is_empty() {
+            let pb = pasteboard::open(None);
+            let p = deliver::paste_dictation(&text, &pb, super::snippets_live::keeper(), pasteboard::SAVE_CAP_BYTES, &mut HidPoster);
+            if !p.posted {
+                return log(&format!("[voice-send] takeover id={row}: could not post Cmd+V -- {}, nothing sent", p.keep()));
             }
-            let ok = HidPoster.press(KC_RETURN, CGEventFlags(0));
-            log(&format!("[voice-send] takeover id={row}: Return {} ({how})", if ok { "sent" } else { "could not be posted" }));
-        };
-        if !text.is_empty() && bundle.as_deref() == Some("com.stablyai.orca") && dictation_core::env::var("DICTATION_ORCA_SEND_WAIT").as_deref() != Ok("0") {
-            if let Some(probe) = landing_probe(&text) {
-                let max = orca_wait_max();
-                match wait_for_orca_text(&probe, since_ms, max) {
-                    OrcaWait::Seen(term, after) => press(format!("after the text showed in {term}, +{after:.2}s")),
-                    OrcaWait::Unavailable => press("Orca CLI unavailable, sent without checking the screen".into()),
-                    OrcaWait::NotSeen(after) => {
-                        log(&format!("[voice-send] takeover id={row}: Return NOT sent -- the text never showed on an Orca terminal in {after:.1}s"));
-                        cues::notify(
-                            "Voice-send did not send",
-                            &format!("The dictation did not appear in Orca within {} s. Check the terminal; the text is still on the clipboard.", max as i64),
-                            "inkwire-paste",
-                            None,
-                        );
-                    }
-                }
-                return;
-            }
+            log(&format!("[voice-send] takeover id={row}: clipboard {}", p.saved));
+            held = Some((p, Instant::now()));
         }
-        let delay = if text.is_empty() { 0.05 } else { return_delay() };
-        std::thread::sleep(Duration::from_secs_f64(delay));
-        press(format!("after the fixed {delay}s delay"));
+        log(&format!("[voice-send] takeover id={row}: pasted {len} chars"));
+        let keep = send_return && return_step(&row, &text, &at, front_now, bundle.as_deref(), same_app);
+        if let Some((p, pasted_at)) = held {
+            std::thread::sleep(deliver::DICTATION_RESTORE_AFTER.saturating_sub(pasted_at.elapsed()));
+            log(&format!("[voice-send] takeover id={row}: {}", if keep { p.keep() } else { p.put_back() }));
+        }
     });
+}
+
+/// Return only if the same app and window are still in front, in Orca once the text shows on a
+/// terminal. True when the text should stay on the clipboard (Orca never showed it: the notice
+/// tells the person to paste it themselves).
+fn return_step(row: &str, text: &str, at: &At, front_now: Option<i32>, bundle: Option<&str>, same_app: bool) -> bool {
+    if !same_app {
+        log(&format!("[voice-send] takeover id={row}: Return NOT sent -- the frontmost app changed since the dictation started"));
+        return false;
+    }
+    let since_ms = sys::epoch_ms() - 250.0;
+    let same_window = |a: &Option<CFRetained<AXUIElement>>, b: &Option<CFRetained<AXUIElement>>| Some(**a.as_ref()? == **b.as_ref()?);
+    if same_window(&at.window, &SystemFocus.window(front_now)) == Some(false) {
+        log(&format!("[voice-send] takeover id={row}: Return NOT sent -- a different window of the same app has focus now"));
+        return false;
+    }
+    let press = |how: String| {
+        let pid_now = SystemFocus.front_pid();
+        if pid_now != at.pid || same_window(&at.window, &SystemFocus.window(pid_now)) == Some(false) {
+            return log(&format!("[voice-send] takeover id={row}: Return NOT sent -- focus moved during the paste"));
+        }
+        let ok = HidPoster.press(KC_RETURN, CGEventFlags(0));
+        log(&format!("[voice-send] takeover id={row}: Return {} ({how})", if ok { "sent" } else { "could not be posted" }));
+    };
+    if !text.is_empty() && bundle == Some("com.stablyai.orca") && dictation_core::env::var("DICTATION_ORCA_SEND_WAIT").as_deref() != Ok("0") {
+        if let Some(probe) = landing_probe(text) {
+            let max = orca_wait_max();
+            match wait_for_orca_text(&probe, since_ms, max) {
+                OrcaWait::Seen(term, after) => press(format!("after the text showed in {term}, +{after:.2}s")),
+                OrcaWait::Unavailable => press("Orca CLI unavailable, sent without checking the screen".into()),
+                OrcaWait::NotSeen(after) => {
+                    log(&format!("[voice-send] takeover id={row}: Return NOT sent -- the text never showed on an Orca terminal in {after:.1}s"));
+                    cues::notify(
+                        "Voice-send did not send",
+                        &format!("The dictation did not appear in Orca within {} s. Check the terminal; the text is still on the clipboard.", max as i64),
+                        "inkwire-paste",
+                        None,
+                    );
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+    let delay = if text.is_empty() { 0.05 } else { return_delay() };
+    std::thread::sleep(Duration::from_secs_f64(delay));
+    press(format!("after the fixed {delay}s delay"));
+    false
 }
 
 // ── Orca landing (OrcaLanding.swift) ───────────────────────────────────────
