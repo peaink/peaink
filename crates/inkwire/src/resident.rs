@@ -301,7 +301,8 @@ fn on_style(code: usize) {
     }
 }
 
-/// A click on the idle pill's style, or a right click: the menu (the styles, "Rename…").
+/// A click on the idle pill's style, or a right click: the menu (the styles, "Rename…", "Settings
+/// folder…", "Key terms…").
 fn on_pill_click(x: i32, y: i32) {
     let a = app();
     let name = crate::name::current(&a.cfg);
@@ -320,6 +321,11 @@ fn on_pill_click(x: i32, y: i32) {
     if id == crate::styles::MENU_SETTINGS_FOLDER {
         rest();
         crate::folder_pick::choose(&a.cfg);
+        return;
+    }
+    if id == crate::styles::MENU_KEYTERMS {
+        rest();
+        pill::open_keyterm_panel(x, y);
         return;
     }
     if let Some(s) = id.checked_sub(crate::styles::MENU_STYLE).and_then(|i| crate::styles::current(&a.cfg).and_then(|(_, st, _)| st.list().get(i as usize).cloned())) {
@@ -831,5 +837,124 @@ pub fn run(cfg: Config) -> i32 {
         }
     }
     dictation_win::tray::remove();
+    0
+}
+
+/// `dictation --probe-pill-click-routes` (item 571, the Mac's probe of the same name): the pill made as
+/// the resident makes it (no key hook, no microphone, no receiver), then where a press goes on the idle
+/// and the recording pill, a free click opening the key-term panel (its helper shown without the
+/// foreground: `DICTATION_KEYTERM_PANEL_PROBE=1`) and a second closing it, a click just after a close not
+/// reopening it, a recording closing it, a free click on the recording pill opening nothing, and the
+/// memory of this process (the pill's) before the panel opened and after it closed, with the helper's
+/// while open. Refuses (64) unless the settings and state folders are scratch ones the caller set.
+pub fn probe_pill_click_routes() -> i32 {
+    use dictation_win::keyterm_panel as kt;
+    if dictation_core::env::var_os("DICTATION_CONFIG_DIR").is_none() || dictation_core::env::var_os("DICTATION_STATE_DIR").is_none() {
+        eprintln!("--probe-pill-click-routes opens the key-term panel on the settings folder: set DICTATION_CONFIG_DIR and DICTATION_STATE_DIR to scratch folders");
+        return 64;
+    }
+    std::env::set_var("DICTATION_KEYTERM_PANEL_PROBE", "1");
+    // SAFETY: the process's DPI mode, set before any window exists (as `run` does).
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let spin = |s: f64| {
+        let t = Instant::now();
+        while t.elapsed().as_secs_f64() < s {
+            // SAFETY: the standard pump for this thread's windows (the pill's).
+            unsafe {
+                let mut msg: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let wait = |want: bool| {
+        let t = Instant::now();
+        while kt::is_open() != want && t.elapsed().as_secs_f64() < 8.0 {
+            spin(0.05);
+        }
+        kt::is_open()
+    };
+    let routes = |state: &str| {
+        for (what, at) in pill::probe_press_points() {
+            match at {
+                Some((x, y, p)) => println!("{state} {what} at ({x}, {y}): {p:?}"),
+                None => println!("{state} {what}: none"),
+            }
+        }
+    };
+    let mem = |m: &kt::Memory| format!("private working set {}, private bytes {} KiB, working set {} KiB", m.private_ws.map(|k| format!("{k} KiB")).unwrap_or_else(|| "not reported".into()), m.private, m.working_set);
+    pill::init();
+    pill::show_view(pill::View::Idle { name: "Probe".into(), style: "Prompt".into(), hint: "Click the style: next dictation's style".into() });
+    spin(0.5);
+    routes("idle");
+    let f = pill::probe_frame();
+    println!("pill frame ({}, {}) {} x {}", f.left, f.top, f.width(), f.height());
+    // A test reading this process from outside (Wine's own counters report no private figure) is given
+    // time at each of the two moments: DICTATION_PROBE_MARK_S seconds after a `mark:` line.
+    let hold = dictation_core::env::var("DICTATION_PROBE_MARK_S").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let before = kt::memory_kib(None);
+    println!("mark: before the panel");
+    spin(hold);
+    pill::probe_free_click();
+    println!("idle free click: panel open {}", wait(true));
+    spin(1.5);
+    match kt::helper_pid().and_then(|p| kt::memory_kib(Some(p))) {
+        Some(m) => println!("the panel's helper while open: {} {} KiB ({})", m.headline().0, m.headline().1, mem(&m)),
+        None => println!("the panel's helper while open: not measured"),
+    }
+    pill::probe_free_click();
+    println!("second free click: panel open {}", wait(false));
+    // A click inside the reopen grace (the helper's own close may see the same click first).
+    pill::probe_free_click();
+    spin(0.2);
+    println!("a click right after the close: panel open {}", kt::is_open());
+    spin(0.3);
+    let after = kt::memory_kib(None);
+    println!("mark: after it closed");
+    spin(hold);
+    match (before, after) {
+        (Some(b), Some(a)) => println!("footprint of this process (the pill's) idle before the panel {} KiB, after it closed {} KiB ({}; before: {}; after: {})", b.headline().1, a.headline().1, b.headline().0, mem(&b), mem(&a)),
+        _ => println!("footprint of this process: not measured"),
+    }
+    // Four more opens and closes on the idle pill: whatever the first left (one-time set-up) is not
+    // left again by each.
+    for _ in 0..4 {
+        spin(0.5);
+        pill::probe_free_click();
+        wait(true);
+        spin(0.8);
+        pill::probe_free_click();
+        wait(false);
+    }
+    spin(0.3);
+    let again = kt::memory_kib(None);
+    println!("mark: after five opens and closes");
+    spin(hold);
+    if let (Some(a), Some(b)) = (after, again) {
+        println!("footprint of this process after the first close {} KiB, after the fifth {} KiB ({})", a.headline().1, b.headline().1, a.headline().0);
+    }
+    spin(0.5);
+    pill::probe_free_click();
+    println!("a click 0.7 s after the close: panel open {}", wait(true));
+    spin(0.5);
+    pill::show_view(pill::View::Recording { name: "Probe".into(), engine: ENGINE.into(), seconds: 1, warning: false, left: 60, chips: vec![("1 Prompt".into(), true)], stop: "stop".into(), hint: "keys".into() });
+    println!("a dictation starts: panel open {}", wait(false));
+    spin(0.3);
+    routes("recording");
+    pill::probe_free_click();
+    spin(0.5);
+    println!("recording free click: panel open {}", kt::is_open());
+    let failed = pill::View::Message { name: "Probe".into(), text: "Nothing heard".into(), tone: pill::Tone::Error };
+    pill::show_view(failed);
+    spin(0.3);
+    pill::probe_free_click();
+    println!("failed free click: panel open {}", wait(true));
+    pill::hide();
+    println!("the pill hides: panel open {}", wait(false));
     0
 }

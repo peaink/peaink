@@ -4,13 +4,14 @@
 //! owner's decision 5.2, 2026-11-28); the resident that drives them lives in the binary
 //! (`../inkwire/src/resident.rs`).
 //!
-//! The pure parts (`text`, `hotkey`, `devices`, `log`, `test_input`, `pill_draw`) build on every host, so their tests run on the
+//! The pure parts (`text`, `hotkey`, `devices`, `log`, `test_input`, `pill_draw`, `keyterm_panel_model`) build on every host, so their tests run on the
 //! Mac; everything that calls Windows is `cfg(windows)`.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod devices;
 pub mod hotkey;
+pub mod keyterm_panel_model;
 pub mod log;
 pub mod pill_draw;
 pub mod sealing;
@@ -27,6 +28,8 @@ pub mod deliver;
 pub mod dpapi;
 #[cfg(windows)]
 pub mod http;
+#[cfg(windows)]
+pub mod keyterm_panel;
 #[cfg(windows)]
 pub mod keys;
 #[cfg(windows)]

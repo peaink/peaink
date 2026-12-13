@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 dictation-core = { path = "../core", features = ["opus"] }
+# The key-term panel's test hooks print their state as JSON (keyterm_panel.rs; already in the lockfile).
+serde_json = "1"
 
 # The render tests (tests/pill_render.rs): the pill drawn by pill_draw.rs into a PNG on any host,
 # its text rasterized with the same crate the Linux pill uses (already in the lockfile).
@@ -24,6 +26,7 @@ features = [
   "Win32_Networking_WinHttp",
   "Win32_Networking_WinSock",
   "Win32_Storage_FileSystem",
+  "Win32_System_ApplicationInstallationAndServicing",
   "Win32_System_Console",
   "Win32_System_DataExchange",
   "Win32_System_Diagnostics_ToolHelp",
@@ -31,9 +34,11 @@ features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Power",
+  "Win32_System_ProcessStatus",
   "Win32_System_Registry",
   "Win32_System_RemoteDesktop",
   "Win32_System_Threading",
+  "Win32_UI_Controls",
   "Win32_UI_HiDpi",
   "Win32_UI_Input",
   "Win32_UI_Input_KeyboardAndMouse",

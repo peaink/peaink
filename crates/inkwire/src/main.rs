@@ -155,6 +155,8 @@ fn spec() -> serde_json::Value {
             {"name": "config show", "args": ["[--origin]", "[--json]", "[--kind custom_spelling|keyterms|polish]"], "about": "every effective value of config.toml (with this PC's hosts\\<computer>.toml and config.local.toml) and of each customization (the file, its drop-in folder <name>.d\\, this PC's overlay, <name>.local.toml), and with --origin the file each came from (built-in for a default); --json adds the precedence chain"},
             {"name": "config state", "args": ["--dry-run | --apply | --revert"], "about": "the app's own files an older build left in a chosen settings folder (adopt's record) moved to the state folder, as the resident does at its start; --revert puts them back. JSON report; exit 2 when a name is in both folders with different contents"},
             {"name": "pick-folder", "args": [], "about": "the folder picker the pill menu's Settings folder… runs in a process of its own: the chosen folder on stdout, nothing when cancelled"},
+            {"name": "--keyterms-panel", "args": ["(stdin: pill L T R B, then pill … and close lines)"], "about": "the key-term panel a click on the idle pill's free area opens (item 571), in a process of its own: every keyterm of the settings folder, add, change and remove in place, each change committed with Edited-By: keyterm-panel and pushed; with DICTATION_KEYTERM_PANEL_PROBE=1 shown without the foreground, taking test commands and printing its state as JSON lines"},
+            {"name": "--probe-pill-click-routes", "args": [], "about": "test (item 571): where a press on the idle and the recording pill goes, the key-term panel opened and closed by free clicks, and the pill's memory before the panel opened and after it closed (private working set, else private bytes); needs DICTATION_CONFIG_DIR and DICTATION_STATE_DIR set to scratch folders"},
             {"name": "config path|check|effective|init|adopt", "args": ["[--plain]", "[--kind custom_spelling|keyterms|polish]", "[--example snippets|custom-spelling|keyterms|polish|hotkeys|config]", "[--values-only]", "[--from <dir>]", "[--copy]", "[--dry-run | --apply | --revert]"], "about": "the settings folder (the state folder unless DICTATION_CONFIG_DIR or config folder set chose another; dictation-core layers and folders): custom spelling, keyterms and polish are the built-in defaults with this PC's files over them; config.toml's [builtin] turns the built-in entries off, [files] moves a file. path and check print JSON (check exits 2 on any problem, each with file:line:column); effective prints each customization's value as a dictation uses it; init writes the examples, never over a file; adopt makes this PC read only its own files (adopt --revert undoes it)"},
             {"name": "press-copilot", "args": [], "about": "test: inject the Copilot key (Left Win + Left Shift + F23) as a person would press it"},
             {"name": "rehook", "args": [], "about": "ask this session's resident to install its key hook again (it does so itself after every unlock and wake); exit 1 if none runs here"},
@@ -319,6 +321,8 @@ fn real_main() -> i32 {
         }
         #[cfg(windows)]
         "pick-folder" => return folder_pick::run_helper(),
+        #[cfg(windows)]
+        "--probe-pill-click-routes" => return resident::probe_pill_click_routes(),
         _ => {}
     }
     let cfg = match Config::load() {
@@ -331,6 +335,12 @@ fn real_main() -> i32 {
     log::init(cfg.log_path());
     dictation_core::env::on_old_name(log::line);
     match cmd {
+        // The key-term panel's helper (item 571): the settings folder's keyterms, drawn by dictation-win.
+        #[cfg(windows)]
+        "--keyterms-panel" => {
+            let s = dictation_core::keyterm_panel::Session::new(cfg.resolved(dictation_core::layers::Kind::Keyterms), Box::new(|_: &str| 0));
+            dictation_win::keyterm_panel::run_helper(s)
+        }
         "run" => {
             #[cfg(windows)]
             {

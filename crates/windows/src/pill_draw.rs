@@ -324,6 +324,39 @@ impl Layout {
     }
 }
 
+/// What a left press on the pill is for, by where it lands (item 571, the Mac's `Press`): the
+/// cancel control first (while a dictation works), then the idle strip's name and its style, else
+/// the free area, where a drag moves the pill and a click opens or closes the key-term panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Press {
+    Cancel,
+    Rename,
+    /// The polish style: its menu.
+    Style,
+    Free,
+}
+
+/// The pill's one hit test for a left press at (x, y) on view `v` laid out as `l`.
+pub fn press_at(v: &View, l: &Layout, x: i32, y: i32) -> Press {
+    let idle = matches!(v, View::Idle { .. });
+    if !idle && l.cancel_hit(x, y) {
+        return Press::Cancel;
+    }
+    match (idle, l.hit(x, y)) {
+        (true, Hit::Name) => Press::Rename,
+        (true, Hit::Style) => Press::Style,
+        _ => Press::Free,
+    }
+}
+
+/// Whether a click on the free area may open the key-term panel on this view: the idle strip and a
+/// failed dictation's message (the Mac's Idle, Done and Failed; Windows shows the strip when one is
+/// done), never while a dictation records, is transcribed or polished (its delivery must never land
+/// in the panel).
+pub fn panel_allowed(v: &View) -> bool {
+    matches!(v, View::Idle { .. } | View::Message { tone: Tone::Error, .. })
+}
+
 /// `s` cut with "…" to fit `max` device pixels (whole characters; never mid-character).
 pub fn fit(c: &mut dyn Canvas, f: Font, s: &str, max: i32) -> String {
     if c.text_width(f, s) <= max {
@@ -669,6 +702,32 @@ mod tests {
 
     fn p_left(l: &Layout) -> i32 {
         l.w / 10
+    }
+
+    /// Item 571: the one hit test sends each press where it belongs on every view, and the panel
+    /// opens only from the idle strip or a failed dictation's message.
+    #[test]
+    fn a_press_goes_to_the_cancel_control_the_name_the_style_or_the_free_area() {
+        let mut c = Mono(144);
+        let v = idle(dictation_core::brand::DISPLAY_NAME);
+        let l = layout(&mut c, &v, &Ui::default());
+        assert_eq!(press_at(&v, &l, l.name.left + 2, l.h / 2), Press::Rename);
+        assert_eq!(press_at(&v, &l, l.style.left + 2, l.h / 2), Press::Style);
+        assert_eq!(press_at(&v, &l, l.hint_x + 2, l.h / 2), Press::Free);
+        assert_eq!(press_at(&v, &l, l.w - 2, 1), Press::Free);
+        let rec = View::Recording { name: "N".into(), engine: "ChatGPT".into(), seconds: 3, warning: false, left: 0, chips: vec![("1 Prompt".into(), true)], stop: "stop".into(), hint: "keys".into() };
+        let busy = View::Message { name: "N".into(), text: "Transcribing…".into(), tone: Tone::Busy };
+        let failed = View::Message { name: "N".into(), text: "Nothing heard".into(), tone: Tone::Error };
+        for w in [&rec, &busy] {
+            let l = layout(&mut c, w, &Ui::default());
+            let (cx, cy) = ((l.cancel.left + l.cancel.right) / 2, (l.cancel.top + l.cancel.bottom) / 2);
+            assert_eq!(press_at(w, &l, cx, cy), Press::Cancel, "{w:?}");
+            assert_eq!(press_at(w, &l, p_left(&l), l.h / 2), Press::Free, "{w:?}");
+            assert!(!panel_allowed(w), "{w:?}");
+        }
+        let lf = layout(&mut c, &failed, &Ui::default());
+        assert_eq!(press_at(&failed, &lf, lf.w / 2, lf.h / 2), Press::Free);
+        assert!(panel_allowed(&v) && panel_allowed(&failed) && !panel_allowed(&View::Hidden));
     }
 
     #[test]
