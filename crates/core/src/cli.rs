@@ -262,7 +262,7 @@ mod keyterm_cli_tests {
         let fp = f.display().to_string();
         let missing = dir.join("absent.toml").display().to_string();
         let lint = keyterms(&args(&["lint", "--file", &missing, "--file", &fp]), &mut || Ok(vec![]));
-        assert_eq!((lint.code, String::from_utf8_lossy(&lint.stdout).into_owned()), (0, "ok: 1 names and terms (cap 100), 0 email addresses (cap 1000)\n".into()));
+        assert_eq!((lint.code, String::from_utf8_lossy(&lint.stdout).into_owned()), (0, "ok: 1 names and terms (cap 300), 0 email addresses (cap 1000)\n".into()));
         let fixed = keyterms(&args(&["correct", "--file", &fp]), &mut || Ok(b"put it in Click House".to_vec()));
         assert_eq!(String::from_utf8_lossy(&fixed.stdout), "put it in ClickHouse");
         assert_eq!(keyterms(&args(&["nope", "--file", &fp]), &mut || Ok(vec![])).code, 64);
@@ -412,9 +412,9 @@ mod keyterm_edit_tests {
         assert_eq!(run(&["write", "--file", &c, "--target", &o], &fresh).0, 0);
         assert_eq!(run(&["remove", "--file", &c, "--target", &o, "--term", "clickhouse"], "").0, 0);
         assert_eq!(run(&["remove", "--file", &c, "--target", &o, "--term", "nope"], "").0, 3);
-        let over = serde_json::json!({ "schema": 1, "expect_digest": run(&["export", "--file", &c, "--target", &o], "").1["digest"], "keyterms": (0..100).map(|i| serde_json::json!({ "term": format!("t{i}") })).collect::<Vec<_>>() }).to_string();
+        let over = serde_json::json!({ "schema": 1, "expect_digest": run(&["export", "--file", &c, "--target", &o], "").1["digest"], "keyterms": (0..300).map(|i| serde_json::json!({ "term": format!("t{i}") })).collect::<Vec<_>>() }).to_string();
         let (code, v) = run(&["write", "--file", &c, "--target", &o], &over);
-        assert_eq!(code, 2, "101 with the common list is over the cap: {v}");
+        assert_eq!(code, 2, "301 with the common list is over the cap: {v}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

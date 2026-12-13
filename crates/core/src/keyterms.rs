@@ -33,8 +33,11 @@ use serde::{Deserialize, Serialize};
 use strsim::normalized_levenshtein;
 use unicode_normalization::UnicodeNormalization;
 
-/// The cap on names and terms per person, common list included (operator, 2026-11-28).
-pub const MAX_KEYTERMS: usize = 100;
+/// The cap on names and terms per person, common list included: 100 (operator, 2026-11-28), raised
+/// to 300 (owner, 2026-12-12) after the keyterms gate measured lists of 100 to 500: list size alone
+/// left polish recall and latency flat and the raw path at 0 false alarms; sound-alike twins, which
+/// lint names, cause the false alarms.
+pub const MAX_KEYTERMS: usize = 300;
 /// Email addresses have their own, larger cap (operator, 2026-11-28: "email will have its own
 /// custom list ... as many as possible"). They are matched by structure (every dot and at must
 /// line up), so a long list stays precise, and the polish model gets only the ones found.
@@ -711,11 +714,11 @@ mod tests {
     #[test]
     fn the_cap_counts_common_and_own_together() {
         let many = |n: usize, p: &str| (p.to_string(), (0..n).map(|i| Keyterm { term: format!("{p}{i}"), kind: Kind::Term }).collect::<Vec<_>>());
-        assert!(union(&[many(60, "common"), many(40, "own")]).is_ok());
-        let e = union(&[many(60, "common"), many(41, "own")]).unwrap_err();
-        assert!(e[0].contains("101 names and terms"), "{e:?}");
+        assert!(union(&[many(160, "common"), many(140, "own")]).is_ok());
+        let e = union(&[many(160, "common"), many(141, "own")]).unwrap_err();
+        assert!(e[0].contains("301 names and terms, more than the cap of 300"), "{e:?}");
         let mails = ("email".to_string(), (0..300).map(|i| Keyterm { term: format!("p{i}@example.com"), kind: Kind::Email }).collect::<Vec<_>>());
-        assert!(union(&[many(100, "own"), mails]).is_ok(), "emails have their own cap");
+        assert!(union(&[many(300, "own"), mails]).is_ok(), "emails have their own cap");
         let (list, warn) = union(&[("own".into(), vec![Keyterm { term: "Acme Labs".into(), kind: Kind::Term }]), ("contacts".into(), vec![Keyterm { term: "AcmeLabs".into(), kind: Kind::Name }])]).unwrap();
         assert_eq!((list.len(), list[0].term.as_str()), (1, "Acme Labs"));
         assert!(warn[0].contains("the first is kept"), "{warn:?}");
