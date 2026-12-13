@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.14.1](https://github.com/peaink/peaink/compare/v6.14.0...v6.14.1) - 2026-12-13
+
+### Fixed
+
+- *(keyterms)* lint and list read a host overlay's keyterms as the app does ([#18](https://github.com/peaink/peaink/pull/18))
+
 ## [6.14.0](https://github.com/peaink/peaink/compare/v6.13.10...v6.14.0) - 2026-12-13
 
 ### Added
