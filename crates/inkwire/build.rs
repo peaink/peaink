@@ -4,6 +4,10 @@
 //! across rounds where the default heap kept growing, for about 40 KB more at start. Nothing else is in the manifest: no
 //! supportedOS, DPI or common-controls entries, so every other behaviour stays as it was without one.
 //!
+//! A second manifest resource (`keyterm-panel.manifest`, id 101, which the loader never applies by itself) names
+//! ComCtl32 version 6: only the key-term panel's single-use helper (dictation-win `keyterm_panel.rs`, item 571) makes an
+//! activation context from it, so the resident keeps the classic controls and never loads ComCtl32 at all.
+//!
 //! The resource file is written here, not by rc.exe or llvm-rc: rust-lld has no libxml2, so /MANIFEST:EMBED would
 //! need Microsoft's mt.exe, and a `.res` handed to the linker needs neither (lld-link converts it itself). Its bytes
 //! equal llvm-rc's for `1 24 "dictation.exe.manifest"` (compared on 2026-12-03). Other targets (the Linux binary, the
@@ -34,6 +38,7 @@ fn entry(out: &mut Vec<u8>, ty: u16, name: u16, flags: u16, lang: u16, data: &[u
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=dictation.exe.manifest");
+    println!("cargo:rerun-if-changed=keyterm-panel.manifest");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if os != "windows" || env != "msvc" {
@@ -44,6 +49,9 @@ fn main() {
     entry(&mut res, 0, 0, 0, 0, &[]); // the empty entry every .res file starts with
     // RT_MANIFEST (24), CREATEPROCESS_MANIFEST_RESOURCE_ID (1), MOVEABLE | PURE, en-US: what rc.exe writes.
     entry(&mut res, 24, 1, 0x30, 0x0409, &manifest);
+    // The key-term panel's ComCtl32 6 manifest, id 101 (dictation-win keyterm_panel::KEYTERM_PANEL_MANIFEST_ID).
+    let panel = std::fs::read("keyterm-panel.manifest").expect("crates/inkwire/keyterm-panel.manifest");
+    entry(&mut res, 24, 101, 0x30, 0x0409, &panel);
     let path = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("dictation-manifest.res");
     std::fs::write(&path, &res).unwrap();
     println!("cargo:rustc-link-arg-bin=dictation={}", path.display());

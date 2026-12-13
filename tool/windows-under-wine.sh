@@ -87,4 +87,18 @@ gt_start
 rc=0; "$BUN" crates/core/conformance/custom-spelling.ts check --bin "$W/inkwire" || rc=$?
 gt_emit "wine:conformance" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
 wineserver -k 2>/dev/null || true
+[ "$rc" = 0 ] || exit "$rc"
+
+# The key-term panel (item 571): the pill's click routing and the ComCtl32 panel itself, on a virtual X display of the
+# run's own (Xvfb through xvfb-run), in a prefix of its own (a display driver, unlike the headless prefix above);
+# tool/test-keyterm-panel-windows.sh says what it checks. Skipped, and said so, on a host without xvfb-run.
+gt_start
+if command -v xvfb-run >/dev/null; then
+  rc=0; WINEPREFIX="${KTP_WINEPREFIX:-$HOME/.cache/inkwire-wine/prefix-panel}" bash tool/test-keyterm-panel-windows.sh "$EXE" || rc=$?
+  WINEPREFIX="${KTP_WINEPREFIX:-$HOME/.cache/inkwire-wine/prefix-panel}" wineserver -k 2>/dev/null || true
+  gt_emit "wine:keyterm-panel" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
+else
+  echo "wine:keyterm-panel: skipped (no xvfb-run on this host)"
+  gt_emit "wine:keyterm-panel" skip windows
+fi
 exit "$rc"

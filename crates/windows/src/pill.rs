@@ -8,7 +8,10 @@
 //!
 //! - The idle strip has two click targets: the display name (renames it in place) and the polish
 //!   style (the "Polish styles" menu, `popup_menu`). A right click anywhere opens the menu, whose
-//!   "Rename…" item is the keyboard and accessibility path to the same field.
+//!   "Rename…" item is the keyboard and accessibility path to the same field. A click anywhere else
+//!   (the free area) opens or closes the key-term panel beside the pill (item 571, keyterm_panel.rs;
+//!   one hit test, `pill_draw::press_at`): on the idle strip and a failed dictation's message, never
+//!   while a dictation runs. Recording, transcribing and hiding close the panel; it follows a drag.
 //! - The pointer: WM_MOUSEMOVE and one TrackMouseEvent for the leave (events, no timer). Over a
 //!   target the cursor is a hand and the target gets its hover fill and hint; elsewhere an arrow.
 //! - Renaming: an EDIT control inside the name's target, the current name selected. Enter saves,
@@ -20,8 +23,8 @@
 //! - Moving it (item 184, 2026-12-03): a press anywhere but the idle strip's name, in every view,
 //!   goes to DragDetect (the system's drag rectangle, SM_CXDRAG x SM_CYDRAG). A press that leaves
 //!   the rectangle with the button down drags the pill (the pointer captured, the window moved with
-//!   it, no activation); a press released inside it is the click it always was (the idle strip's
-//!   menu). The spot is the window's top-left corner when the drag ends, reported to the resident
+//!   it, no activation); a press released inside it is a click (on the style its menu, on the
+//!   free area the key-term panel, item 571). The spot is the window's top-left corner when the drag ends, reported to the resident
 //!   (`WM_PILL_MOVED`), which keeps it in the state folder (dictation-core's `pill_spot`) and hands
 //!   it back at the next start (`set_spot`). Every view is placed at the spot, fitted inside the
 //!   work area of the monitor it is on (`place`); a spot on a monitor that is gone falls back to the
@@ -35,7 +38,7 @@
 //! dictated into.
 
 pub use crate::pill_draw::{MenuItem as Item, Tone, View};
-use crate::pill_draw::{self as draw, Canvas, Font, Hit, Rect, Rgb, Theme, Ui, BARS};
+use crate::pill_draw::{self as draw, Canvas, Font, Hit, Press, Rect, Rgb, Theme, Ui, BARS};
 use crate::window::wide;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
@@ -396,15 +399,25 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             if editing() {
                 // A click on the pill outside the field: as a click anywhere else, it saves.
                 PostMessageW(hwnd, WM_EDIT_DONE, 2, 0);
-            } else if matches!(view(), View::Idle { .. }) {
+            } else if msg == WM_LBUTTONUP {
                 let (x, y) = client_point(lparam);
-                if msg == WM_LBUTTONUP && current_layout().hit(x, y) == Hit::Name {
-                    PostMessageW(crate::window::main_hwnd(), WM_PILL_RENAME, 0, 0);
-                } else {
-                    let mut p: POINT = std::mem::zeroed();
-                    GetCursorPos(&mut p);
-                    PostMessageW(crate::window::main_hwnd(), WM_PILL_CLICK, p.x as usize, p.y as isize);
+                match draw::press_at(&view(), &current_layout(), x, y) {
+                    Press::Rename => {
+                        PostMessageW(crate::window::main_hwnd(), WM_PILL_RENAME, 0, 0);
+                    }
+                    Press::Style => {
+                        let mut p: POINT = std::mem::zeroed();
+                        GetCursorPos(&mut p);
+                        PostMessageW(crate::window::main_hwnd(), WM_PILL_CLICK, p.x as usize, p.y as isize);
+                    }
+                    Press::Free => panel_clicked(),
+                    Press::Cancel => {}
                 }
+            } else if matches!(view(), View::Idle { .. }) {
+                // A right click anywhere on the idle strip: the menu.
+                let mut p: POINT = std::mem::zeroed();
+                GetCursorPos(&mut p);
+                PostMessageW(crate::window::main_hwnd(), WM_PILL_CLICK, p.x as usize, p.y as isize);
             }
             0
         }
@@ -505,12 +518,12 @@ unsafe extern "system" fn edit_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: L
 /// starts at the release); anywhere else DragDetect decides between a drag and a click.
 unsafe fn on_left_press(hwnd: HWND, lparam: LPARAM) {
     let (x, y) = client_point(lparam);
-    let idle = matches!(view(), View::Idle { .. });
-    if idle && current_layout().hit(x, y) == Hit::Name {
+    let press = draw::press_at(&view(), &current_layout(), x, y);
+    if press == Press::Rename {
         return;
     }
     // The cancel control acts on the press (no drag starts from it); its release is swallowed.
-    if !idle && current_layout().cancel_hit(x, y) {
+    if press == Press::Cancel {
         CLICK_TAKEN.store(true, Ordering::Relaxed);
         PostMessageW(crate::window::main_hwnd(), WM_PILL_CANCEL, 0, 0);
         return;
@@ -528,13 +541,68 @@ unsafe fn on_left_press(hwnd: HWND, lparam: LPARAM) {
         return;
     }
     // Released inside the drag rectangle: a click. DragDetect's own loop takes the release, so
-    // the click is acted on here, once (CLICK_TAKEN covers a release that still arrives).
+    // the click is acted on here, once (CLICK_TAKEN covers a release that still arrives): the style
+    // opens its menu, the free area the key-term panel.
     CLICK_TAKEN.store(true, Ordering::Relaxed);
-    if idle {
+    if press == Press::Style {
         let mut p: POINT = std::mem::zeroed();
         GetCursorPos(&mut p);
         PostMessageW(crate::window::main_hwnd(), WM_PILL_CLICK, p.x as usize, p.y as isize);
+    } else {
+        panel_clicked();
     }
+}
+
+/// The pill's window (screen pixels).
+fn window_rect() -> Rect {
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    // SAFETY: a plain call on the pill's own window.
+    unsafe {
+        GetWindowRect(hwnd(), &mut r);
+    }
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+/// A click on the free area: the key-term panel opens beside the pill, or closes; on a view that
+/// does not allow it (a dictation at work) an open panel closes and nothing opens.
+fn panel_clicked() {
+    if !draw::panel_allowed(&view()) {
+        return crate::keyterm_panel::close();
+    }
+    crate::keyterm_panel::toggle(window_rect());
+}
+
+/// The key-term panel from the menu ("Key terms…", the keyboard path, and the only one when the pill
+/// rests in the notification area): beside the pill when it shows, else at the menu's point.
+pub fn open_keyterm_panel(x: i32, y: i32) {
+    let at = if view() == View::Hidden { Rect::new(x - 1, y - 1, x + 1, y + 1) } else { window_rect() };
+    if !crate::keyterm_panel::is_open() {
+        crate::keyterm_panel::toggle(at);
+    }
+}
+
+/// A point on the pill (client pixels) and where a left press there goes.
+pub type PressPoint = (i32, i32, Press);
+
+/// For probes (item 571): where a left press on the pill goes, at the cancel control's centre, the
+/// name's, the style's and the first free point found scanning the pill (None where there is none).
+pub fn probe_press_points() -> Vec<(&'static str, Option<PressPoint>)> {
+    let (v, l) = (view(), current_layout());
+    let centre = |r: Rect| (r.width() > 0).then(|| ((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+    let at = |p: Option<(i32, i32)>| p.map(|(x, y)| (x, y, draw::press_at(&v, &l, x, y)));
+    let idle = matches!(v, View::Idle { .. });
+    let free = (0..40).flat_map(|i| (0..8).map(move |j| (l.w * (2 * i + 1) / 80, l.h * (2 * j + 1) / 16))).find(|(x, y)| draw::press_at(&v, &l, *x, *y) == Press::Free);
+    vec![("cancel", at(centre(l.cancel))), ("name", at(if idle { centre(l.name) } else { None })), ("style", at(if idle { centre(l.style) } else { None })), ("free", at(free))]
+}
+
+/// For probes: a click on the free area, as a press released inside the drag rectangle is.
+pub fn probe_free_click() {
+    panel_clicked();
+}
+
+/// For probes: the pill's window (screen pixels).
+pub fn probe_frame() -> Rect {
+    window_rect()
 }
 
 /// The window follows the pointer, by the offset the drag began with.
@@ -543,6 +611,7 @@ unsafe fn drag_to_cursor(hwnd: HWND) {
     let mut p: POINT = std::mem::zeroed();
     GetCursorPos(&mut p);
     SetWindowPos(hwnd, std::ptr::null_mut(), wx + p.x - cx, wy + p.y - cy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    crate::keyterm_panel::follow(window_rect());
 }
 
 /// The drag ended: the window fitted inside its monitor, the spot kept and reported.
@@ -560,6 +629,7 @@ unsafe fn end_drag(hwnd: HWND) {
     let (x, y) = fit_spot((r.left, r.top), w, h).unwrap_or((r.left, r.top));
     if (x, y) != (r.left, r.top) {
         SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        crate::keyterm_panel::follow(window_rect());
     }
     if let Ok(mut g) = SPOT.lock() {
         *g = Some((x, y));
@@ -673,6 +743,10 @@ pub fn show_view(v: View) {
     if v == View::Hidden {
         return hide();
     }
+    // A dictation at work never shares the screen with the key-term panel (its delivery must not land in it).
+    if !draw::panel_allowed(&v) {
+        crate::keyterm_panel::close();
+    }
     if let Some(n) = view_name(&v) {
         if let Ok(mut t) = TITLE.lock() {
             if *t != n {
@@ -725,6 +799,7 @@ fn place() {
         // keeps it there when anything (the menu's SetForegroundWindow) would raise it.
         let after = if BEHIND.load(Ordering::Relaxed) { HWND_BOTTOM } else { HWND_TOPMOST };
         SetWindowPos(h, after, x, y, l.w, l.h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        crate::keyterm_panel::follow(Rect::new(x, y, x + l.w, y + l.h));
         let rgn = CreateRoundRectRgn(0, 0, l.w + 1, l.h + 1, l.corner, l.corner);
         SetWindowRgn(h, rgn, 1);
         let e = EDIT.load(Ordering::Relaxed) as HWND;
@@ -769,6 +844,7 @@ pub fn hide() {
     if editing() {
         cancel_rename();
     }
+    crate::keyterm_panel::close();
     if let Ok(mut g) = VIEW.lock() {
         *g = View::Hidden;
     }

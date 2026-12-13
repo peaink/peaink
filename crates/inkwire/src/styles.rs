@@ -85,6 +85,11 @@ pub fn current_name(cfg: &Config) -> String {
 pub const MENU_RENAME: u32 = 90;
 /// "Settings folder…": the folder picker (folder_pick.rs).
 pub const MENU_SETTINGS_FOLDER: u32 = 91;
+/// "Key terms…": the key-term panel (item 571; dictation-win keyterm_panel.rs), the keyboard path to
+/// what a click on the pill's free area opens, and the only one while the pill rests in the
+/// notification area.
+pub const MENU_KEYTERMS: u32 = 92;
+pub const MENU_KEYTERMS_LABEL: &str = "Key terms…";
 pub const MENU_STYLE: u32 = 100;
 
 /// The pill's menu (a click on the style, a right click anywhere): the styles under a header
@@ -110,6 +115,7 @@ pub fn menu(cfg: &Config, name: &str, idle_key: impl Fn(u8) -> bool, now: &str) 
     items.push(MenuItem::Separator);
     items.push(MenuItem::Command { id: MENU_RENAME, label: dictation_core::display_name::RENAME_MENU.into(), checked: false });
     items.push(MenuItem::Command { id: MENU_SETTINGS_FOLDER, label: dictation_core::folders::MENU.into(), checked: false });
+    items.push(MenuItem::Command { id: MENU_KEYTERMS, label: MENU_KEYTERMS_LABEL.into(), checked: false });
     if !now.is_empty() {
         items.push(MenuItem::Separator);
         items.push(MenuItem::Header(now.to_string()));
@@ -185,7 +191,7 @@ mod tests {
         let (chips, stop, _) = recording_lines(&c, "Copilot");
         assert!(chips.is_empty() && stop.contains("Raw"));
         let m = menu(&c, "语音助手", |_| false, "");
-        assert_eq!(m, vec![MenuItem::Header("语音助手 · no polish.toml on this PC: dictations are delivered as spoken".into()), MenuItem::Separator, MenuItem::Command { id: MENU_RENAME, label: "Rename…".into(), checked: false }, MenuItem::Command { id: MENU_SETTINGS_FOLDER, label: "Settings folder…".into(), checked: false }]);
+        assert_eq!(m, vec![MenuItem::Header("语音助手 · no polish.toml on this PC: dictations are delivered as spoken".into()), MenuItem::Separator, MenuItem::Command { id: MENU_RENAME, label: "Rename…".into(), checked: false }, MenuItem::Command { id: MENU_SETTINGS_FOLDER, label: "Settings folder…".into(), checked: false }, MenuItem::Command { id: MENU_KEYTERMS, label: "Key terms…".into(), checked: false }]);
         std::fs::write(c.polish_path(), "schema = 1\ndefault_template = \"email\"\n[[template]]\nid = \"clean\"\nname = \"Clean\"\nprompt = \"Task: minimal cleanup of the words.\"\n[[template]]\nid = \"email\"\nname = \"Email\"\nprompt = \"Task: an email body from the words.\"\n[[model]]\nid = \"tf\"\nmodel = \"x\"\nlabel = \"terra fast\"\n").unwrap();
         let (chips, stop, hint) = recording_lines(&c, "Copilot");
         assert_eq!(chips, vec![("1 Clean".to_string(), false), ("2 Email".to_string(), true), ("0 Raw".to_string(), false)]);
@@ -201,7 +207,7 @@ mod tests {
         assert_eq!(m[1], MenuItem::Command { id: MENU_STYLE, label: "Clean\tCtrl+Alt+1".into(), checked: true });
         assert_eq!(m[2], MenuItem::Command { id: MENU_STYLE + 1, label: "Email".into(), checked: false });
         assert_eq!(m[3], MenuItem::Command { id: MENU_STYLE + 2, label: "Raw (no polish)".into(), checked: false });
-        assert_eq!(&m[4..], &[MenuItem::Separator, MenuItem::Command { id: MENU_RENAME, label: "Rename…".into(), checked: false }, MenuItem::Command { id: MENU_SETTINGS_FOLDER, label: "Settings folder…".into(), checked: false }, MenuItem::Separator, MenuItem::Header("Now: click".into())]);
+        assert_eq!(&m[4..], &[MenuItem::Separator, MenuItem::Command { id: MENU_RENAME, label: "Rename…".into(), checked: false }, MenuItem::Command { id: MENU_SETTINGS_FOLDER, label: "Settings folder…".into(), checked: false }, MenuItem::Command { id: MENU_KEYTERMS, label: "Key terms…".into(), checked: false }, MenuItem::Separator, MenuItem::Header("Now: click".into())]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
