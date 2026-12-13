@@ -251,8 +251,9 @@ fn usage(u: &str) -> i32 {
     64
 }
 
-/// `keyterms <verb> --file F...`: dictation-core's CLI. With no --file, this Mac's two files; the
-/// editing verbs change the person's own list unless --target names another.
+/// `keyterms <verb> [--file F...]`: dictation-core's CLI. With no --file, this Mac's keyterms as the
+/// app reads them (the built-in list, every file of the chain, this Mac's host overlay's `[keyterms]`
+/// table); the editing verbs change the person's own list unless --target names another.
 fn keyterms(args: &[String]) -> i32 {
     // `dictation keyterms open [--add TERM | --from-clipboard]`: the Keyterms view with the term
     // prefilled (one Cmd+S saves it); the "add the selected text" hotkey runs this.
@@ -275,21 +276,9 @@ fn keyterms(args: &[String]) -> i32 {
     if args.first().is_some_and(|v| v == "stats") {
         return crate::keyterms::stats(args.iter().any(|x| x == "--json"));
     }
-    let mut a = args.to_vec();
-    let files = crate::config::get().keyterm_files();
-    if !a.iter().any(|x| x == "--file") {
-        for f in &files {
-            a.push("--file".into());
-            a.push(f.display().to_string());
-        }
-    }
-    if a.first().is_some_and(|v| ["export", "write", "add", "remove"].contains(&v.as_str())) && !a.iter().any(|x| x == "--target") {
-        if let Some(own) = files.get(1) {
-            a.push("--target".into());
-            a.push(own.display().to_string());
-        }
-    }
-    core_cli(dictation_core::cli::keyterms(&a, &mut stdin_all))
+    // Without --file the chain is read as the app reads it (dictation-core layers::keyterm_lists).
+    let chain = crate::config::resolved(dictation_core::layers::Kind::Keyterms);
+    core_cli(dictation_core::cli::keyterms(args, Some(&chain), &mut stdin_all))
 }
 
 /// `dictation config path|check|effective|init|adopt` (dictation-core cli::config): the settings

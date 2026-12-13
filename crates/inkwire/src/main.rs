@@ -145,9 +145,9 @@ fn spec() -> serde_json::Value {
             {"name": "custom-spelling apply", "args": ["[--file <path>]"], "about": "print stdin with the custom spelling applied; hits as JSON lines on stderr"},
             {"name": "custom-spelling export|check|write", "args": ["[--file <path>]"], "about": "the Snippets app's Custom spelling view channel: export a JSON document with the file's digest; check or write one read from stdin (write refuses a changed file and renders the Mac's canonical TOML)"},
             {"name": "polish lint|styles|models", "args": ["[--file <path>]", "[--refresh]"], "about": "validate polish.toml (the fleet ships the Mac's file; install.ps1 runs lint on a bundle), print the polish styles as JSON: each style's number, id and name, the current one, the model, or (models) each model entry's configured name and the one sent, the newest of its family in the account's model list (fetched when due, or now with --refresh)"},
-            {"name": "keyterms lint|list", "args": ["[--file <path>]"], "about": "validate keyterms.toml (the 300 cap, duplicates, sound-alike twins) or list it as JSON; the Mac's command, run by dictation-core"},
+            {"name": "keyterms lint|list", "args": ["[--file <path>]"], "about": "validate the keyterms the app reads (the 300 cap, duplicates, sound-alike twins; lint refuses an unknown key the app would ignore) or list them as JSON: without --file the whole chain (built-in list, files, drop-ins, this computer's hosts/<computer>.toml [keyterms] table), with --file exactly those files; run by dictation-core"},
             {"name": "keyterms candidates|correct", "args": ["[--file <path>]"], "about": "read a transcript on stdin: the polish model's candidates as JSON, or the raw path's clear-winner correction (what each dictation gets here)"},
-            {"name": "keyterms export|write|add|remove", "args": ["[--file <path>]", "[--target <path>]", "[--term <text>]"], "about": "the Snippets app's Keyterms view channel; edits keyterms.toml in the state folder unless --target names another file"},
+            {"name": "keyterms export|write|add|remove", "args": ["[--file <path>]", "[--target <path>]", "[--term <text>]"], "about": "the Snippets app's Keyterms view channel; edits the settings folder's keyterms.toml unless --target names another file, the other lists read as the app reads them"},
             {"name": "config folder", "args": ["[show | set <dir> | reset]"], "about": "the app's settings-folder setting (settings-folder in the state folder; DICTATION_CONFIG_DIR wins over it): print the settings folder and who chose it, choose an existing folder (a git clone of your settings or a folder in a cloud drive), or go back to the default (the state folder). Takes effect at the next start; the pill menu's Settings folder… picks one and restarts. Exit 2 refused, 64 usage"},
             {"name": "commit", "args": ["--source NAME", "[--no-push]", "[--retries N]"], "about": "the person's own edits in the settings folder's git clone (a hand edit; Snippets.app calls it after its own commit) as one edit(<kinds>) commit with an Edited-By trailer, refused while any customization does not load, then pushed with pull --rebase (uncommitted edits stashed and put back) and retries. Exit 0, 2 a customization does not load, 64 usage, 75 committed not pushed yet, 78 not a clone of its own or a rebase under way"},
             {"name": "--config-dir DIR", "args": ["(before any command)"], "about": "the settings folder for this one run, as DICTATION_CONFIG_DIR (a bot's clone; no running app needed)"},
@@ -658,21 +658,15 @@ fn polish_cli(cfg: &Config, args: &[String]) -> i32 {
 
 fn keyterms_cli(cfg: &Config, args: &[String]) -> i32 {
     use std::io::{Read, Write};
-    let mut a = args.to_vec();
-    let path = cfg.keyterms_path().to_string_lossy().into_owned();
-    if !a.iter().any(|x| x == "--file") {
-        a.extend(["--file".into(), path.clone()]);
-    }
-    let editing = a.first().is_some_and(|v| ["export", "write", "add", "remove"].contains(&v.as_str()));
-    if editing && !a.iter().any(|x| x == "--target") {
-        a.extend(["--target".into(), path]);
-    }
+    let a = args.to_vec();
     // write reads stdin; a console there is refused at once (see custom_spelling_cli).
     if a.first().is_some_and(|v| v == "write" || v == "correct" || v == "candidates") && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         eprintln!("dictation keyterms {} reads its input from a pipe or file, and stdin is a console", a[0]);
         return 64;
     }
-    let out = dictation_core::cli::keyterms(&a, &mut || {
+    // Without --file the chain is read as the app reads it (dictation-core layers::keyterm_lists).
+    let chain = cfg.resolved(dictation_core::layers::Kind::Keyterms);
+    let out = dictation_core::cli::keyterms(&a, Some(&chain), &mut || {
         let mut b = Vec::new();
         std::io::stdin().read_to_end(&mut b).map(|_| b)
     });

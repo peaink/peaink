@@ -130,8 +130,8 @@ mod tests {
 /// The verbs [`keyterms`] runs.
 pub const KEYTERM_VERBS: [&str; 8] = ["lint", "list", "candidates", "correct", "export", "write", "add", "remove"];
 
-/// What `dictation keyterms` was asked: the files (common first; an absent file is an empty
-/// list), the thresholds, and the verb.
+/// What `dictation keyterms` was asked: the files given with `--file` (common first; an absent file
+/// is an empty list; none: the settings folder's chain), the thresholds, and the verb.
 pub struct KeytermArgs {
     pub verb: String,
     pub files: Vec<std::path::PathBuf>,
@@ -143,8 +143,9 @@ pub struct KeytermArgs {
 }
 
 /// Parses `<verb> [--file F]... [--target F] [--term T] [--kind name|email|term]
-/// [--candidate X] [--replace X] [--margin X]`.
-pub fn keyterm_args(args: &[String]) -> Result<KeytermArgs, String> {
+/// [--candidate X] [--replace X] [--margin X]`. `chain`: the caller has the settings folder's chain
+/// ([`crate::layers::resolve`]), which stands in for missing `--file` and `--target`.
+pub fn keyterm_args(args: &[String], chain: bool) -> Result<KeytermArgs, String> {
     let mut it = args.iter();
     let verb = it.next().cloned().ok_or("missing verb")?;
     if !KEYTERM_VERBS.contains(&verb.as_str()) {
@@ -166,15 +167,16 @@ pub fn keyterm_args(args: &[String]) -> Result<KeytermArgs, String> {
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
-    if let Some(t) = &a.target {
+    // An explicit list gets the target among its files; the chain already holds its own file.
+    if let Some(t) = a.target.as_ref().filter(|_| !a.files.is_empty() || !chain) {
         if !a.files.contains(t) {
             a.files.push(t.clone());
         }
     }
-    if a.files.is_empty() {
+    if a.files.is_empty() && !chain {
         return Err("give at least one --file (common first, then the person's own)".into());
     }
-    if ["export", "write", "add", "remove"].contains(&a.verb.as_str()) && a.target.is_none() {
+    if ["export", "write", "add", "remove"].contains(&a.verb.as_str()) && a.target.is_none() && !chain {
         return Err(format!("{} needs --target F (the file to change)", a.verb));
     }
     if ["add", "remove"].contains(&a.verb.as_str()) && a.term.as_deref().is_none_or(str::is_empty) {
@@ -183,44 +185,50 @@ pub fn keyterm_args(args: &[String]) -> Result<KeytermArgs, String> {
     Ok(a)
 }
 
-/// Loads and checks the lists one person uses together.
+/// Loads and checks the lists one person uses together, given as files (no built-in entries), read
+/// by the app's own layer rules ([`crate::layers::keyterm_lists`]).
 pub fn load_keyterms(files: &[std::path::PathBuf]) -> Result<Vec<crate::keyterms::Keyterm>, Vec<String>> {
-    load_keyterms_warned(files).map(|(l, _)| l)
+    crate::layers::keyterms(&crate::layers::Resolved::explicit(crate::layers::Kind::Keyterms, files.to_vec(), std::path::PathBuf::new())).map(|(l, _)| l)
 }
 
-/// As [`load_keyterms`], with the duplicate warnings (for lint).
-pub fn load_keyterms_warned(files: &[std::path::PathBuf]) -> Result<(Vec<crate::keyterms::Keyterm>, Vec<String>), Vec<String>> {
-    let mut lists = Vec::new();
-    let mut errors = Vec::new();
-    for f in files {
-        match std::fs::read_to_string(f) {
-            Ok(t) => match crate::keyterms::parse(&t) {
-                Ok(l) => lists.push((f.display().to_string(), l)),
-                Err(e) => errors.extend(e.into_iter().map(|m| format!("{}: {m}", f.display()))),
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => lists.push((f.display().to_string(), Vec::new())),
-            Err(e) => errors.push(format!("{}: {e}", f.display())),
+/// The layers a keyterms command reads: the settings folder's chain as the app reads it, or exactly
+/// the `--file` list (read by the same rules, a file under the chain's `hosts/` still an overlay).
+fn keyterm_chain(a: &KeytermArgs, chain: Option<&crate::layers::Resolved>) -> crate::layers::Resolved {
+    match chain {
+        Some(r) if a.files.is_empty() => r.clone(),
+        _ => {
+            let mut r = crate::layers::Resolved::explicit(crate::layers::Kind::Keyterms, a.files.clone(), chain.map(|r| r.dir.clone()).unwrap_or_default());
+            if let Some(t) = &a.target {
+                r.own_file = t.clone();
+            }
+            r
         }
     }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    crate::keyterms::union(&lists)
 }
 
 /// Runs `dictation keyterms <verb>`: lint and list read only the files; candidates and correct
-/// read the transcript from `stdin`.
-pub fn keyterms(args: &[String], stdin: &mut dyn FnMut() -> std::io::Result<Vec<u8>>) -> Output {
-    let a = match keyterm_args(args) {
+/// read the transcript from `stdin`. `chain` is the settings folder's keyterms
+/// ([`crate::layers::resolve`]): without `--file` every verb reads it as the app does (the built-in
+/// list, the files, their drop-ins, this computer's host overlay's `[keyterms]` table, the contacts
+/// and local files), and the editing verbs change its own file unless `--target` names another.
+pub fn keyterms(args: &[String], chain: Option<&crate::layers::Resolved>, stdin: &mut dyn FnMut() -> std::io::Result<Vec<u8>>) -> Output {
+    let a = match keyterm_args(args, chain.is_some()) {
         Ok(a) => a,
         Err(e) => return Output::line(64, String::new(), format!("{e}\n")),
     };
-    if let Some(target) = a.target.clone() {
-        if ["export", "write", "add", "remove"].contains(&a.verb.as_str()) {
-            return keyterm_edit(&a, &target, stdin);
-        }
+    let r = keyterm_chain(&a, chain);
+    if ["export", "write", "add", "remove"].contains(&a.verb.as_str()) {
+        // The person's own file unless --target names another (with --file too: those are the lists read).
+        let target = a.target.clone().or_else(|| chain.map(|c| c.own())).unwrap_or_else(|| r.own());
+        return keyterm_edit(&a, &r, &target, stdin);
     }
-    let (list, dup_warnings) = match load_keyterms_warned(&a.files) {
+    // lint is strict: an unknown key the app would ignore is an error here.
+    let loaded = crate::layers::keyterm_lists(&r, a.verb == "lint").and_then(|(lists, mut warnings)| {
+        let (list, mut dup) = crate::keyterms::union(&lists)?;
+        warnings.append(&mut dup);
+        Ok((list, warnings))
+    });
+    let (list, dup_warnings) = match loaded {
         Ok(l) => l,
         Err(e) => return Output::line(2, String::new(), e.iter().map(|m| format!("{m}\n")).collect()),
     };
@@ -261,13 +269,76 @@ mod keyterm_cli_tests {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let fp = f.display().to_string();
         let missing = dir.join("absent.toml").display().to_string();
-        let lint = keyterms(&args(&["lint", "--file", &missing, "--file", &fp]), &mut || Ok(vec![]));
+        let lint = keyterms(&args(&["lint", "--file", &missing, "--file", &fp]), None, &mut || Ok(vec![]));
         assert_eq!((lint.code, String::from_utf8_lossy(&lint.stdout).into_owned()), (0, "ok: 1 names and terms (cap 300), 0 email addresses (cap 1000)\n".into()));
-        let fixed = keyterms(&args(&["correct", "--file", &fp]), &mut || Ok(b"put it in Click House".to_vec()));
+        let fixed = keyterms(&args(&["correct", "--file", &fp]), None, &mut || Ok(b"put it in Click House".to_vec()));
         assert_eq!(String::from_utf8_lossy(&fixed.stdout), "put it in ClickHouse");
-        assert_eq!(keyterms(&args(&["nope", "--file", &fp]), &mut || Ok(vec![])).code, 64);
-        assert_eq!(keyterms(&args(&["lint"]), &mut || Ok(vec![])).code, 64);
+        assert_eq!(keyterms(&args(&["nope", "--file", &fp]), None, &mut || Ok(vec![])).code, 64);
+        assert_eq!(keyterms(&args(&["lint"]), None, &mut || Ok(vec![])).code, 64);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Item 565 (2026-12-13): a host overlay holding other customizations' tables (`[devices]`, the
+    /// DJI profile turned on per host) made lint and list refuse it ("unknown field `devices`") and
+    /// export and add skip its keyterms. Every verb now reads the chain as the app does.
+    #[test]
+    fn a_host_overlay_with_other_tables_gives_only_its_keyterms() {
+        use crate::layers::{self, FolderConfig, Kind};
+        let d = std::env::temp_dir().join(format!("kt-host-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("hosts")).unwrap();
+        std::fs::write(d.join("keyterms.toml"), "schema = 1\n[[keyterm]]\nterm = \"ClickHouse\"\n").unwrap();
+        let host = "[devices]\nschema = 1\n[[devices.device]]\nid = \"dji-mic-mini-2s\"\nenabled = true\n\n[snippets]\nschema = 1\n\n[keyterms]\nschema = 1\n[[keyterms.keyterm]]\nterm = \"Restate\"\nkind = \"term\"\n";
+        std::fs::write(d.join("hosts/box.toml"), host).unwrap();
+        let chain = layers::resolve(Kind::Keyterms, &d, &d, &FolderConfig::load_for(&d, Default::default(), "box").unwrap(), &|_| None);
+        let run = |v: &[&str], input: &str| {
+            let b = input.as_bytes().to_vec();
+            keyterms(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), Some(&chain), &mut || Ok(b.clone()))
+        };
+        let text = |o: &Output| (o.code, String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
+
+        let lint = text(&run(&["lint"], ""));
+        assert_eq!((lint.0, lint.1.as_str()), (0, "ok: 2 names and terms (cap 300), 0 email addresses (cap 1000)\n"), "{lint:?}");
+        let list: serde_json::Value = serde_json::from_slice(&run(&["list"], "").stdout).unwrap();
+        let terms: Vec<&str> = list["keyterms"].as_array().unwrap().iter().map(|k| k["term"].as_str().unwrap()).collect();
+        assert_eq!(terms, ["ClickHouse", "Restate"]);
+        assert_eq!(terms, layers::keyterms(&chain).unwrap().0.iter().map(|k| k.term.as_str()).collect::<Vec<_>>(), "list says what the app loads");
+        assert_eq!(run(&["correct"], "deploy it on re state").code, 0);
+
+        // The editor's channel sees the host's keyterms among the others and refuses a duplicate of one.
+        let export: serde_json::Value = serde_json::from_slice(&run(&["export"], "").stdout).unwrap();
+        assert_eq!(export["file"], d.join("keyterms.toml").display().to_string(), "the own file by default");
+        assert_eq!(export["others"][0]["term"], "Restate", "{export}");
+        assert_eq!(export["counts"]["names_terms"], 2);
+        let add: serde_json::Value = serde_json::from_slice(&run(&["add", "--term", "restate"], "").stdout).unwrap();
+        assert_eq!(add["already"]["term"], "Restate", "{add}");
+        assert_eq!(run(&["add", "--term", "Ada Example"], "").code, 0);
+        let own_real = std::fs::canonicalize(d.join("keyterms.toml")).unwrap().display().to_string();
+        let by_target: serde_json::Value = serde_json::from_slice(&run(&["export", "--target", &own_real], "").stdout).unwrap();
+        assert_eq!((by_target["keyterms"].as_array().unwrap().len(), by_target["others"].as_array().unwrap().len()), (2, 1), "--target alone keeps the chain, its own file not among the others: {by_target}");
+
+        // Given as --file, the host overlay is still read as one.
+        let own = d.join("keyterms.toml").display().to_string();
+        let explicit = d.join("hosts/box.toml").display().to_string();
+        assert_eq!(text(&run(&["lint", "--file", &own, "--file", &explicit], "")).0, 0);
+        let given: serde_json::Value = serde_json::from_slice(&run(&["export", "--file", &explicit], "").stdout).unwrap();
+        assert_eq!((given["file"].as_str(), given["others"][0]["term"].as_str()), (Some(own.as_str()), Some("Restate")), "--file without --target edits the chain's own file: {given}");
+
+        // An unknown key inside a keyterm entry: the app ignores it with a warning, lint refuses it.
+        std::fs::write(d.join("hosts/box.toml"), format!("{host}weight = 3\n")).unwrap();
+        let lint = text(&run(&["lint"], ""));
+        assert_eq!(lint.0, 2, "{lint:?}");
+        assert!(lint.2.contains("hosts/box.toml [keyterms]: unknown key `weight` in keyterm 1"), "{lint:?}");
+        assert_eq!(run(&["list"], "").code, 0, "list reads what the app reads");
+        std::fs::write(d.join("keyterms.toml"), "schema = 1\n[[keyterm]]\nterm = \"ClickHouse\"\nsounds = 1\n").unwrap();
+        assert!(text(&run(&["lint"], "")).2.contains("keyterms.toml: unknown key `sounds` in keyterm 1"), "the own file too");
+
+        // A broken other layer is an error for the editor, never silently left out.
+        std::fs::write(d.join("hosts/box.toml"), "[keyterms]\nschema = 1\n[[keyterms.keyterm]]\nterm = \"\"\n").unwrap();
+        std::fs::write(d.join("keyterms.toml"), "schema = 1\n").unwrap();
+        let export = run(&["export"], "");
+        assert_eq!(export.code, 2, "{}", String::from_utf8_lossy(&export.stdout));
+        std::fs::remove_dir_all(&d).ok();
     }
 }
 
@@ -293,22 +364,27 @@ fn read_target(target: &std::path::Path) -> Result<(Option<Vec<u8>>, Vec<crate::
     }
 }
 
-/// The other lists, each tagged with its file, for the editor and for the union check.
-fn others(a: &KeytermArgs, target: &std::path::Path) -> Vec<(String, Vec<crate::keyterms::Keyterm>)> {
-    a.files.iter().filter(|f| f.as_path() != target).filter_map(|f| {
-        let t = std::fs::read_to_string(f).ok()?;
-        crate::keyterms::parse(&t).ok().map(|l| (f.display().to_string(), l))
-    }).collect()
+/// The other lists, each tagged with its layer, for the editor and for the union check: every
+/// layer of `r` but the target's, read as the app reads them ([`crate::layers::keyterm_lists`]; a
+/// host overlay's `[keyterms]` table, never its other tables). A broken one is an error, never
+/// skipped (before item 565 one that did not parse alone was silently left out).
+fn others(r: &crate::layers::Resolved, target: &std::path::Path) -> Result<Vec<crate::layers::KeytermList>, Vec<String>> {
+    // The same file however it is spelled (the editor passes its real path: /var is /private/var).
+    let same = |origin: &str| origin == target.display().to_string() || std::fs::canonicalize(origin).ok().is_some_and(|o| std::fs::canonicalize(target).ok() == Some(o));
+    crate::layers::keyterm_lists(r, false).map(|(lists, _)| lists.into_iter().filter(|(origin, _)| !same(origin)).collect())
 }
 
 /// Validates `list` as the target's new content (with every other list) and writes it.
-fn save_keyterms(a: &KeytermArgs, target: &std::path::Path, old: Option<&[u8]>, list: Vec<crate::keyterms::Keyterm>) -> Output {
+fn save_keyterms(r: &crate::layers::Resolved, target: &std::path::Path, old: Option<&[u8]>, list: Vec<crate::keyterms::Keyterm>) -> Output {
     let header = old.map(|b| crate::keyterms::header_of(&String::from_utf8_lossy(b))).unwrap_or_else(|| "# keyterms.toml -- keyterms for contextual biasing (dictation-core src/keyterms.rs).\n".into());
     let text = crate::keyterms::render(&header, &list);
     if let Err(e) = crate::keyterms::parse(&text) {
         return Output::json(2, json!({ "ok": false, "errors": e }));
     }
-    let mut lists = others(a, target);
+    let mut lists = match others(r, target) {
+        Ok(l) => l,
+        Err(e) => return Output::json(2, json!({ "ok": false, "errors": e })),
+    };
     lists.push((target.display().to_string(), list.clone()));
     let warnings = match crate::keyterms::union(&lists) {
         Ok((_, w)) => w,
@@ -324,14 +400,17 @@ fn save_keyterms(a: &KeytermArgs, target: &std::path::Path, old: Option<&[u8]>, 
     Output::json(0, json!({ "ok": true, "changed": changed, "count": list.len(), "digest": custom_spelling::sha256_hex(text.as_bytes()), "warnings": warnings }))
 }
 
-fn keyterm_edit(a: &KeytermArgs, target: &std::path::Path, stdin: &mut dyn FnMut() -> std::io::Result<Vec<u8>>) -> Output {
+fn keyterm_edit(a: &KeytermArgs, r: &crate::layers::Resolved, target: &std::path::Path, stdin: &mut dyn FnMut() -> std::io::Result<Vec<u8>>) -> Output {
     let (old, list) = match read_target(target) {
         Ok(x) => x,
         Err(e) => return Output::json(2, json!({ "ok": false, "errors": [e] })),
     };
+    let other = match others(r, target) {
+        Ok(l) => l,
+        Err(e) => return Output::json(2, json!({ "ok": false, "errors": e })),
+    };
     match a.verb.as_str() {
         "export" => {
-            let other = others(a, target);
             let mut all = other.clone();
             all.push((target.display().to_string(), list.clone()));
             let (merged, warnings) = crate::keyterms::union(&all).unwrap_or_default();
@@ -354,18 +433,18 @@ fn keyterm_edit(a: &KeytermArgs, target: &std::path::Path, stdin: &mut dyn FnMut
             if doc.expect_digest != old.as_deref().map(custom_spelling::sha256_hex) {
                 return Output::json(2, json!({ "ok": false, "conflict": true, "errors": ["the file changed since it was loaded -- reload, then redo the edit"] }));
             }
-            save_keyterms(a, target, old.as_deref(), doc.keyterms)
+            save_keyterms(r, target, old.as_deref(), doc.keyterms)
         }
         "add" => {
             let term = a.term.clone().unwrap_or_default();
-            let mut all = others(a, target);
+            let mut all = other;
             all.push((target.display().to_string(), list.clone()));
             if let Some((f, k)) = all.iter().find_map(|(f, l)| l.iter().find(|k| crate::keyterms::same_term(&k.term, &term)).map(|k| (f.clone(), k.clone()))) {
                 return Output::json(0, json!({ "ok": true, "changed": false, "already": { "term": k.term, "file": f } }));
             }
             let mut next = list;
             next.push(crate::keyterms::Keyterm { kind: a.kind.unwrap_or_else(|| crate::keyterms::guess_kind(&term)), term });
-            save_keyterms(a, target, old.as_deref(), next)
+            save_keyterms(r, target, old.as_deref(), next)
         }
         _ => {
             let term = a.term.clone().unwrap_or_default();
@@ -374,7 +453,7 @@ fn keyterm_edit(a: &KeytermArgs, target: &std::path::Path, stdin: &mut dyn FnMut
             if next.len() == before {
                 return Output::json(3, json!({ "ok": false, "errors": [format!("{term:?} is not in {}", target.display())] }));
             }
-            save_keyterms(a, target, old.as_deref(), next)
+            save_keyterms(r, target, old.as_deref(), next)
         }
     }
 }
@@ -385,7 +464,7 @@ mod keyterm_edit_tests {
 
     fn run(args: &[&str], stdin: &str) -> (i32, serde_json::Value) {
         let b = stdin.as_bytes().to_vec();
-        let o = keyterms(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut || Ok(b.clone()));
+        let o = keyterms(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None, &mut || Ok(b.clone()));
         (o.code, serde_json::from_slice(&o.stdout).unwrap_or(serde_json::Value::Null))
     }
 

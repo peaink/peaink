@@ -80,7 +80,7 @@ fn spec() -> serde_json::Value {
             {"name": "gpt-dictate logout", "about": "remove this computer's ChatGPT sign-in from every place it may be kept (the Secret Service under each name, the 0600 file), under the store's lock; JSON {ok, from}; exit 0 also when there was none (the GNOME installer's --purge runs it)"},
             {"name": "signin start|finish", "about": "the device code in two steps (relayed sign-ins)"},
             {"name": "custom-spelling lint|apply|export|check|write", "args": ["[--file F]"], "about": "the shared custom spelling verbs, over custom-spelling.toml in ~/.config/dictation"},
-            {"name": "keyterms …", "about": "the shared keyterms verbs, over keyterms.toml in the same folder"},
+            {"name": "keyterms …", "about": "the shared keyterms verbs, over the settings folder's keyterms as the app reads them (with --file, exactly those files)"},
             {"name": "config folder", "args": ["[show | set <dir> | reset]"], "about": "the app's settings-folder setting (~/.local/state/dictation/settings-folder; DICTATION_CONFIG_DIR wins over it): print the settings folder and who chose it, choose an existing folder (a git clone of your settings or a folder in a cloud drive), or go back to ~/.config/dictation. Takes effect at the next start; the pill menu's 设置文件夹… picks one and restarts the pill. Exit 2 refused, 64 usage"},
             {"name": "commit", "args": ["--source NAME", "[--no-push]", "[--retries N]"], "about": "the person's own edits in the settings folder's git clone (a hand edit; Snippets.app calls it after its own commit) as one edit(<kinds>) commit with an Edited-By trailer, refused while any customization does not load, then pushed with pull --rebase (uncommitted edits stashed and put back) and retries. Exit 0, 2 a customization does not load, 64 usage, 75 committed not pushed yet, 78 not a clone of its own or a rebase under way"},
             {"name": "--config-dir DIR", "args": ["(before any command)"], "about": "the settings folder for this one run, as DICTATION_CONFIG_DIR (a bot's clone; no running app needed)"},
@@ -179,15 +179,9 @@ pub fn main(mut args: Vec<String>) -> i32 {
         "commit" => return shared_cli(|_| engine::commit_cli(&p, &args[1..]), false),
         "pick-folder" => return pick_folder(args.get(1).map(String::as_str)),
         "keyterms" => {
-            let mut a = args[1..].to_vec();
-            let path = p.inkwire_conf.join("keyterms.toml").to_string_lossy().into_owned();
-            if !has(&a, "--file") {
-                a.extend(["--file".into(), path.clone()]);
-            }
-            if a.first().is_some_and(|v| ["export", "write", "add", "remove"].contains(&v.as_str())) && !has(&a, "--target") {
-                a.extend(["--target".into(), path]);
-            }
-            return shared_cli(|read| dictation_core::cli::keyterms(&a, read), false);
+            // Without --file the chain is read as the app reads it (dictation-core layers::keyterm_lists).
+            let chain = engine::resolved(&p, dictation_core::layers::Kind::Keyterms);
+            return shared_cli(|read| dictation_core::cli::keyterms(&args[1..], Some(&chain), read), false);
         }
         _ => {}
     }
