@@ -19,6 +19,8 @@ audio-cpal = ["dep:cpal"]
 dictation-core = { path = "../core" }
 # The rename field moves its caret by visible character, as the core counts a name (UAX #29).
 unicode-segmentation = "1"
+# The key-term panel's probe answers and the pill's opening line (item 572); platform-free, so tested on any host.
+serde_json = "1"
 
 # D-Bus (the Secret Service, notifications, the GNOME portal and the Shell extension's service): zbus 6's `core`, the
 # messages, their encoding and the authentication commands with no connection or runtime ("for programs that do their
@@ -29,7 +31,6 @@ unicode-segmentation = "1"
 zbus = { version = "6.6", default-features = false, features = ["core"] }
 serde = "1"
 libc = "0.2"
-serde_json = "1"
 # HTTP with rustls and bundled roots: nothing from the system but libc (the speech endpoint
 # and ChatGPT); proxies off, as the Python client's curl --noproxy '*'.
 # The cryptography is named, not taken from ureq's `rustls` feature: *ring* (src/http.rs `crypto`). ureq 3.6.0's

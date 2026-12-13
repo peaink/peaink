@@ -40,6 +40,9 @@ pub mod menu;
 #[cfg(target_os = "linux")]
 pub mod sni;
 pub mod name_field;
+pub mod keyterm_panel;
+#[cfg(target_os = "linux")]
+pub mod keyterm_panel_window;
 #[cfg(target_os = "linux")]
 pub mod pill;
 #[cfg(target_os = "linux")]

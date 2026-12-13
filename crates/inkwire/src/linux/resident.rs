@@ -163,6 +163,22 @@ pub struct Resident {
     tray: Option<dictation_linux::sni::Item>,
     tray_rx: Option<mpsc::Receiver<dictation_linux::sni::Event>>,
     tray_host: bool,
+    /// The key-term panel's helper while it is open (item 572): its input, its pid and a pidfd that
+    /// becomes readable when it exits (polled; no thread). Nothing of it is held once it is reaped.
+    panel: Option<PanelChild>,
+}
+
+/// The key-term panel's helper process (`<seat> --keyterms-panel`, dictation-linux `keyterm_panel_window`).
+struct PanelChild {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    /// Readable once the helper has exited; -1 where the kernel has no pidfd_open (before 5.3, or an emulator such
+    /// as Rosetta): then the pill looks every 250 ms while the helper is there (`wait`).
+    pidfd: RawFd,
+    /// The pill's place and size the panel was last told.
+    frame: (i32, i32, i32, i32),
+    /// `close` was sent.
+    closing: bool,
 }
 
 /// How the resident meets the desktop.
@@ -415,6 +431,7 @@ impl Resident {
             placement,
             placement_problem,
             tray_host: tray.is_some(),
+            panel: None,
             tray_rx: tray.as_ref().map(|_| tray_rx),
             tray,
             p,
@@ -472,6 +489,7 @@ impl Resident {
             pl.tooltip_text = tooltip;
             pl.name_tip = words::RENAME_HINT.into();
             pl.chip_tip = words::CHIP_HINT.into();
+            pl.terms_tip = words::TERMS_HINT.into();
             pl.set_title(x, &self.name);
             pl.show(x, &mut self.fonts, idle);
         }
@@ -539,10 +557,19 @@ impl Resident {
         if let Some(h) = &self.hotplug {
             base.push(h.fd);
         }
+        // The panel's helper: its pidfd wakes the loop when it exits; without one (no pidfd_open: an old kernel, or
+        // an emulator), it is looked for every 250 ms while it is there, and never once it is gone.
+        self.reap_panel();
+        let panel_fd = self.panel.as_ref().map(|c| c.pidfd).filter(|fd| *fd >= 0);
+        let panel_poll = self.panel.as_ref().is_some_and(|c| c.pidfd < 0);
+        base.extend(panel_fd);
         let first_key = base.len();
         base.extend(self.reader.fds());
         let mut fds: Vec<libc::pollfd> = base.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
-        let timeout = self.timers.iter().map(|(t, _)| t.saturating_duration_since(Instant::now())).min().map(|d| d.as_millis().min(i32::MAX as u128) as i32 + 1).unwrap_or(-1);
+        let mut timeout = self.timers.iter().map(|(t, _)| t.saturating_duration_since(Instant::now())).min().map(|d| d.as_millis().min(i32::MAX as u128) as i32 + 1).unwrap_or(-1);
+        if panel_poll && !(0..=250).contains(&timeout) {
+            timeout = 250;
+        }
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
         if n <= 0 {
             return;
@@ -575,6 +602,8 @@ impl Resident {
                         control::reply(&s, &r);
                     }
                 }
+            } else if Some(f.fd) == panel_fd {
+                self.reap_panel();
             } else if self.hotplug.as_ref().is_some_and(|h| h.fd == f.fd) {
                 let ch = self.hotplug.as_ref().unwrap().drain();
                 if ch.input && self.gnome.is_none() {
@@ -595,6 +624,8 @@ impl Resident {
 
     fn shutdown(&mut self) {
         log("pill exiting");
+        // The panel sees its input end too, and closes after a commit in flight.
+        self.close_panel("the pill exits");
         if let Some(r) = self.rec.take() {
             let path = r.path.clone();
             let _ = r.stop();
@@ -1038,9 +1069,19 @@ impl Resident {
             }
             log("rename: ended by another view, not saved");
         }
+        // A dictation (recording, transcribing, polishing) or the rename field closes the key-term panel: a
+        // delivery never waits on it, and its grab never meets theirs.
+        if !matches!(v, View::Idle { .. } | View::Done { .. } | View::Failed { .. }) {
+            self.close_panel(match v {
+                View::Recording { .. } => "a dictation starts",
+                View::Busy { .. } => "a dictation is transcribed",
+                _ => "the rename field opens",
+            });
+        }
         if let (Some(x), Some(pl)) = (self.x.as_mut(), self.pill.as_mut()) {
             pl.show(x, &mut self.fonts, v.clone());
         }
+        self.follow_panel();
         if self.view.as_ref().map(std::mem::discriminant) != Some(std::mem::discriminant(&v)) {
             // A failure's reason, never a transcript (done shows the text).
             let why = if matches!(self.state, "failed" | "refused") { self.message.chars().take(60).collect::<String>() } else { String::new() };
@@ -1055,6 +1096,9 @@ impl Resident {
     /// shows the tray item; everywhere else always.
     fn sync_shown(&mut self) {
         let hide = self.tray.is_some() && self.tray_host && matches!(self.view, Some(View::Idle { .. }) | None);
+        if hide {
+            self.close_panel("the pill hides");
+        }
         if let (Some(x), Some(pl)) = (self.x.as_mut(), self.pill.as_mut()) {
             if hide {
                 pl.unmap(x);
@@ -1401,10 +1445,105 @@ impl Resident {
                 save_state(&self.p, &[(dictation_core::pill_spot::KEY, o.remove(dictation_core::pill_spot::KEY).unwrap_or_default()), ("pill_cx", Value::Null), ("pill_top", Value::Null)]);
             }
             Some(PillEvent::Menu { x: mx, y: my, time, styles }) => self.menu(mx, my, time, styles),
+            Some(PillEvent::Panel { time }) => self.toggle_panel(time),
             Some(PillEvent::Rename { time }) => self.begin_rename(time),
             Some(PillEvent::ClickOutside) => self.end_rename(true, "a click outside"),
             Some(PillEvent::RenameButton { save }) => self.end_rename(save, if save { "the ✓ button" } else { "the ✕ button" }),
             None => {}
+        }
+        self.follow_panel();
+    }
+
+    // ── The key-term panel (item 572) ─────────────────────────────────────────────────
+
+    /// A click on the idle strip's free area: the panel opens beneath the pill in a helper process, or
+    /// closes when it is open. Only between dictations (idle, done, failed), never while renaming.
+    fn toggle_panel(&mut self, time: u32) {
+        self.reap_panel();
+        if self.panel.is_some() {
+            return self.close_panel("a second click");
+        }
+        if !matches!(self.state, "idle" | "done" | "failed") || self.editing.is_some() || self.refused {
+            return;
+        }
+        let Some(frame) = self.pill.as_ref().filter(|p| p.is_mapped()).map(|p| p.frame()) else { return };
+        let Ok(exe) = std::env::current_exe() else { return log("[keyterm-panel] no path to this binary") };
+        let spawned = std::process::Command::new(&exe).arg("--keyterms-panel").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) => return log(&format!("[keyterm-panel] the helper did not start: {e}")),
+        };
+        let spec = dictation_linux::keyterm_panel::Spec { x: frame.0, top: frame.1, w: frame.2, h: frame.3, time };
+        let mut stdin = child.stdin.take();
+        if let Some(s) = &stdin {
+            // Never blocks the pill: a helper that stops reading loses a `frame` line, not the pill's loop.
+            use std::os::fd::AsRawFd;
+            let fd = s.as_raw_fd();
+            unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK) };
+        }
+        let wrote = stdin.as_mut().is_some_and(|s| {
+            use std::io::Write;
+            s.write_all(format!("{}\n", spec.line()).as_bytes()).and_then(|_| s.flush()).is_ok()
+        });
+        if !wrote {
+            let _ = child.kill();
+            let _ = child.wait();
+            return log("[keyterm-panel] the helper did not take its input");
+        }
+        // SAFETY: pidfd_open(2) on our own child's pid; the fd is ours and closed in reap_panel.
+        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) } as RawFd;
+        log(&format!("[keyterm-panel] open (pid {}){}", child.id(), if pidfd < 0 { "; no pidfd_open here: looked for every 250 ms while it is open" } else { "" }));
+        self.panel = Some(PanelChild { child, stdin, pidfd, frame, closing: false });
+    }
+
+    /// Asks the panel to close (it saves an edit in a cell, waits for a commit in flight, exits).
+    fn close_panel(&mut self, why: &str) {
+        let Some(c) = self.panel.as_mut() else { return };
+        if c.closing {
+            return;
+        }
+        c.closing = true;
+        log(&format!("[keyterm-panel] close: {why}"));
+        if let Some(mut s) = c.stdin.take() {
+            use std::io::Write;
+            let _ = s.write_all(b"close\n");
+            // Dropped: its end of the pipe closes, so even a helper that missed the line sees the end.
+        }
+        self.reap_panel();
+    }
+
+    /// The helper has exited: reaped, its descriptors closed, nothing kept.
+    fn reap_panel(&mut self) {
+        let Some(c) = self.panel.as_mut() else { return };
+        match c.child.try_wait() {
+            Ok(Some(status)) => {
+                let pidfd = c.pidfd;
+                if pidfd >= 0 {
+                    unsafe { libc::close(pidfd) };
+                }
+                self.panel = None;
+                log(&format!("[keyterm-panel] closed ({status})"));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if c.pidfd >= 0 {
+                    unsafe { libc::close(c.pidfd) };
+                }
+                self.panel = None;
+                log(&format!("[keyterm-panel] lost the helper: {e}"));
+            }
+        }
+    }
+
+    /// The pill moved or changed size: the panel follows.
+    fn follow_panel(&mut self) {
+        let Some(frame) = self.pill.as_ref().map(|p| p.frame()) else { return };
+        let Some(c) = self.panel.as_mut().filter(|c| !c.closing && c.frame != frame) else { return };
+        c.frame = frame;
+        let line = dictation_linux::keyterm_panel::Spec { x: frame.0, top: frame.1, w: frame.2, h: frame.3, time: 0 }.frame_line();
+        if let Some(s) = c.stdin.as_mut() {
+            use std::io::Write;
+            let _ = s.write_all(format!("{line}\n").as_bytes());
         }
     }
 
@@ -1441,6 +1580,7 @@ impl Resident {
     /// The menu at the pointer; `styles_only` (a click on the style chip) lists just the styles,
     /// the chip's one job.
     fn menu(&mut self, at_x: i16, at_y: i16, time: u32, styles_only: bool) {
+        self.close_panel("the menu opens");
         const START: u32 = 1;
         const STOP_POLISHED: u32 = 2;
         const STOP_RAW: u32 = 3;
@@ -1452,6 +1592,7 @@ impl Resident {
         const RAW_STYLE: u32 = 9;
         const RENAME: u32 = 10;
         const SETTINGS_FOLDER: u32 = 11;
+        const KEYTERMS: u32 = 12;
         const TEMPLATE: u32 = 100;
         const REDO: u32 = 200;
         let (k1, k2) = (key_name(self.cfg.polished_key), key_name(self.cfg.raw_key));
@@ -1504,6 +1645,8 @@ impl Resident {
             items.push(Item::Separator);
             items.push(Item::action(words::RENAME_MENU, RENAME, !busy && !recording));
             items.push(Item::action(words::SETTINGS_FOLDER_MENU, SETTINGS_FOLDER, !busy && !recording));
+            let shown = self.pill.as_ref().is_some_and(|p| p.is_mapped());
+            items.push(Item::action(words::KEYTERMS_MENU, KEYTERMS, !busy && !recording && shown));
             if self.p.seat.guide.is_some() {
                 items.push(Item::action("使用说明", GUIDE, true));
             }
@@ -1538,6 +1681,7 @@ impl Resident {
             Some(QUIT) => self.quit = true,
             Some(RENAME) => self.begin_rename(x11rb_current_time()),
             Some(SETTINGS_FOLDER) => self.choose_settings_folder(),
+            Some(KEYTERMS) => self.toggle_panel(x11rb_current_time()),
             Some(REDO_RAW) => {
                 self.reprocess("raw", Duration::from_millis(350));
             }
@@ -1739,7 +1883,7 @@ impl Resident {
         json!({
             "state": self.state, "message": self.message.chars().take(200).collect::<String>(), "template": self.template, "mode": self.mode,
             "version": crate::VERSION, "api": self.api, "keyboards": self.reader.names(), "templates": self.templates.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
-            "has_last": self.last_raw().is_some(), "name": self.name, "settings_folder": self.p.inkwire_conf.display().to_string(), "renaming": self.editing.is_some(), "has_failed_clip": self.p.failed_wav.exists(),
+            "has_last": self.last_raw().is_some(), "name": self.name, "settings_folder": self.p.inkwire_conf.display().to_string(), "renaming": self.editing.is_some(), "keyterm_panel": self.panel.as_ref().map(|c| c.child.id()), "has_failed_clip": self.p.failed_wav.exists(),
             "engine": match self.kind { EngineKind::Endpoint => "endpoint", EngineKind::ChatGpt => "chatgpt" }, "audio": format!("{:?}", self.backend), "rust": true, "counters": sys::self_counters(),
             // The pill's cancel control on the screen while it shows (tests click it as a person would).
             "cancel_at": self.cancel_point(),
@@ -1786,6 +1930,11 @@ impl Resident {
             "rename" => {
                 self.begin_rename(x11rb_current_time());
                 if self.editing.is_some() { "ok".into() } else { "busy".into() }
+            }
+            // The key-term panel from the socket (tests), as the menu's 关键词… and a click on the key-terms mark open it.
+            "keyterms" => {
+                self.toggle_panel(x11rb_current_time());
+                if self.panel.as_ref().is_some_and(|c| !c.closing) { "ok".into() } else { "closed".into() }
             }
             "quit" => {
                 self.set_timer(Timer::Quit, Duration::from_millis(100));

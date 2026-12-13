@@ -2,7 +2,8 @@
 //! pill_shot -- OUT_DIR`. Each view goes through the pill's own layout and drawing
 //! (`pill::layout_view`, `pill::render_view`, the same fonts), so the files are what the pill shows
 //! on a Linux desktop; written as PNG. Used for the polish styles' screenshots
-//! (2026-11-29) and the input's own line (`linux-recording-input-*`, the same day).
+//! (2026-11-29) and the input's own line (`linux-recording-input-*`, the same day), and the key-term panel
+//! (`linux-keyterm-panel*`, item 572: its own drawing, `keyterm_panel_window::render`, on synthetic lists).
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -41,6 +42,7 @@ fn main() {
     let mut all: Vec<(String, View, Hot)> = views.iter().map(|(n, v)| (n.to_string(), v.clone(), Hot::None)).collect();
     all.push(("linux-idle-hover-name".into(), View::Idle { name: dictation_core::brand::DISPLAY_NAME.into(), chip: "结构化".into() }, Hot::Name));
     all.push(("linux-idle-hover-chip".into(), View::Idle { name: dictation_core::brand::DISPLAY_NAME.into(), chip: "结构化".into() }, Hot::Chip));
+    all.push(("linux-idle-hover-terms".into(), View::Idle { name: dictation_core::brand::DISPLAY_NAME.into(), chip: "结构化".into() }, Hot::Terms));
     for (name, v, hot) in all {
         let (w, h) = layout_view(&v, &mut fonts);
         let (w, h) = (w.ceil() as usize, h.ceil() as usize);
@@ -49,6 +51,53 @@ fn main() {
         std::fs::write(&f, cv.png()).expect("write");
         println!("{} {w}x{h}", f.display());
     }
+    keyterm_panel_shots(&out, &mut fonts);
+}
+
+/// The key-term panel (item 572) on synthetic lists in a scratch folder: as it opens, a term being edited with the
+/// kind choices of another open, and a full list asking which term to drop.
+#[cfg(target_os = "linux")]
+fn keyterm_panel_shots(out: &std::path::Path, fonts: &mut dictation_linux::draw::Fonts) {
+    use dictation_core::keyterm_panel::Session;
+    use dictation_core::layers::{resolve, FolderConfig, Kind};
+    use dictation_linux::keyterm_panel::Model;
+    use dictation_linux::keyterm_panel_window::render;
+    let d = std::env::temp_dir().join(format!("pill-shot-keyterms-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("scratch folder");
+    let entries = |terms: &[(&str, &str)]| terms.iter().fold(String::from("schema = 1\n"), |s, (t, k)| s + &format!("[[keyterm]]\nterm = {t:?}\nkind = {k:?}\n"));
+    let _ = std::fs::write(d.join("keyterms-common.toml"), entries(&[("Inkwire", "term"), ("ClickHouse", "term"), ("Tailscale", "term"), ("PipeWire", "term")]));
+    let _ = std::fs::write(d.join("keyterms.toml"), entries(&[("Brotli", "term"), ("Jane Doe", "name"), ("jane.doe@example.com", "email")]));
+    let _ = std::fs::write(d.join("keyterms-contacts.toml"), entries(&[("Sam Sample", "name"), ("Wen Example", "name")]));
+    let model = || {
+        let mut cfg = FolderConfig::default();
+        cfg.builtin.insert(Kind::Keyterms, false);
+        Model::new(Session::new(resolve(Kind::Keyterms, &d, &d, &cfg, &|_| None), Box::new(|_| 0)), 480.0)
+    };
+    let shot = |name: &str, m: &Model, fonts: &mut dictation_linux::draw::Fonts| {
+        let f = out.join(format!("{name}.png"));
+        std::fs::write(&f, render(m, fonts).png()).expect("write");
+        println!("{} {}x{}", f.display(), m.lay.w, m.lay.h);
+    };
+    let mut m = model();
+    shot("linux-keyterm-panel", &m, fonts);
+    let v = m.s.view_row("Tailscale").unwrap_or(0);
+    m.begin_edit(v);
+    let _ = m.paste("Tailnet");
+    shot("linux-keyterm-panel-editing", &m, fonts);
+    let _ = m.escape();
+    m.choices = m.s.view_row("Brotli");
+    shot("linux-keyterm-panel-kind-choices", &m, fonts);
+    let mut own = String::from("schema = 1\n");
+    for i in 0..(dictation_core::keyterms::MAX_KEYTERMS - 6) {
+        own.push_str(&format!("[[keyterm]]\nterm = \"Filler{i:03}\"\nkind = \"term\"\n"));
+    }
+    let _ = std::fs::write(d.join("keyterms.toml"), own);
+    let mut m = model();
+    let _ = m.paste("Zstd");
+    let _ = m.add_from_field();
+    shot("linux-keyterm-panel-full", &m, fonts);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[cfg(not(target_os = "linux"))]
