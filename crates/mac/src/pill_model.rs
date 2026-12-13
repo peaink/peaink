@@ -534,8 +534,25 @@ pub fn verdicts(ticks: impl IntoIterator<Item = f32>, yes: char, no: char) -> (S
     (out.into_iter().collect(), tr)
 }
 
+/// How far the pointer may move between a press on the pill and its release for the press to be a
+/// click (the key-term panel, item 567), not a drag (moving the pill).
+pub const DRAG_SLOP: f64 = 3.0;
+
+/// Whether the pointer at `now` has left the press at `start` far enough to be a drag.
+pub fn is_drag(start: (f64, f64), now: (f64, f64)) -> bool {
+    (now.0 - start.0).abs() > DRAG_SLOP || (now.1 - start.1).abs() > DRAG_SLOP
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_press_is_a_drag_only_past_the_slop() {
+        assert!(!super::is_drag((10.0, 10.0), (10.0, 10.0)));
+        assert!(!super::is_drag((10.0, 10.0), (13.0, 7.0)), "3 points either way is still a click");
+        assert!(super::is_drag((10.0, 10.0), (13.5, 10.0)));
+        assert!(super::is_drag((10.0, 10.0), (10.0, 6.0)));
+    }
+
     use super::*;
 
     #[test]

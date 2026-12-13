@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# test-keyterm-panel -- the key-term panel under the pill (item 567), through the shipped binary.
+#
+# WHAT IS UNDER TEST (scratch settings folders only; never the person's, never the live bridge)
+#   1. Click routing (`--probe-pill-click-routes`, the pill's one hit test): on the idle pill the name renames, a chip
+#      opens its menu, the free area is free; on the recording pill the cancel control cancels and the name renames.
+#      A free click on the idle pill opens the panel (a helper process) and a second closes it; a click just after a
+#      close does not reopen it; a dictation start closes it; a free click on the recording pill opens nothing; the
+#      pill's own process holds no more memory after the panel closed than before it opened (CLOSE_SLACK_KIB).
+#   2. The panel itself (`dictation --keyterms-panel` with DICTATION_KEYTERM_PANEL_PROBE=1: shown, never key, test
+#      commands on stdin acting through the same functions a click or a key does, its state as JSON lines):
+#      every keyterm of the common, own and contacts lists with its list; add, change in place (term, kind),
+#      remove, each written at once and committed with `Edited-By: keyterm-panel` and pushed to a bare upstream;
+#      contacts read-only; a duplicate refused; sorting; a full list asks which term to drop, Cancel leaves the
+#      lists as they were, Drop and add replaces in one save; Esc (cancel) closes; the open panel's footprint
+#      under OPEN_MAX_KIB.
+# Run: bash tool/test-keyterm-panel.sh
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/tool/lib/inkwire-bin.sh"
+. "$ROOT/tool/lib/test-scratch.sh" # the binary writes only into this run's scratch folders, never the live bridge's
+inkwire_bin_resolve "$ROOT" || exit 1
+
+# The bounds (INVENTED-FALLBACK-OK: test thresholds, not display values): the pill's process after a close within
+# CLOSE_SLACK_KIB of before; the open panel's helper under OPEN_MAX_KIB (measured 19 MB, 2026-12-12).
+CLOSE_SLACK_KIB="${CLOSE_SLACK_KIB:-512}"
+OPEN_MAX_KIB="${OPEN_MAX_KIB:-40960}"
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+PASS=0; FAIL=0
+pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; }
+check() { if [ "$1" = true ]; then pass "$2"; else fail "$2 (${3:-})"; fi; }
+G() { git -c user.name=fixture -c user.email=fixture@example.com -c core.hooksPath=/dev/null "$@"; }
+
+# The main screen's height (points): this suite's pill and panel stay in its bottom-left corner, clear of the top-centre
+# pill the other on-screen suites (test-cancel, test-display-name) show while moon runs them beside this one.
+SCREEN_H="$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.frame.size.height' 2>/dev/null || echo 900)"
+SCREEN_H="${SCREEN_H%%.*}"
+
+# A settings folder of synthetic lists, a git clone of its own with a bare upstream.
+setup() {
+  local d="$1"
+  mkdir -p "$d/cfg" "$d/state" "$d/local" "$d/pill"
+  # The pill's remembered spot (dictation-core pill_spot: y down from the screen's top), near the bottom-left corner.
+  printf '{"pill_spot": {"x": 24, "top": %s}}\n' "$((SCREEN_H - 160))" > "$d/pill/state.json"
+  printf '[builtin]\nkeyterms = false\n' > "$d/cfg/config.toml"
+  printf 'schema = 1\n[[keyterm]]\nterm = "Inkwire"\nkind = "term"\n[[keyterm]]\nterm = "ClickHouse"\nkind = "term"\n' > "$d/cfg/keyterms-common.toml"
+  printf '# mine, synthetic\nschema = 1\n[[keyterm]]\nterm = "Tailscale"\nkind = "term"\n' > "$d/cfg/keyterms.toml"
+  printf 'schema = 1\n[[keyterm]]\nterm = "Odalys Fairweather"\nkind = "name"\n[[keyterm]]\nterm = "o.fairweather@example.com"\nkind = "email"\n' > "$d/cfg/keyterms-contacts.toml"
+  printf 'keyterms-contacts.toml\n' > "$d/cfg/.gitignore"
+  G init -q --bare "$d/upstream.git"
+  G -C "$d/cfg" init -q -b main
+  G -C "$d/cfg" add -A && G -C "$d/cfg" commit -qm init
+  G -C "$d/cfg" remote add origin "$d/upstream.git" && G -C "$d/cfg" push -q -u origin main
+}
+# envs DIR: the scratch environment of one settings folder, into the array ENVS.
+envs() { ENVS=("DICTATION_CONFIG_DIR=$1/cfg" "DICTATION_STATE_DIR=$1/state" "DICTATION_LOCAL_STATE_DIR=$1/local" "DICTATION_LOG_PATH=$1/log" "DICTATION_GPT_PILL_STATE=$1/pill/state.json" "DICTATION_CUES=off" "GIT_CONFIG_GLOBAL=/dev/null"); }
+
+echo "== 1. click routing on the pill"
+setup "$W/a"
+envs "$W/a"; env "${ENVS[@]}" "$BIN" --probe-pill-click-routes > "$W/routes.out" 2> "$W/routes.err" || true
+r() { awk -v k="$1" 'index($0, k) && !n { print; n = 1 }' "$W/routes.out"; }
+# ends LINE SUFFIX: true when the line ends with SUFFIX.
+ends() { [[ $1 == *"$2" ]] && echo true || echo false; }
+check "$(ends "$(r 'idle name')" ': Rename')" "idle: the name renames" "$(r 'idle name')"
+check "$(ends "$(r 'idle chip')" ': Chip')" "idle: a chip opens its menu" "$(r 'idle chip')"
+check "$(ends "$(r 'idle free')" ': Free')" "idle: the free area is free" "$(r 'idle free')"
+check "$(ends "$(r 'recording cancel')" ': Cancel')" "recording: the × cancels" "$(r 'recording cancel')"
+check "$(ends "$(r 'recording name')" ': Rename')" "recording: the name renames" "$(r 'recording name')"
+check "$(ends "$(r 'idle free click')" 'open true')" "a free click opens the panel" "$(r 'idle free click')"
+check "$(ends "$(r 'second free click')" 'open false')" "a second click closes it" "$(r 'second free click')"
+check "$(ends "$(r 'right after the close')" 'open false')" "a click just after a close does not reopen it" "$(r 'right after the close')"
+check "$(ends "$(r '0.7 s after')" 'open true')" "a later click opens it again" "$(r '0.7 s after')"
+check "$(ends "$(r 'a dictation starts')" 'open false')" "a dictation start closes it" "$(r 'a dictation starts')"
+check "$(ends "$(r 'recording free click')" 'open false')" "a free click while recording opens nothing" "$(r 'recording free click')"
+read -r fb fa <<<"$(r 'footprint of this process' | sed -E 's/.*before the panel ([0-9]+) KiB, after it closed ([0-9]+) KiB/\1 \2/')"
+check "$([ -n "${fb:-}" ] && [ "$fa" -le $((fb + CLOSE_SLACK_KIB)) ] && echo true || echo false)" "the pill's process after the panel closed: ${fa:-?} KiB, before ${fb:-?} KiB (slack $CLOSE_SLACK_KIB)"
+
+echo "== 2. the panel"
+setup "$W/b"
+# Commands with a pause after each (the commit thread pushes in the background); `footprint` is measured from outside.
+script() {
+  echo '{"x": 24, "bottom": 430, "w": 420}'
+  sleep 1
+  for c in "$@"; do printf '%s\n' "$c"; sleep 0.6; done
+  echo close
+}
+run_panel() { # name commands...
+  local name="$1"; shift
+  envs "$W/b"
+  script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel > "$W/$name.jsonl" 2> "$W/$name.err" &
+  local pid=$!
+  sleep 1.5
+  local hp; hp="$(pgrep -n -f -- '--keyterms-panel' || true)"
+  if [ -n "$hp" ]; then footprint -f bytes "$hp" 2>/dev/null | sed -nE 's/.*Footprint: ([0-9]+) B.*/\1/p' | awk '!n { print int($1 / 1024); n = 1 }' > "$W/$name.fp" || true; fi
+  wait "$pid" || true
+}
+# j NAME EXPR: EXPR over the panel's JSON lines L (a bool prints true or false).
+j() { python3 -I -c "import json,sys; L=[json.loads(l) for l in open(sys.argv[1])]
+try: v = eval(sys.argv[2])
+except Exception as e: v = f'error: {e!r}'
+print(str(v).lower() if isinstance(v, bool) else v)" "$W/$1.jsonl" "$2"; }
+run_panel edits 'sort term asc' $'add Brotli' $'change Tailscale\tTailnet' $'kind Tailnet\tname' 'remove ClickHouse' 'remove Odalys Fairweather' 'add inkwire' 'sort uses desc' 'sort source asc'
+check "$(j edits "[r[0] for r in L[0]['rows']] == ['ClickHouse','Inkwire','Odalys Fairweather','o.fairweather@example.com','Tailscale']")" "every list's terms, sorted by term (letters folded)" "$(j edits "L[0]['rows']")"
+check "$(j edits "[r[2] for r in L[0]['rows']] == ['common','common','contacts','contacts','mine']")" "each with its list"
+check "$(j edits "L[0]['header'] == '4 of ' + L[0]['header'].split(' of ')[1].split(' ')[0] + ' names and terms · 1 email address'")" "the count against the cap" "$(j edits "L[0]['header']")"
+check "$(j edits "L[1]['status'].startswith('Saved: add Brotli') and 'Brotli' in [r[0] for r in L[1]['rows']]")" "add saves at once" "$(j edits "L[1]['status']")"
+check "$(j edits "'Tailnet' in [r[0] for r in L[2]['rows']] and 'Tailscale' not in [r[0] for r in L[2]['rows']]")" "a term changed in place"
+check "$(j edits "[r[1] for r in L[3]['rows'] if r[0]=='Tailnet'] == ['name']")" "a kind changed in place"
+check "$(j edits "'ClickHouse' not in [r[0] for r in L[4]['rows']]")" "remove (from the common list)"
+check "$(j edits "'contacts' in L[5]['status'] and L[5]['error'] and 'Odalys Fairweather' in [r[0] for r in L[5]['rows']]")" "a contact is read-only" "$(j edits "L[5]['status']")"
+check "$(j edits "'listed already' in L[6]['status'] and L[6]['error']")" "a duplicate is refused" "$(j edits "L[6]['status']")"
+check "$(j edits "L[7]['sort'] == ['uses','desc'] and L[8]['sort'] == ['source','asc'] and L[8]['rows'][0][2] == 'common'")" "sorting by uses and by list"
+check "$(j edits "all(x['table_rows'] == len(x['rows']) for x in L)")" "the table shows every row"
+own="$(cat "$W/b/cfg/keyterms.toml")"
+check "$([[ $own == '# mine, synthetic'* && $own == *'term = "Tailnet"'*'kind = "name"'* && $own == *'"Brotli"'* ]] && echo true || echo false)" "keyterms.toml written, its header kept"
+check "$([[ $(cat "$W/b/cfg/keyterms-common.toml") == *ClickHouse* ]] && echo false || echo true)" "keyterms-common.toml written"
+subjects="$(G -C "$W/b/cfg" log -4 --format='%s|%(trailers:key=Edited-By,valueonly,separator=)' main)"
+check "$( [ "$(printf '%s\n' "$subjects" | grep -c '|keyterm-panel$')" = 4 ] && echo true || echo false)" "four commits, each with Edited-By: keyterm-panel" "$subjects"
+check "$([[ $'\n'$subjects == *$'\n'"chore(keyterms): remove ClickHouse|"* ]] && echo true || echo false)" "the commit subjects name the change"
+check "$([ "$(G -C "$W/b/cfg" rev-parse main)" = "$(G --git-dir "$W/b/upstream.git" rev-parse main)" ] && echo true || echo false)" "pushed to the upstream"
+check "$([ -z "$(G -C "$W/b/cfg" status --porcelain)" ] && echo true || echo false)" "nothing left uncommitted"
+fp="$(cat "$W/edits.fp" 2>/dev/null || true)"
+check "$([ -n "$fp" ] && [ "$fp" -gt 0 ] && [ "$fp" -le "$OPEN_MAX_KIB" ] && echo true || echo false)" "the open panel's footprint ${fp:-?} KiB (at most $OPEN_MAX_KIB)"
+
+echo "== 3. a full list"
+cap="$(j edits "L[0]['header'].split(' of ')[1].split(' ')[0]")"
+have="$(j edits "sum(1 for r in L[-1]['rows'] if r[1] != 'email')")"
+python3 -I - "$W/b/cfg/keyterms.toml" "$cap" "$have" <<'EOF'
+import sys
+p, cap, have = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(p, "a") as f:
+    for i in range(cap - have):
+        f.write(f'\n[[keyterm]]\nterm = "Filler{i:03}"\nkind = "term"\n')
+EOF
+G -C "$W/b/cfg" commit -qam "fill to the cap"
+run_panel full 'sort term asc' 'add Zstd' 'cancel' 'add Zstd' 'drop Filler007' 'cancel'
+check "$(j full "L[0]['header'].startswith('$cap of $cap')")" "the list is full: $cap of $cap" "$(j full "L[0]['header']")"
+check "$(j full "L[1]['pending'] == 'Zstd' and 'pick one to drop' in L[1]['status'] and L[1]['button'].startswith('Drop and add') and L[1]['cancel_shown'] and L[1]['sort'] == ['uses','asc']")" "a full list asks which term to drop" "$(j full "[L[1]['status'], L[1]['button']]")"
+check "$(j full "L[2]['pending'] is None and 'Zstd' not in [r[0] for r in L[2]['rows']] and L[2]['button'] == 'Remove'")" "Cancel leaves the lists as they were"
+check "$(j full "'Zstd' in [r[0] for r in L[4]['rows']] and 'Filler007' not in [r[0] for r in L[4]['rows']] and L[4]['header'].startswith('$cap of $cap')")" "Drop and add replaces in one save" "$(j full "L[4]['status']")"
+last="$(G -C "$W/b/cfg" log -1 --format=%s)"
+check "$([ "$last" = 'chore(keyterms): add Zstd; remove Filler007' ] && echo true || echo false)" "one commit for the replace" "$last"
+check "$(j full "len(L) == 5")" "Esc (cancel) with nothing pending closes the panel"
+
+echo
+echo "test-keyterm-panel: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

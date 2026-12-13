@@ -35,7 +35,7 @@ PORTED=(test-entry test-proc test-switch-files test-pointer-grammar test-pointer
         test-tap-retain test-clipboard-keeper test-dictation-paste test-custom-spelling test-remote-script test-vnc-path
         test-chunk-join test-gpt-dictate test-voice-send test-memory-budget test-recorder-gate
         test-gpt-memory test-transcribe-file test-orca-speech test-recognizer test-hotkeys
-        test-snippets-reconcile test-dictation-settle test-display-name test-device-profiles test-cancel)
+        test-snippets-reconcile test-dictation-settle test-display-name test-device-profiles test-cancel test-keyterm-panel)
 # Suites whose live part posts keys run here (DICTATION_MAC_GATE_SUITES=1) with it off: this by-hand run
 # against another binary never posts. In a moon run, inkwire:test-hotkeys posts its chords only under
 # tool/lib/live-keys-gate.sh's rule (unlocked, the person idle >= 600 s, Accessibility, its own throwaway

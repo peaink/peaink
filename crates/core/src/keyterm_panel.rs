@@ -1,0 +1,890 @@
+//! The key-term panel under the pill (item 567, owner 2026-12-12): every keyterm a person's dictation
+//! uses, sortable, with add, change and remove in place, the count against the cap, and a choice of
+//! which term to drop when the list is full. This is the panel's logic, the same on every system;
+//! each shell draws it natively (the Mac: AppKit in a single-use helper process, so the memory is
+//! held only while the panel is open).
+//!
+//! WHAT IT LISTS. The effective list, as the dictation reads it ([`crate::layers::keyterm_lists`]):
+//! `keyterms-common.toml` and `keyterms.toml` are editable; the generated contacts list, the built-in
+//! entries, drop-ins and this computer's overlays are shown read-only, so the count shown is the count
+//! the cap is checked against. A term listed twice is shown once, from the layer that wins.
+//!
+//! HOW A CHANGE IS SAVED. [`Panel::plan`] turns one [`Edit`] into the new text of each file it touches
+//! and checks the result against every layer (the parser, duplicates, both caps) before anything is
+//! written; [`Panel::save`] refuses when a file changed on disk since the panel read it (another
+//! editor, a pull), writes each file through a temporary file and a rename, and reads the lists again.
+//! The dictation reads the files at its next use (`kept`: path, size and time), so a save takes effect
+//! at once. The shell then commits the files as the Snippets app's Keyterms view does
+//! ([`crate::add::commit_edited_files`]: `chore(keyterms): …` with an `Edited-By:` trailer, pushed).
+//!
+//! A FULL LIST. Adding a name or term when the list holds [`MAX_KEYTERMS`] is refused with
+//! [`Refusal::Full`]; the shell asks which term to drop and sends [`Edit::Replace`], which removes
+//! that one and adds the new one in one save.
+
+use crate::keyterms::{self, Keyterm, Kind, MAX_EMAIL_KEYTERMS, MAX_KEYTERMS};
+use crate::layers::{self, Resolved};
+use std::path::{Path, PathBuf};
+
+/// Where a row comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// `keyterms-common.toml`: editable.
+    Common,
+    /// The person's own `keyterms.toml`: editable, where a new term goes.
+    Own,
+    /// The generated contacts list: read-only.
+    Contacts,
+    /// The built-in entries: read-only.
+    BuiltIn,
+    /// A drop-in, this computer's overlay or the local file: read-only (edited by hand).
+    Other,
+}
+
+impl Source {
+    /// The short label the panel shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Common => "common",
+            Source::Own => "mine",
+            Source::Contacts => "contacts",
+            Source::BuiltIn => "built-in",
+            Source::Other => "other",
+        }
+    }
+    pub fn editable(self) -> bool {
+        matches!(self, Source::Common | Source::Own)
+    }
+}
+
+/// The label of a kind.
+pub fn kind_label(k: Kind) -> &'static str {
+    match k {
+        Kind::Name => "name",
+        Kind::Email => "email",
+        Kind::Term => "term",
+    }
+}
+
+/// A kind from its label.
+pub fn kind_from(s: &str) -> Option<Kind> {
+    match s {
+        "name" => Some(Kind::Name),
+        "email" => Some(Kind::Email),
+        "term" => Some(Kind::Term),
+        _ => None,
+    }
+}
+
+/// One keyterm as the panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub term: String,
+    pub kind: Kind,
+    pub source: Source,
+    /// The file it is in (None: built-in).
+    pub file: Option<PathBuf>,
+    /// How many times it reached the delivered text (the shell's ledger; 0 when it has none).
+    pub uses: u64,
+}
+
+impl Row {
+    pub fn editable(&self) -> bool {
+        self.source.editable()
+    }
+}
+
+/// What the panel can sort by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    Term,
+    Kind,
+    Source,
+    Uses,
+}
+
+impl SortBy {
+    pub fn from_key(s: &str) -> Option<SortBy> {
+        match s {
+            "term" => Some(SortBy::Term),
+            "kind" => Some(SortBy::Kind),
+            "source" => Some(SortBy::Source),
+            "uses" => Some(SortBy::Uses),
+            _ => None,
+        }
+    }
+}
+
+/// One change the person makes. `row` is an index into [`Panel::rows`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// A new term, into the person's own file. No kind: guessed ([`keyterms::guess_kind`]).
+    Add { term: String, kind: Option<Kind> },
+    /// A row's term or kind changed in place, in its own file.
+    Change { row: usize, term: String, kind: Kind },
+    Remove { row: usize },
+    /// The list is full: `drop` goes, the new term comes, in one save.
+    Replace { drop: usize, term: String, kind: Option<Kind> },
+}
+
+/// Why a change was not saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Adding would pass the cap: ask which term to drop ([`Edit::Replace`]).
+    Full { count: usize, cap: usize, email: bool },
+    /// The row is not in an editable file.
+    ReadOnly(String),
+    /// The term is listed already (where).
+    Duplicate(String),
+    /// The parser or a cap refused the new lists.
+    Invalid(Vec<String>),
+    /// A file changed on disk since the panel read it: read again, then redo the change.
+    Conflict(String),
+    /// Nothing to do (an empty term, a change to the same text, a row that is gone).
+    Nothing,
+}
+
+impl Refusal {
+    /// One line for the panel's status.
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::Full { count, cap, email } => format!("{count} of {cap} {}: choose one to drop", if *email { "email addresses" } else { "names and terms" }),
+            Refusal::ReadOnly(m) | Refusal::Duplicate(m) | Refusal::Conflict(m) => m.clone(),
+            Refusal::Invalid(e) => e.join("; "),
+            Refusal::Nothing => "nothing changed".into(),
+        }
+    }
+}
+
+/// The checked new content of each file a change touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub writes: Vec<(PathBuf, String)>,
+    /// The commit subject (`chore(keyterms): add X`), as the Snippets app's Keyterms view writes it.
+    pub subject: String,
+}
+
+/// The panel's state: the rows, the files it may write and what they held when read.
+pub struct Panel {
+    r: Resolved,
+    pub rows: Vec<Row>,
+    /// Each editable file and the SHA-256 of what it held when read (None: absent).
+    digests: Vec<(PathBuf, Option<String>)>,
+    /// The lists do not load (the panel shows these and saves nothing).
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// The source of a layer's origin.
+fn source_of(origin: &str, r: &Resolved) -> (Source, Option<PathBuf>) {
+    if origin == layers::BUILTIN_ORIGIN {
+        return (Source::BuiltIn, None);
+    }
+    let p = PathBuf::from(origin);
+    if Some(&p) == common_file(r).as_ref() {
+        (Source::Common, Some(p))
+    } else if p == r.own_file {
+        (Source::Own, Some(p))
+    } else if Some(&p) == r.contacts.as_ref() {
+        (Source::Contacts, Some(p))
+    } else {
+        (Source::Other, Some(p))
+    }
+}
+
+/// `keyterms-common.toml` (the first of the person's files for keyterms).
+fn common_file(r: &Resolved) -> Option<PathBuf> {
+    r.files.first().filter(|f| **f != r.own_file).cloned()
+}
+
+fn digest(p: &Path) -> Option<String> {
+    std::fs::read(p).ok().map(|b| crate::custom_spelling::sha256_hex(&b))
+}
+
+/// A file's keyterms with what the panel keeps around them: the header comments and a `remove` list.
+struct FileDoc {
+    header: String,
+    remove: Option<String>,
+    list: Vec<Keyterm>,
+}
+
+const NEW_HEADER: &str = "# keyterms.toml -- keyterms for contextual biasing (dictation-core src/keyterms.rs).\n";
+
+fn read_doc(p: &Path) -> Result<FileDoc, String> {
+    let text = match std::fs::read_to_string(p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FileDoc { header: NEW_HEADER.into(), remove: None, list: Vec::new() }),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
+    let mut table: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {}", p.display(), e.message()))?;
+    let remove = match table.remove("remove") {
+        Some(v @ toml::Value::Array(_)) => Some(format!("remove = {v}\n")),
+        Some(_) => return Err(format!("{}: remove must be a list", p.display())),
+        None => None,
+    };
+    if let Some(k) = table.keys().find(|k| !["schema", "keyterm"].contains(&k.as_str())) {
+        return Err(format!("{}: has {k:?}, which the panel does not keep: edit this file by hand", p.display()));
+    }
+    let list = keyterms::parse(&toml::to_string(&table).unwrap_or_default()).map_err(|e| format!("{}: {}", p.display(), e.join("; ")))?;
+    Ok(FileDoc { header: keyterms::header_of(&text), remove, list })
+}
+
+fn render_doc(d: &FileDoc) -> String {
+    let text = keyterms::render(&d.header, &d.list);
+    match &d.remove {
+        Some(r) => text.replacen("schema = 1\n", &format!("schema = 1\n{r}"), 1),
+        None => text,
+    }
+}
+
+fn short(list: &[String]) -> String {
+    let mut s = list.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if list.len() > 3 {
+        s.push_str(&format!(" +{}", list.len() - 3));
+    }
+    s
+}
+
+impl Panel {
+    /// Reads the lists of `r`. `uses` gives a term's count from the shell's ledger (by folded term).
+    pub fn load(r: Resolved, uses: &dyn Fn(&str) -> u64) -> Panel {
+        let mut p = Panel { r, rows: Vec::new(), digests: Vec::new(), problems: Vec::new(), warnings: Vec::new() };
+        p.reload(uses);
+        p
+    }
+
+    /// Reads the files again (after a save, or a conflict).
+    pub fn reload(&mut self, uses: &dyn Fn(&str) -> u64) {
+        self.rows.clear();
+        self.problems.clear();
+        self.warnings.clear();
+        let editable: Vec<PathBuf> = common_file(&self.r).into_iter().chain([self.r.own_file.clone()]).collect();
+        self.digests = editable.iter().map(|f| (f.clone(), digest(f))).collect();
+        let (lists, warnings) = match layers::keyterm_lists(&self.r, false) {
+            Ok(x) => x,
+            Err(e) => {
+                self.problems = e;
+                return;
+            }
+        };
+        self.warnings = warnings;
+        let mut seen = std::collections::HashSet::new();
+        for (origin, list) in &lists {
+            // A host overlay's origin is "<path> [keyterms]".
+            let (source, file) = source_of(origin.strip_suffix(" [keyterms]").unwrap_or(origin), &self.r);
+            for k in list {
+                let f = keyterms::fold(&k.term);
+                if seen.insert(f.clone()) {
+                    self.rows.push(Row { term: k.term.clone(), kind: k.kind, source, file: file.clone(), uses: uses(&f) });
+                }
+            }
+        }
+        if let Err(e) = keyterms::union(&lists) {
+            self.warnings.extend(e);
+        }
+    }
+
+    /// Names and terms in the effective list (what the cap counts).
+    pub fn names_terms(&self) -> usize {
+        self.rows.iter().filter(|r| r.kind != Kind::Email).count()
+    }
+
+    pub fn emails(&self) -> usize {
+        self.rows.iter().filter(|r| r.kind == Kind::Email).count()
+    }
+
+    /// The count line: "300 of 300 names and terms · 12 email addresses".
+    pub fn count_line(&self) -> String {
+        let e = self.emails();
+        let mut s = format!("{} of {MAX_KEYTERMS} names and terms", self.names_terms());
+        if e > 0 {
+            s.push_str(&format!(" · {e} email address{}", if e == 1 { "" } else { "es" }));
+        }
+        s
+    }
+
+    pub fn full(&self) -> bool {
+        self.names_terms() >= MAX_KEYTERMS
+    }
+
+    /// The rows' order for a sort (stable; ties by term).
+    pub fn order(&self, by: SortBy, ascending: bool) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..self.rows.len()).collect();
+        let key = |i: &usize| keyterms::fold(&self.rows[*i].term);
+        idx.sort_by(|a, b| {
+            let (x, y) = (&self.rows[*a], &self.rows[*b]);
+            let o = match by {
+                SortBy::Term => std::cmp::Ordering::Equal,
+                SortBy::Kind => kind_label(x.kind).cmp(kind_label(y.kind)),
+                SortBy::Source => x.source.cmp(&y.source),
+                SortBy::Uses => x.uses.cmp(&y.uses),
+            };
+            let o = o.then_with(|| key(a).cmp(&key(b))).then_with(|| x.term.cmp(&y.term));
+            if ascending { o } else { o.reverse() }
+        });
+        idx
+    }
+
+    /// Where a term already is (another row than `except`), for a duplicate refusal.
+    fn listed(&self, term: &str, except: Option<usize>) -> Option<&Row> {
+        self.rows.iter().enumerate().find(|(i, r)| Some(*i) != except && keyterms::same_term(&r.term, term)).map(|(_, r)| r)
+    }
+
+    fn editable_row(&self, i: usize) -> Result<&Row, Refusal> {
+        let r = self.rows.get(i).ok_or(Refusal::Nothing)?;
+        if !r.editable() {
+            return Err(Refusal::ReadOnly(format!("{:?} is in the {} list, which the panel does not edit", r.term, r.source.label())));
+        }
+        Ok(r)
+    }
+
+    /// The checked new content of the files `edit` touches; nothing is written.
+    pub fn plan(&self, edit: &Edit) -> Result<Plan, Refusal> {
+        if !self.problems.is_empty() {
+            return Err(Refusal::Invalid(self.problems.clone()));
+        }
+        let mut docs: Vec<(PathBuf, FileDoc)> = Vec::new();
+        let doc = |p: &Path, docs: &mut Vec<(PathBuf, FileDoc)>| -> Result<usize, Refusal> {
+            if let Some(i) = docs.iter().position(|(q, _)| q == p) {
+                return Ok(i);
+            }
+            docs.push((p.to_path_buf(), read_doc(p).map_err(|e| Refusal::Invalid(vec![e]))?));
+            Ok(docs.len() - 1)
+        };
+        let new_term = |t: &str| -> Result<String, Refusal> {
+            let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            if t.is_empty() { Err(Refusal::Nothing) } else { Ok(t) }
+        };
+        let subject = match edit {
+            Edit::Add { term, kind } | Edit::Replace { term, kind, .. } => {
+                let term = new_term(term)?;
+                let kind = kind.unwrap_or_else(|| keyterms::guess_kind(&term));
+                let drop = if let Edit::Replace { drop, .. } = edit { Some(*drop) } else { None };
+                if let Some(r) = self.listed(&term, drop) {
+                    return Err(Refusal::Duplicate(format!("{:?} is listed already ({:?}, {})", term, r.term, r.source.label())));
+                }
+                let dropped = match drop {
+                    Some(d) => {
+                        let r = self.editable_row(d)?;
+                        let i = doc(r.file.as_deref().unwrap_or(&self.r.own_file), &mut docs)?;
+                        docs[i].1.list.retain(|k| !keyterms::same_term(&k.term, &r.term));
+                        Some(r)
+                    }
+                    None => None,
+                };
+                let email = kind == Kind::Email;
+                let (count, cap) = if email { (self.emails(), MAX_EMAIL_KEYTERMS) } else { (self.names_terms(), MAX_KEYTERMS) };
+                let freed = dropped.is_some_and(|r| (r.kind == Kind::Email) == email);
+                if count >= cap && !freed {
+                    return Err(Refusal::Full { count, cap, email });
+                }
+                let i = doc(&self.r.own_file, &mut docs)?;
+                docs[i].1.list.push(Keyterm { term: term.clone(), kind });
+                match dropped {
+                    Some(r) => format!("add {term}; remove {}", r.term),
+                    None => format!("add {term}"),
+                }
+            }
+            Edit::Change { row, term, kind } => {
+                let r = self.editable_row(*row)?;
+                let term = new_term(term)?;
+                if term == r.term && *kind == r.kind {
+                    return Err(Refusal::Nothing);
+                }
+                if let Some(o) = self.listed(&term, Some(*row)) {
+                    return Err(Refusal::Duplicate(format!("{:?} is listed already ({:?}, {})", term, o.term, o.source.label())));
+                }
+                if (*kind == Kind::Email) != (r.kind == Kind::Email) {
+                    let (count, cap) = if *kind == Kind::Email { (self.emails(), MAX_EMAIL_KEYTERMS) } else { (self.names_terms(), MAX_KEYTERMS) };
+                    if count >= cap {
+                        return Err(Refusal::Full { count, cap, email: *kind == Kind::Email });
+                    }
+                }
+                let i = doc(r.file.as_deref().unwrap_or(&self.r.own_file), &mut docs)?;
+                let Some(k) = docs[i].1.list.iter_mut().find(|k| keyterms::same_term(&k.term, &r.term)) else { return Err(Refusal::Conflict(format!("{:?} is no longer in its file: read again", r.term))) };
+                k.term = term.clone();
+                k.kind = *kind;
+                if term == r.term { format!("{term} is a {}", kind_label(*kind)) } else { format!("change {} to {term}", r.term) }
+            }
+            Edit::Remove { row } => {
+                let r = self.editable_row(*row)?;
+                let i = doc(r.file.as_deref().unwrap_or(&self.r.own_file), &mut docs)?;
+                let before = docs[i].1.list.len();
+                docs[i].1.list.retain(|k| !keyterms::same_term(&k.term, &r.term));
+                if docs[i].1.list.len() == before {
+                    return Err(Refusal::Conflict(format!("{:?} is no longer in its file: read again", r.term)));
+                }
+                format!("remove {}", r.term)
+            }
+        };
+        let writes: Vec<(PathBuf, String)> = docs.iter().map(|(p, d)| (p.clone(), render_doc(d))).collect();
+        for (p, t) in &writes {
+            // What is written must read back (the parser the dictation runs, the remove list kept).
+            read_doc_text(p, t).map_err(|e| Refusal::Invalid(vec![e]))?;
+        }
+        let (lists, _) = layers::keyterm_lists_over(&self.r, false, &writes).map_err(Refusal::Invalid)?;
+        keyterms::union(&lists).map_err(Refusal::Invalid)?;
+        Ok(Plan { writes, subject: format!("chore(keyterms): {subject}") })
+    }
+
+    /// Writes a plan (refused when a file changed since it was read) and reads the lists again.
+    /// Returns the files written, for the commit.
+    pub fn save(&mut self, plan: &Plan, uses: &dyn Fn(&str) -> u64) -> Result<Vec<PathBuf>, Refusal> {
+        for (p, _) in &plan.writes {
+            let then = self.digests.iter().find(|(q, _)| q == p).map(|(_, d)| d.clone()).ok_or_else(|| Refusal::ReadOnly(format!("{} is not a file the panel edits", p.display())))?;
+            if digest(p) != then {
+                self.reload(uses);
+                return Err(Refusal::Conflict(format!("{} changed since the panel read it: read again, redo the change", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())));
+            }
+        }
+        let mut written = Vec::new();
+        for (p, t) in &plan.writes {
+            let tmp = p.with_extension("toml.panel-tmp");
+            if let Err(e) = std::fs::write(&tmp, t).and_then(|_| std::fs::rename(&tmp, p)) {
+                let _ = std::fs::remove_file(&tmp);
+                self.reload(uses);
+                return Err(Refusal::Invalid(vec![format!("{}: {e}", p.display())]));
+            }
+            written.push(p.clone());
+        }
+        self.reload(uses);
+        Ok(written)
+    }
+
+    /// Plans and saves one edit.
+    pub fn apply(&mut self, edit: &Edit, uses: &dyn Fn(&str) -> u64) -> Result<(Vec<PathBuf>, String), Refusal> {
+        let plan = self.plan(edit)?;
+        let files = self.save(&plan, uses)?;
+        Ok((files, plan.subject))
+    }
+
+    /// The row index of a term (after a save, to keep it selected).
+    pub fn find(&self, term: &str) -> Option<usize> {
+        self.rows.iter().position(|r| keyterms::same_term(&r.term, term))
+    }
+
+    /// The new-term ideas when the list is full: editable rows, least used first.
+    pub fn drop_candidates(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.order(SortBy::Uses, true).into_iter().filter(|i| self.rows[*i].editable() && self.rows[*i].kind != Kind::Email).collect();
+        v.truncate(MAX_KEYTERMS);
+        v
+    }
+
+    /// Short text for a commit body listing what changed (for logs).
+    pub fn summary(added: &[String], removed: &[String]) -> String {
+        [(!added.is_empty()).then(|| format!("add {}", short(added))), (!removed.is_empty()).then(|| format!("remove {}", short(removed)))].into_iter().flatten().collect::<Vec<_>>().join("; ")
+    }
+}
+
+/// What the panel window shows and does, the same on every system: the [`Panel`], the sort, the rows
+/// in view order, a pending add waiting for a term to drop, and the status line. Each shell maps its
+/// table's row `v` (view order) through this, so no shell sorts, plans or words a refusal itself.
+pub struct Session {
+    pub panel: Panel,
+    pub sort: SortBy,
+    pub ascending: bool,
+    /// Indexes into `panel.rows`, in view order.
+    pub order: Vec<usize>,
+    /// A term the person added while the list was full: waiting for the one to drop.
+    pub pending: Option<(String, Option<Kind>)>,
+    /// The status line and whether it is a problem.
+    pub status: (String, bool),
+    uses: Box<dyn Fn(&str) -> u64>,
+}
+
+/// A save the shell commits (on a thread of its own: git may push).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub files: Vec<PathBuf>,
+    pub subject: String,
+}
+
+/// The table's columns, in order: their keys (also the sort keys) and titles.
+pub const COLUMNS: [(&str, &str); 4] = [("term", "Key term"), ("kind", "Kind"), ("source", "List"), ("uses", "Uses")];
+/// The kind choices a kind cell offers, in order.
+pub const KINDS: [Kind; 3] = [Kind::Name, Kind::Term, Kind::Email];
+/// The add row's kind choices: Auto (guessed), then [`KINDS`].
+pub const ADD_KINDS: [&str; 4] = ["Auto", "Name", "Term", "Email"];
+
+impl Session {
+    pub fn new(r: Resolved, uses: Box<dyn Fn(&str) -> u64>) -> Session {
+        let panel = Panel::load(r, &*uses);
+        let mut s = Session { panel, sort: SortBy::Term, ascending: true, order: Vec::new(), pending: None, status: (String::new(), false), uses };
+        s.resort();
+        s.status = match s.panel.problems.first() {
+            Some(p) => (format!("The lists do not load: {p}"), true),
+            None => (String::new(), false),
+        };
+        s
+    }
+
+    fn resort(&mut self) {
+        self.order = self.panel.order(self.sort, self.ascending);
+    }
+
+    pub fn set_sort(&mut self, by: SortBy, ascending: bool) {
+        self.sort = by;
+        self.ascending = ascending;
+        self.resort();
+    }
+
+    /// The header line (the count against the cap).
+    pub fn header(&self) -> String {
+        self.panel.count_line()
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub fn row(&self, v: usize) -> Option<&Row> {
+        self.order.get(v).and_then(|i| self.panel.rows.get(*i))
+    }
+
+    /// A cell's text (`kind` gives the kind's label; a shell with a pop-up uses [`Session::kind_index`]).
+    pub fn cell(&self, v: usize, column: &str) -> String {
+        let Some(r) = self.row(v) else { return String::new() };
+        match column {
+            "term" => r.term.clone(),
+            "kind" => kind_label(r.kind).into(),
+            "source" => r.source.label().into(),
+            "uses" => r.uses.to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The row's kind as an index into [`KINDS`].
+    pub fn kind_index(&self, v: usize) -> usize {
+        self.row(v).and_then(|r| KINDS.iter().position(|k| *k == r.kind)).unwrap_or(0)
+    }
+
+    /// Whether a cell can be edited in place (term and kind of a row in an editable file).
+    pub fn editable(&self, v: usize, column: &str) -> bool {
+        self.pending.is_none() && matches!(column, "term" | "kind") && self.row(v).is_some_and(Row::editable)
+    }
+
+    /// The view row of a term (to keep it selected after a save).
+    pub fn view_row(&self, term: &str) -> Option<usize> {
+        let i = self.panel.find(term)?;
+        self.order.iter().position(|x| *x == i)
+    }
+
+    fn done(&mut self, r: Result<(Vec<PathBuf>, String), Refusal>) -> Option<Saved> {
+        self.resort();
+        match r {
+            Ok((files, subject)) => {
+                self.status = (format!("Saved: {}", subject.trim_start_matches("chore(keyterms): ")), false);
+                Some(Saved { files, subject })
+            }
+            Err(e) => {
+                self.status = (e.message(), !matches!(e, Refusal::Nothing));
+                None
+            }
+        }
+    }
+
+    /// Adds a term; when the list is full, starts asking which term to drop (sorted least used first).
+    pub fn add(&mut self, term: &str, kind: Option<Kind>) -> Option<Saved> {
+        let edit = Edit::Add { term: term.to_string(), kind };
+        match self.panel.plan(&edit) {
+            Err(Refusal::Full { count, cap, email }) => {
+                self.pending = Some((term.split_whitespace().collect::<Vec<_>>().join(" "), kind));
+                self.set_sort(SortBy::Uses, true);
+                let what = if email { "email addresses" } else { "names and terms" };
+                self.status = (format!("{count} of {cap} {what}: pick one to drop for \u{201C}{}\u{201D}, then Drop and add (Esc cancels)", self.pending.as_ref().map(|p| p.0.as_str()).unwrap_or_default()), true);
+                None
+            }
+            Err(e) => self.done(Err(e)),
+            Ok(plan) => {
+                let r = self.panel.save(&plan, &*self.uses).map(|f| (f, plan.subject.clone()));
+                self.done(r)
+            }
+        }
+    }
+
+    /// The pending add, with view row `v` dropped.
+    pub fn drop_and_add(&mut self, v: usize) -> Option<Saved> {
+        let (term, kind) = self.pending.clone()?;
+        let drop = self.order.get(v).copied()?;
+        let r = self.panel.apply(&Edit::Replace { drop, term, kind }, &*self.uses);
+        if r.is_ok() || matches!(r, Err(Refusal::Conflict(_))) {
+            self.pending = None;
+        }
+        self.done(r)
+    }
+
+    pub fn cancel_drop(&mut self) {
+        if self.pending.take().is_some() {
+            self.status = ("Not added".into(), false);
+        }
+    }
+
+    pub fn change_term(&mut self, v: usize, term: &str) -> Option<Saved> {
+        let (i, kind) = self.order.get(v).and_then(|i| self.panel.rows.get(*i).map(|r| (*i, r.kind)))?;
+        let r = self.panel.apply(&Edit::Change { row: i, term: term.to_string(), kind }, &*self.uses);
+        self.done(r)
+    }
+
+    pub fn change_kind(&mut self, v: usize, kind: Kind) -> Option<Saved> {
+        let (i, term) = self.order.get(v).and_then(|i| self.panel.rows.get(*i).map(|r| (*i, r.term.clone())))?;
+        let r = self.panel.apply(&Edit::Change { row: i, term, kind }, &*self.uses);
+        self.done(r)
+    }
+
+    pub fn remove(&mut self, v: usize) -> Option<Saved> {
+        let i = self.order.get(v).copied()?;
+        let r = self.panel.apply(&Edit::Remove { row: i }, &*self.uses);
+        self.done(r)
+    }
+
+    /// Reads the files again (the panel came back to the front, or a conflict).
+    pub fn reload(&mut self) {
+        self.panel.reload(&*self.uses);
+        self.resort();
+    }
+
+    /// The commit's outcome, for the status line.
+    pub fn committed(&mut self, results: &[crate::add::GitResult]) {
+        let mut parts = Vec::new();
+        for g in results {
+            parts.push(match (&g.commit, g.pushed, &g.reason) {
+                (Some(c), true, _) => format!("committed {c} and pushed"),
+                (Some(c), false, Some(r)) if r.starts_with("no upstream") => format!("committed {c}"),
+                (Some(c), false, r) => format!("committed {c}, not pushed yet ({})", r.clone().unwrap_or_default()),
+                (None, _, Some(r)) => format!("not committed: {r}"),
+                (None, _, None) => "not committed".into(),
+            });
+        }
+        if !parts.is_empty() {
+            let bad = results.iter().any(|g| g.commit.is_none() && g.reason.as_deref() != Some("no change against HEAD"));
+            self.status = (format!("{} · {}", self.status.0, parts.join("; ")), bad || self.status.1);
+        }
+    }
+}
+
+/// [`read_doc`] on text not yet written.
+fn read_doc_text(p: &Path, text: &str) -> Result<(), String> {
+    let mut table: toml::Table = toml::from_str(text).map_err(|e| format!("{}: {}", p.display(), e.message()))?;
+    table.remove("remove");
+    keyterms::parse(&toml::to_string(&table).unwrap_or_default()).map(|_| ()).map_err(|e| format!("{}: {}", p.display(), e.join("; ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layers::{resolve, FolderConfig, Kind as LKind};
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("kt-panel-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn entries(terms: &[(&str, &str)]) -> String {
+        let mut s = String::from("schema = 1\n");
+        for (t, k) in terms {
+            s.push_str(&format!("[[keyterm]]\nterm = {t:?}\nkind = {k:?}\n"));
+        }
+        s
+    }
+
+    fn panel(d: &Path) -> Panel {
+        let mut cfg = FolderConfig::default();
+        cfg.builtin.insert(LKind::Keyterms, false);
+        let r = resolve(LKind::Keyterms, d, d, &cfg, &|_| None);
+        Panel::load(r, &|f| if f == "clickhouse" { 7 } else { 0 })
+    }
+
+    fn setup(tag: &str) -> PathBuf {
+        let d = scratch(tag);
+        std::fs::write(d.join("keyterms-common.toml"), entries(&[("Inkwire", "term"), ("ClickHouse", "term")])).unwrap();
+        std::fs::write(d.join("keyterms.toml"), format!("# mine, synthetic\n{}", entries(&[("Tailscale", "term"), ("Restate", "term")]))).unwrap();
+        std::fs::write(d.join("keyterms-contacts.toml"), entries(&[("Odalys Fairweather", "name"), ("o.fairweather@example.com", "email")])).unwrap();
+        d
+    }
+
+    #[test]
+    fn lists_every_layer_with_its_source_and_counts() {
+        let d = setup("list");
+        let p = panel(&d);
+        assert!(p.problems.is_empty(), "{:?}", p.problems);
+        let got: Vec<(&str, Source, bool)> = p.rows.iter().map(|r| (r.term.as_str(), r.source, r.editable())).collect();
+        assert_eq!(got, vec![("Inkwire", Source::Common, true), ("ClickHouse", Source::Common, true), ("Tailscale", Source::Own, true), ("Restate", Source::Own, true), ("Odalys Fairweather", Source::Contacts, false), ("o.fairweather@example.com", Source::Contacts, false)]);
+        assert_eq!((p.names_terms(), p.emails()), (5, 1));
+        assert_eq!(p.count_line(), format!("5 of {MAX_KEYTERMS} names and terms · 1 email address"));
+        assert_eq!(p.rows[1].uses, 7);
+    }
+
+    #[test]
+    fn sorts_by_each_column_both_ways() {
+        let d = setup("sort");
+        let p = panel(&d);
+        let terms = |o: Vec<usize>| o.into_iter().map(|i| p.rows[i].term.clone()).collect::<Vec<_>>();
+        assert_eq!(terms(p.order(SortBy::Term, true))[..3], ["ClickHouse", "Inkwire", "Odalys Fairweather"]);
+        assert_eq!(terms(p.order(SortBy::Term, false))[0], "Tailscale");
+        assert_eq!(terms(p.order(SortBy::Uses, false))[0], "ClickHouse");
+        assert_eq!(terms(p.order(SortBy::Kind, true))[0], "o.fairweather@example.com");
+        assert_eq!(terms(p.order(SortBy::Source, false))[..2], ["o.fairweather@example.com", "Odalys Fairweather"]);
+    }
+
+    #[test]
+    fn add_change_remove_write_the_right_file_and_keep_its_header() {
+        let d = setup("edit");
+        let mut p = panel(&d);
+        let (files, subject) = p.apply(&Edit::Add { term: "  Siobhan   Nguyen ".into(), kind: None }, &|_| 0).unwrap();
+        assert_eq!((files, subject.as_str()), (vec![d.join("keyterms.toml")], "chore(keyterms): add Siobhan Nguyen"));
+        let own = std::fs::read_to_string(d.join("keyterms.toml")).unwrap();
+        assert!(own.starts_with("# mine, synthetic\nschema = 1\n") && own.contains("term = \"Siobhan Nguyen\"\nkind = \"name\""), "{own}");
+        let i = p.find("ClickHouse").unwrap();
+        let (files, subject) = p.apply(&Edit::Change { row: i, term: "Click House DB".into(), kind: Kind::Term }, &|_| 0).unwrap();
+        assert_eq!((files, subject.as_str()), (vec![d.join("keyterms-common.toml")], "chore(keyterms): change ClickHouse to Click House DB"));
+        assert!(std::fs::read_to_string(d.join("keyterms-common.toml")).unwrap().contains("Click House DB"));
+        let i = p.find("Restate").unwrap();
+        assert_eq!(p.apply(&Edit::Remove { row: i }, &|_| 0).unwrap().1, "chore(keyterms): remove Restate");
+        assert!(p.find("Restate").is_none());
+        // Read-only rows, duplicates, an empty term and a no-op are refused, and nothing is written.
+        let before = std::fs::read_to_string(d.join("keyterms.toml")).unwrap();
+        let c = p.find("Odalys Fairweather").unwrap();
+        assert!(matches!(p.plan(&Edit::Remove { row: c }), Err(Refusal::ReadOnly(_))));
+        assert!(matches!(p.plan(&Edit::Add { term: "inkwire".into(), kind: None }), Err(Refusal::Duplicate(_))));
+        assert!(matches!(p.plan(&Edit::Add { term: "  ".into(), kind: None }), Err(Refusal::Nothing)));
+        let t = p.find("Tailscale").unwrap();
+        assert_eq!(p.plan(&Edit::Change { row: t, term: "Tailscale".into(), kind: Kind::Term }), Err(Refusal::Nothing));
+        assert!(matches!(p.plan(&Edit::Change { row: t, term: "Inkwire".into(), kind: Kind::Term }), Err(Refusal::Duplicate(_))));
+        assert!(matches!(p.plan(&Edit::Add { term: "a@b".into(), kind: Some(Kind::Email) }), Err(Refusal::Invalid(_))));
+        assert_eq!(std::fs::read_to_string(d.join("keyterms.toml")).unwrap(), before);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_full_list_asks_which_to_drop_and_replace_does_both_in_one_save() {
+        let d = setup("full");
+        let mine: Vec<(String, &str)> = (0..MAX_KEYTERMS - 3).map(|i| (format!("Term{i}"), "term")).collect();
+        let refs: Vec<(&str, &str)> = mine.iter().map(|(t, k)| (t.as_str(), *k)).collect();
+        std::fs::write(d.join("keyterms.toml"), entries(&refs)).unwrap();
+        let mut p = panel(&d);
+        assert_eq!(p.names_terms(), MAX_KEYTERMS);
+        assert!(p.full());
+        assert_eq!(p.plan(&Edit::Add { term: "Brotli".into(), kind: None }), Err(Refusal::Full { count: MAX_KEYTERMS, cap: MAX_KEYTERMS, email: false }));
+        assert!(Refusal::Full { count: MAX_KEYTERMS, cap: MAX_KEYTERMS, email: false }.message().ends_with("choose one to drop"));
+        // An address has its own cap: still added.
+        assert!(p.plan(&Edit::Add { term: "new@example.com".into(), kind: None }).is_ok());
+        // The least-used editable names and terms are offered first; contacts never.
+        let offered = p.drop_candidates();
+        assert!(offered.iter().all(|i| p.rows[*i].editable()));
+        assert_eq!(p.rows[*offered.last().unwrap()].term, "ClickHouse");
+        let drop = p.find("Inkwire").unwrap();
+        let (files, subject) = p.apply(&Edit::Replace { drop, term: "Brotli".into(), kind: None }, &|_| 0).unwrap();
+        assert_eq!(subject, "chore(keyterms): add Brotli; remove Inkwire");
+        assert_eq!(files.len(), 2, "common lost one, own gained one: {files:?}");
+        assert_eq!(p.names_terms(), MAX_KEYTERMS);
+        assert!(p.find("Brotli").is_some() && p.find("Inkwire").is_none());
+        // Dropping a contact is refused (read-only).
+        let c = p.find("Odalys Fairweather").unwrap();
+        assert!(matches!(p.plan(&Edit::Replace { drop: c, term: "Zstd".into(), kind: None }), Err(Refusal::ReadOnly(_))));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_file_changed_on_disk_is_a_conflict_and_the_panel_reads_again() {
+        let d = setup("conflict");
+        let mut p = panel(&d);
+        let plan = p.plan(&Edit::Add { term: "Karabiner".into(), kind: None }).unwrap();
+        std::fs::write(d.join("keyterms.toml"), entries(&[("Tailscale", "term"), ("Brotli", "term")])).unwrap();
+        assert!(matches!(p.save(&plan, &|_| 0), Err(Refusal::Conflict(_))));
+        assert!(p.find("Brotli").is_some(), "read again after the conflict");
+        assert!(p.find("Karabiner").is_none());
+        assert!(p.apply(&Edit::Add { term: "Karabiner".into(), kind: None }, &|_| 0).is_ok());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_remove_list_and_a_missing_own_file_are_handled() {
+        let d = setup("remove");
+        std::fs::write(d.join("keyterms.toml"), "# mine\nschema = 1\nremove = [\"Example Term\"]\n").unwrap();
+        let mut p = panel(&d);
+        p.apply(&Edit::Add { term: "Brotli".into(), kind: None }, &|_| 0).unwrap();
+        let own = std::fs::read_to_string(d.join("keyterms.toml")).unwrap();
+        assert!(own.starts_with("# mine\nschema = 1\nremove = [\"Example Term\"]\n"), "{own}");
+        std::fs::remove_file(d.join("keyterms.toml")).unwrap();
+        p.reload(&|_| 0);
+        p.apply(&Edit::Add { term: "Zstd".into(), kind: None }, &|_| 0).unwrap();
+        assert!(std::fs::read_to_string(d.join("keyterms.toml")).unwrap().starts_with(NEW_HEADER));
+        // A file with keys the panel does not keep is not rewritten.
+        std::fs::write(d.join("keyterms.toml"), "schema = 1\nnote = \"x\"\n").unwrap();
+        p.reload(&|_| 0);
+        if p.problems.is_empty() {
+            assert!(matches!(p.plan(&Edit::Add { term: "Mold".into(), kind: None }), Err(Refusal::Invalid(_))));
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn the_session_maps_view_rows_sorts_and_asks_for_a_drop_when_full() {
+        let d = setup("session");
+        let mine: Vec<(String, &str)> = (0..MAX_KEYTERMS - 3).map(|i| (format!("Term{i:03}"), "term")).collect();
+        let refs: Vec<(&str, &str)> = mine.iter().map(|(t, k)| (t.as_str(), *k)).collect();
+        std::fs::write(d.join("keyterms.toml"), entries(&refs)).unwrap();
+        let mut cfg = FolderConfig::default();
+        cfg.builtin.insert(LKind::Keyterms, false);
+        let mut s = Session::new(resolve(LKind::Keyterms, &d, &d, &cfg, &|_| None), Box::new(|f| if f == "term000" { 9 } else { 0 }));
+        assert_eq!(s.header(), format!("{MAX_KEYTERMS} of {MAX_KEYTERMS} names and terms · 1 email address"));
+        assert_eq!(s.cell(0, "term"), "ClickHouse");
+        let contact = s.view_row("Odalys Fairweather").unwrap();
+        assert!(!s.editable(contact, "term") && s.editable(0, "term") && !s.editable(0, "uses"));
+        assert_eq!((s.cell(contact, "source"), s.cell(contact, "kind")), ("contacts".to_string(), "name".to_string()));
+        // Full: the add waits for a drop; the view is least used first; editing is off meanwhile.
+        assert!(s.add("Brotli", None).is_none());
+        assert!(s.pending.is_some() && s.status.1 && s.status.0.contains("pick one to drop"), "{:?}", s.status);
+        assert_eq!((s.sort, s.ascending), (SortBy::Uses, true));
+        assert!(!s.editable(0, "term"));
+        let drop = s.view_row("Term001").unwrap();
+        let saved = s.drop_and_add(drop).unwrap();
+        assert_eq!(saved.subject, "chore(keyterms): add Brotli; remove Term001");
+        assert!(s.pending.is_none() && !s.status.1, "{:?}", s.status);
+        assert!(s.view_row("Brotli").is_some() && s.view_row("Term001").is_none());
+        // Cancel a pending add; change and remove through view rows.
+        assert!(s.add("Zstd", None).is_none());
+        s.cancel_drop();
+        assert!(s.pending.is_none() && s.view_row("Zstd").is_none());
+        s.set_sort(SortBy::Term, false);
+        let v = s.view_row("Term002").unwrap();
+        assert_eq!(s.change_term(v, "Term two").unwrap().subject, "chore(keyterms): change Term002 to Term two");
+        let v = s.view_row("Term two").unwrap();
+        assert_eq!(s.change_kind(v, Kind::Name).unwrap().subject, "chore(keyterms): Term two is a name");
+        assert_eq!(s.kind_index(s.view_row("Term two").unwrap()), 0);
+        let v = s.view_row("Term two").unwrap();
+        assert!(s.remove(v).is_some());
+        let contact = s.view_row("Odalys Fairweather").unwrap();
+        assert!(s.remove(contact).is_none() && s.status.1, "{:?}", s.status);
+        s.committed(&[crate::add::GitResult { repo: true, committed: true, commit: Some("abc1234".into()), reason: Some("no upstream branch: committed only".into()), ..Default::default() }]);
+        assert!(s.status.0.ends_with("committed abc1234"), "{:?}", s.status);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_save_commits_with_the_edited_by_trailer() {
+        let d = setup("git");
+        let git = |a: &[&str]| std::process::Command::new("git").arg("-C").arg(&d).args(a).output().unwrap();
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "add", "-A"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init"]);
+        let mut p = panel(&d);
+        let (files, subject) = p.apply(&Edit::Add { term: "Brotli".into(), kind: None }, &|_| 0).unwrap();
+        let r = crate::add::commit_edited_files(&files, &subject, "keyterm panel", 1, &|_| {});
+        assert_eq!(r.len(), 1);
+        assert!(r[0].committed, "{r:?}");
+        assert_eq!(r[0].reason.as_deref(), Some("no upstream branch: committed only"));
+        let log = String::from_utf8_lossy(&git(&["log", "-1", "--format=%B"]).stdout).into_owned();
+        assert!(log.starts_with("chore(keyterms): add Brotli") && log.contains("Edited-By: keyterm-panel"), "{log}");
+        let names = String::from_utf8_lossy(&git(&["show", "--name-only", "--format=", "HEAD"]).stdout).trim().to_string();
+        assert_eq!(names, "keyterms.toml");
+        // Nothing changed against HEAD: no commit.
+        assert!(!crate::add::commit_edited_files(&files, &subject, "keyterm panel", 1, &|_| {})[0].committed);
+        std::fs::remove_dir_all(&d).ok();
+    }
+}

@@ -21,6 +21,12 @@
 //!   seconds held (default 3) after a `state` line with this pid, both window numbers and the
 //!   pill's rectangle (y down from the primary screen's top), so `tool/test-pill-placement.sh`
 //!   reads the stacking from CGWindowList and takes a screenshot meanwhile.
+//! - `--probe-pill-click-routes` (item 567): where a press goes (cancel control, name, chip, free
+//!   area) on the idle and the recording pill, through the pill's one hit test; a click on the free
+//!   area of the idle pill opens the key-term panel (a helper, shown, never key: the probe sets
+//!   `DICTATION_KEYTERM_PANEL_PROBE=1`) and a second closes it, a click just after a close does not
+//!   reopen it, a recording closes it, and a free click on the recording pill opens nothing.
+//!   Needs a scratch `DICTATION_CONFIG_DIR` (the panel reads its keyterm files).
 //! - `--probe-gpt-pill [RECORD_S [AUDIO_S [WAIT_S [done|raw|fail [CHUNKS]]]]]`: the pill with a
 //!   synthetic level, for eyeballing and measuring.
 
@@ -595,5 +601,65 @@ pub fn placement(a: &[String]) -> i32 {
     println!("tray menu clicked={clicked} pid={} visible={} item={}", std::process::id(), pill::visible(), pill::tray_snapshot());
     flush();
     pill::spin_events(hold + 0.5);
+    0
+}
+
+pub fn click_routes() -> i32 {
+    if dictation_core::env::var_os("DICTATION_CONFIG_DIR").is_none() || dictation_core::env::var_os("DICTATION_GPT_PILL_STATE").is_none() {
+        eprintln!("--probe-pill-click-routes opens the key-term panel on the settings folder: set DICTATION_CONFIG_DIR and DICTATION_GPT_PILL_STATE to scratch paths");
+        return 64;
+    }
+    // The helper the free click starts inherits this: shown, never key, its test hooks on.
+    std::env::set_var("DICTATION_KEYTERM_PANEL_PROBE", "1");
+    pill::start_app_for_probe();
+    super::tap::GPT_LIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let routes = |state: &str| {
+        for (what, at) in pill::probe_press_points() {
+            match at {
+                Some((x, y, p)) => println!("{state} {what} at ({x:.0}, {y:.0}): {p:?}"),
+                None => println!("{state} {what}: none"),
+            }
+        }
+        flush();
+    };
+    let open = super::keyterm_panel::is_open;
+    let wait = |want: bool| {
+        let t = Instant::now();
+        while open() != want && t.elapsed().as_secs_f64() < 5.0 {
+            pill::spin(0.05);
+        }
+        open()
+    };
+    let fp = || super::counters::footprint(super::sys::getpid()).map(|f| f.0 >> 10).unwrap_or(0);
+    pill::rest();
+    pill::spin(0.3);
+    routes("idle");
+    let (fx, fy, fw, fh) = pill::frame();
+    println!("pill frame ({fx:.0}, {fy:.0}) {fw:.0} x {fh:.0}");
+    let before = fp();
+    pill::probe_free_click();
+    println!("idle free click: panel open {}", wait(true));
+    pill::spin(1.0);
+    pill::probe_free_click();
+    println!("second free click: panel open {}", wait(false));
+    pill::spin(0.3);
+    println!("footprint of this process (the pill's) idle before the panel {before} KiB, after it closed {} KiB", fp());
+    pill::probe_free_click();
+    pill::spin(0.2);
+    println!("a click right after the close: panel open {}", open());
+    pill::spin(0.5);
+    pill::probe_free_click();
+    println!("a click 0.7 s after: panel open {}", wait(true));
+    pill::spin(0.5);
+    let quiet = || Some((-60.0f32, -56.0f32, 1.0f64));
+    pill::show_recording("probe-routes", Some("probe"), 60.0, quiet);
+    println!("a dictation starts: panel open {}", wait(false));
+    pill::spin(0.3);
+    routes("recording");
+    pill::spin(0.5);
+    pill::probe_free_click();
+    pill::spin(0.3);
+    println!("recording free click: panel open {}", open());
+    flush();
     0
 }

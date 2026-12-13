@@ -950,12 +950,22 @@ fn is_host_overlay(f: &Path, dir: &Path) -> bool {
 /// that exists but cannot be read, or that a cloud drive has not downloaded yet, is a problem (never
 /// silently the defaults).
 pub fn layers(r: &Resolved) -> Result<Vec<Layer<'static>>, Problem> {
+    layers_over(r, &[])
+}
+
+/// [`layers`] with some files' text given instead of read (`over`: path and text), so a save can be
+/// checked against every layer before it is written (the key-term panel, `keyterm_panel`).
+pub fn layers_over(r: &Resolved, over: &[(PathBuf, String)]) -> Result<Vec<Layer<'static>>, Problem> {
     let mut out = Vec::new();
     if r.builtin {
         out.push(Layer::builtin(r.kind));
     }
     for f in &r.files {
-        match crate::folders::read(f) {
+        let read = match over.iter().find(|(p, _)| p == f) {
+            Some((_, t)) => crate::folders::Read::Text(t.clone()),
+            None => crate::folders::read(f),
+        };
+        match read {
             crate::folders::Read::Text(t) if is_host_overlay(f, &r.dir) => {
                 // A host overlay holds every customization's table: this kind's is the layer.
                 let origin = f.display().to_string();
@@ -1083,7 +1093,13 @@ pub type KeytermList = (String, Vec<crate::keyterms::Keyterm>);
 /// refused `hosts/<computer>.toml` once it held `[devices]`). `strict` (lint): an unknown key is an
 /// error, not an ignored warning.
 pub fn keyterm_lists(r: &Resolved, strict: bool) -> Result<(Vec<KeytermList>, Vec<String>), Vec<String>> {
-    let layers = layers(r).map_err(|p| vec![p.to_string()])?;
+    keyterm_lists_over(r, strict, &[])
+}
+
+/// [`keyterm_lists`] with some files' text given instead of read (`over`: path and text, [`layers_over`]),
+/// so the key-term panel (item 567) checks a save against every layer before it writes anything.
+pub fn keyterm_lists_over(r: &Resolved, strict: bool, over: &[(PathBuf, String)]) -> Result<(Vec<KeytermList>, Vec<String>), Vec<String>> {
+    let layers = layers_over(r, over).map_err(|p| vec![p.to_string()])?;
     let mut warnings = Vec::new();
     let mut lists: Vec<(String, Vec<crate::keyterms::Keyterm>)> = Vec::new();
     let mut errors = Vec::new();

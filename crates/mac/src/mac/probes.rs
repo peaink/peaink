@@ -156,6 +156,8 @@ pub fn dispatch(a: &Args) -> Option<i32> {
         super::pill_probes::name(after(a, "--probe-gpt-pill-name"))
     } else if has("--probe-gpt-pill-placement") {
         super::pill_probes::placement(after(a, "--probe-gpt-pill-placement"))
+    } else if has("--probe-pill-click-routes") {
+        super::pill_probes::click_routes()
     } else if has("--probe-gpt-pill-styles") {
         super::pill_probes::styles(after(a, "--probe-gpt-pill-styles"))
     } else if has("--probe-gpt-pill") {
