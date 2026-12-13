@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.13.10](https://github.com/peaink/peaink/compare/v6.13.9...v6.13.10) - 2026-12-13
+
+### Fixed
+
+- *(mac)* the self-test's wakeups check reads a persistent rise, not one busy minute ([#14](https://github.com/peaink/peaink/pull/14))
+
 ## [6.13.9](https://github.com/peaink/peaink/compare/v6.13.8...v6.13.9) - 2026-12-12
 
 ### Fixed
