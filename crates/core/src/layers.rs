@@ -851,6 +851,14 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// Exactly `files`, in order, no built-in entries (a command given `--file F...`): read by the
+    /// same layer rules as the settings folder `dir`, so a file under `dir/hosts/` is still an
+    /// overlay whose `[<kind>]` table is the layer. The person's own file is the last one.
+    pub fn explicit(kind: Kind, files: Vec<PathBuf>, dir: PathBuf) -> Resolved {
+        let own_file = files.last().cloned().unwrap_or_default();
+        Resolved { kind, builtin: false, files, dir, own_file, contacts: None, dirs: Vec::new(), warnings: Vec::new(), source: Source::Env, ignored: None }
+    }
+
     /// The file the person edits (keyterms: their own list), the editor channels' target.
     pub fn own(&self) -> PathBuf {
         self.own_file.clone()
@@ -1057,6 +1065,24 @@ pub fn polish(r: &Resolved) -> Result<Option<(crate::polish::Settings, Merged)>,
 /// entries have replaced built-in ones and `remove` has dropped built-in ones. Returns the list and
 /// the warnings (duplicates, unknown keys).
 pub fn keyterms(r: &Resolved) -> Result<(Vec<crate::keyterms::Keyterm>, Vec<String>), Vec<String>> {
+    let (lists, mut warnings) = keyterm_lists(r, false)?;
+    let (list, mut dup) = crate::keyterms::union(&lists)?;
+    warnings.append(&mut dup);
+    Ok((list, warnings))
+}
+
+/// One layer's keyterms: its origin (a file, `<file> [keyterms]` for a host overlay, or the built-in list) and its entries.
+pub type KeytermList = (String, Vec<crate::keyterms::Keyterm>);
+
+/// THE keyterms reader (item 565): every layer of `r` as the app reads it, before the union: each
+/// layer's origin and its list, the built-in one already reduced by the person's `remove` and own
+/// entries, plus the unknown-key warnings. A host overlay contributes only its `[keyterms]` table
+/// ([`layers`]), so the other customizations' tables beside it (`[devices]`, `[snippets]`) are never
+/// read as keyterms. Every keyterms command (lint, list, the editor's channel, the Mac's stats) and
+/// the app go through here, so they cannot drift (2026-12-13: lint and list read each file raw and
+/// refused `hosts/<computer>.toml` once it held `[devices]`). `strict` (lint): an unknown key is an
+/// error, not an ignored warning.
+pub fn keyterm_lists(r: &Resolved, strict: bool) -> Result<(Vec<KeytermList>, Vec<String>), Vec<String>> {
     let layers = layers(r).map_err(|p| vec![p.to_string()])?;
     let mut warnings = Vec::new();
     let mut lists: Vec<(String, Vec<crate::keyterms::Keyterm>)> = Vec::new();
@@ -1064,7 +1090,12 @@ pub fn keyterms(r: &Resolved) -> Result<(Vec<crate::keyterms::Keyterm>, Vec<Stri
     let mut removed: BTreeSet<String> = BTreeSet::new();
     for l in &layers {
         let parsed = (|| -> Result<(Vec<crate::keyterms::Keyterm>, Vec<String>), Vec<String>> {
-            let c = clean(Kind::Keyterms, l, &mut warnings).map_err(|p| vec![p.to_string()])?;
+            let mut unknown = Vec::new();
+            let c = clean(Kind::Keyterms, l, &mut unknown).map_err(|p| vec![p.to_string()])?;
+            if strict && !unknown.is_empty() {
+                return Err(unknown.iter().map(|w| w.trim_end_matches(" (ignored)").to_string()).collect());
+            }
+            warnings.append(&mut unknown);
             let text = if c.verbatim { l.text.to_string() } else { merge(Kind::Keyterms, std::slice::from_ref(l)).map_err(|p| vec![p.to_string()])?.text };
             let list = crate::keyterms::parse(&text).map_err(|e| e.into_iter().map(|m| format!("{}: {m}", l.origin)).collect::<Vec<_>>())?;
             Ok((list, c.removes))
@@ -1089,9 +1120,7 @@ pub fn keyterms(r: &Resolved) -> Result<(Vec<crate::keyterms::Keyterm>, Vec<Stri
             });
         }
     }
-    let (list, mut dup) = crate::keyterms::union(&lists)?;
-    warnings.append(&mut dup);
-    Ok((list, warnings))
+    Ok((lists, warnings))
 }
 
 /// Where each effective keyterm comes from: the first of the person's layers that lists it, else the

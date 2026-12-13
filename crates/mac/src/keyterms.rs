@@ -75,12 +75,15 @@ pub fn fold(s: &str) -> String {
 pub fn list() -> Vec<(String, String, String)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for f in crate::config::get().keyterm_files().into_iter().filter(|f| f.exists()) {
-        let Ok(l) = dictation_core::cli::load_keyterms(std::slice::from_ref(&f)) else { continue };
+    // The layers as the app reads them (a host overlay's [keyterms] table, never its other tables);
+    // a broken layer lists nothing, as the app then keeps its last good list.
+    let lists = dictation_core::layers::keyterm_lists(&crate::config::resolved(dictation_core::layers::Kind::Keyterms), false).map(|(l, _)| l).unwrap_or_default();
+    for (origin, l) in lists {
+        let file = std::path::Path::new(&origin).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(origin.clone());
         for k in l {
             if seen.insert(fold(&k.term)) {
                 let kind = match k.kind { Kind::Name => "name", Kind::Email => "email", Kind::Term => "term" };
-                out.push((k.term, kind.to_string(), f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                out.push((k.term, kind.to_string(), file.clone()));
             }
         }
     }

@@ -66,12 +66,6 @@ impl Config {
         dictation_core::env::var_os("DICTATION_LOG_PATH").map(PathBuf::from).unwrap_or_else(|| live_home("Library/Logs/dictation.log"))
     }
 
-    /// keyterms-common.toml, keyterms.toml and the generated contacts list, in that order, each
-    /// with its environment override, else config.toml's `[files]`, else the settings folder.
-    pub fn keyterm_files(&self) -> Vec<PathBuf> {
-        resolved(Kind::Keyterms).files
-    }
-
     /// The person's snippets.toml (the editor and the reconcile's file; the expander layers the
     /// built-in snippets under it): `DICTATION_SNIPPETS_FILE`, else `[files]`, else the folder's.
     pub fn snippets_file(&self) -> PathBuf {
