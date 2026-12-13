@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.14.0](https://github.com/peaink/peaink/compare/v6.13.10...v6.14.0) - 2026-12-13
+
+### Added
+
+- *(keyterms)* keep up to 300 names and terms ([#16](https://github.com/peaink/peaink/pull/16))
+
 ## [6.13.10](https://github.com/peaink/peaink/compare/v6.13.9...v6.13.10) - 2026-12-13
 
 ### Fixed
