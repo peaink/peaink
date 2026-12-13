@@ -17,6 +17,7 @@ mod keeper;
 mod key_feed;
 mod menu_helper;
 mod name;
+mod keyterm_panel;
 mod rename;
 mod layout;
 mod kq;
@@ -376,6 +377,9 @@ pub fn run(mut args: Vec<String>) -> i32 {
     }
     if a.len() == 1 && a[0] == "--rename-helper" {
         return rename::run_helper();
+    }
+    if a.len() == 1 && a[0] == "--keyterms-panel" {
+        return keyterm_panel::run_helper();
     }
     if a.iter().any(|x| x == "--clipboard-keeper") {
         keeper::run_keeper(a.iter().position(|x| x == "--pasteboard").and_then(|i| a.get(i + 1)).map(String::as_str));

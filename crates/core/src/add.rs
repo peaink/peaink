@@ -760,6 +760,56 @@ fn commit_paths_all(top: &Path, paths: &[&str], message: &str, source: &str) -> 
     commit(top, paths, message, EDIT_TRAILER, source)
 }
 
+/// Commits exactly `files`, each in the git work tree that holds it, as one commit per work tree:
+/// `subject`, then `Edited-By: <source>` (the Keyterms view's save, which Snippets.app makes with
+/// git, and the key-term panel's, item 567), then pushes that work tree as an add is pushed (pull
+/// --rebase and retries; never when a commit ahead is someone's own work). A file outside any work
+/// tree, or one with a rebase or merge under way, is reported in its result and left uncommitted.
+pub fn commit_edited_files(files: &[PathBuf], subject: &str, source: &str, retries: u32, sleep: &dyn Fn(u32)) -> Vec<GitResult> {
+    let source = slug(source);
+    let mut by_top: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    let mut out = Vec::new();
+    for f in files {
+        let dir = f.parent().unwrap_or(Path::new("."));
+        let Ok(top) = git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from) else {
+            out.push(GitResult { reason: Some(format!("{} is not in a git work tree: saved, not committed", f.display())), ..Default::default() });
+            continue;
+        };
+        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let rel = canon(f).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| f.display().to_string());
+        match by_top.iter_mut().find(|(t, _)| *t == top) {
+            Some((_, rels)) => rels.push(rel),
+            None => by_top.push((top, vec![rel])),
+        }
+    }
+    for (top, rels) in by_top {
+        let mut g = GitResult { repo: true, ..Default::default() };
+        if let Some(busy) = ["rebase-merge", "rebase-apply", "MERGE_HEAD"].iter().find(|b| git(&top, &["rev-parse", "--git-path", b]).is_ok_and(|p| top.join(&p).exists() || Path::new(&p).exists())) {
+            g.reason = Some(format!("a git {busy} is under way in {}: saved, not committed", top.display()));
+            out.push(g);
+            continue;
+        }
+        let paths: Vec<&str> = rels.iter().map(String::as_str).collect();
+        // A file whose content equals HEAD's (an edit undone) makes no commit.
+        let changed = paths.iter().any(|p| git(&top, &["diff", "--quiet", "HEAD", "--", p]).is_err() || git(&top, &["ls-files", "--error-unmatch", "--", p]).is_err());
+        if !changed {
+            g.reason = Some("no change against HEAD".into());
+            out.push(g);
+            continue;
+        }
+        match commit(&top, &paths, subject, EDIT_TRAILER, &source) {
+            Ok(c) => {
+                g.committed = c.is_some();
+                g.commit = c;
+                push_with_retries(&top, &source, &mut g, retries, sleep);
+            }
+            Err(e) => g.reason = Some(e),
+        }
+        out.push(g);
+    }
+    out
+}
+
 /// The customization's own parser over every layer plus the new file.
 fn full_check(k: AddKind, layers_with_new: &[Layer], h: &ConfigHost) -> Result<(), String> {
     if k == AddKind::Keyterm {

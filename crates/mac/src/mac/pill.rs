@@ -205,22 +205,23 @@ define_class!(
                 }
                 return;
             }
-            // The cancel control first: it sits in the header's corner, never over the name.
-            if PILL.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|pill| pill.cancel_hit(p.x, top))).unwrap_or(false)) {
-                cancel_clicked();
-                return;
-            }
-            let on_name = PILL.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|pill| pill.name_hit(p.x, top))).unwrap_or(false));
-            if on_name {
-                start_rename();
-                return;
+            // One hit test decides (`Pill::press_at`): the cancel control, the name, a chip, or the free area.
+            match PILL.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|pill| pill.press_at(p.x, top)))).unwrap_or(Press::Free) {
+                Press::Cancel => return cancel_clicked(),
+                Press::Rename => return start_rename(),
+                Press::Chip | Press::Free => {}
             }
             let menu = PILL.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().and_then(|pill| pill.chip_menu_at(p.x, top))));
             match menu {
                 Some((menu, at)) => pop_up(&menu, at, self),
+                // Anywhere else: a drag moves the pill, a click (no movement past DRAG_SLOP) opens
+                // or closes the key-term panel beneath it (item 567).
                 None => {
                     if let Some(w) = self.window() {
-                        w.performWindowDragWithEvent(event);
+                        match click_or_drag(&w, event) {
+                            Gesture::Drag(e) => w.performWindowDragWithEvent(&e),
+                            Gesture::Click => keyterm_panel_clicked(),
+                        }
                     }
                 }
             }
@@ -285,10 +286,63 @@ define_class!(
             let f = PILL.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|p| p.panel.frame())));
             if let Some(f) = f {
                 m::save_spot(f.origin.x, f.origin.y + f.size.height, &screens_and_mouse().0);
+                super::keyterm_panel::follow(f.origin.x, f.origin.y, f.size.width);
             }
         }
     }
 );
+
+/// What a press on the pill is for, by where it lands: the cancel control first (it sits in the
+/// header's corner, never over the name), then the name, then a chip (idle only), else the free area,
+/// where a drag moves the pill and a click opens the key-term panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Cancel,
+    Rename,
+    Chip,
+    Free,
+}
+
+/// A press on the pill's free area, followed until it is a drag or a click.
+enum Gesture {
+    /// The pointer moved past the slop with the button down: the event that did it starts the drag.
+    Drag(Retained<NSEvent>),
+    /// Released without moving.
+    Click,
+}
+
+/// Follows a mouse-down until the button is released (a click) or the pointer moves past
+/// `pill_model::DRAG_SLOP` (a drag, which AppKit then runs as before, so moving the pill is unchanged).
+fn click_or_drag(w: &NSWindow, down: &NSEvent) -> Gesture {
+    use objc2_app_kit::{NSEventMask, NSEventType};
+    let start = down.locationInWindow();
+    loop {
+        let Some(e) = w.nextEventMatchingMask(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp) else { return Gesture::Click };
+        if e.r#type() == NSEventType::LeftMouseUp {
+            return Gesture::Click;
+        }
+        let p = e.locationInWindow();
+        if m::is_drag((start.x, start.y), (p.x, p.y)) {
+            return Gesture::Drag(e);
+        }
+    }
+}
+
+/// Whether the pill's mode lets a click open the key-term panel: not while a dictation records,
+/// transcribes or is polished (its delivery must never land in the panel).
+fn panel_allowed(mode: Mode) -> bool {
+    matches!(mode, Mode::Idle | Mode::Done | Mode::Failed)
+}
+
+/// A click on the pill's free area: the key-term panel opens under the pill, or closes.
+fn keyterm_panel_clicked() {
+    let at = PILL.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|p| (p.mode, p.panel.frame()))));
+    let Some((mode, f)) = at else { return };
+    if !panel_allowed(mode) {
+        return super::keyterm_panel::close();
+    }
+    super::keyterm_panel::toggle(f.origin.x, f.origin.y, f.size.width);
+}
 
 /// What this Mac can do with `[pill] placement` (item 184): in front, behind every window, or in
 /// the menu bar (tray.rs).
@@ -758,6 +812,19 @@ impl Pill {
         matches!(self.mode, Mode::Idle | Mode::Recording)
     }
 
+    /// What a press at (x, top) is for ([`Press`]).
+    fn press_at(&self, x: f64, top: f64) -> Press {
+        if self.cancel_hit(x, top) {
+            Press::Cancel
+        } else if self.name_hit(x, top) {
+            Press::Rename
+        } else if self.mode == Mode::Idle && self.chip_rects.iter().any(|(_, r)| x >= r.origin.x - 3.0 && x <= r.origin.x + r.size.width + 3.0 && top >= r.origin.y - 3.0 && top <= r.origin.y + r.size.height + 3.0) {
+            Press::Chip
+        } else {
+            Press::Free
+        }
+    }
+
     fn name_hit(&self, x: f64, top: f64) -> bool {
         let r = self.name_rect;
         self.name_clickable() && r.size.width > 0.0 && x >= r.origin.x - 4.0 && x <= r.origin.x + r.size.width + 4.0 && top >= r.origin.y - 4.0 && top <= r.origin.y + r.size.height + 4.0
@@ -1061,8 +1128,9 @@ impl Pill {
     // ── states ──
 
     fn show_recording(&mut self, id: &str, input: Option<&str>, cap: f64, sample: Sample) {
-        // A dictation never waits on (or types into) an open rename field.
+        // A dictation never waits on (or types into) an open rename field or key-term panel.
         super::rename::cancel();
+        super::keyterm_panel::close();
         self.reset();
         self.owner = Some(id.to_string());
         self.set_mode(Mode::Recording);
@@ -1149,6 +1217,7 @@ impl Pill {
 
     fn show_transcribing(&mut self, id: &str, audio_seconds: f64, input: Option<&str>, chunks: usize) {
         super::rename::cancel();
+        super::keyterm_panel::close();
         self.set_hover(false);
         self.stop_timers();
         self.epoch += 1;
@@ -1433,6 +1502,7 @@ impl Pill {
 
     fn hide(&mut self) {
         super::rename::cancel();
+        super::keyterm_panel::close();
         self.set_hover(false);
         self.reset();
         self.panel.orderOut(None);
@@ -2046,6 +2116,33 @@ pub fn probe_click_cancel() -> bool {
         return true;
     }
     false
+}
+
+/// A point on the pill (x, y from the top) and where a press there goes.
+pub type PressPoint = (f64, f64, Press);
+
+/// For probes (item 567): where a press on the pill goes, at the cancel control's centre, the name's,
+/// the first chip's and the first free point found scanning the pill (None where there is none).
+pub fn probe_press_points() -> Vec<(&'static str, Option<PressPoint>)> {
+    PILL.with(|c| {
+        let Ok(g) = c.try_borrow() else { return Vec::new() };
+        let Some(p) = g.as_ref() else { return Vec::new() };
+        let centre = |r: CGRect| (r.size.width > 0.0).then(|| (r.origin.x + r.size.width / 2.0, r.origin.y + r.size.height / 2.0));
+        let at = |pt: Option<(f64, f64)>| pt.map(|(x, y)| (x, y, p.press_at(x, y)));
+        let f = p.panel.frame().size;
+        let free = (0..40).flat_map(|i| (0..8).map(move |j| (f.width * (i as f64 + 0.5) / 40.0, f.height * (j as f64 + 0.5) / 8.0))).find(|(x, y)| p.press_at(*x, *y) == Press::Free);
+        vec![
+            ("cancel", at(if p.cancellable() { centre(p.cancel_rect) } else { None })),
+            ("name", at(if p.name_clickable() { centre(p.name_rect) } else { None })),
+            ("chip", at(p.chip_rects.first().and_then(|(_, r)| centre(*r)))),
+            ("free", at(free)),
+        ]
+    })
+}
+
+/// For probes: a click on the free area, as `mouseDown:` handles one that was not a drag.
+pub fn probe_free_click() {
+    keyterm_panel_clicked();
 }
 
 /// For probes: the cancel control's centre in AppKit's screen coordinates (origin at the main

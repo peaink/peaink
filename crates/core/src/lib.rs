@@ -74,6 +74,7 @@ pub mod env;
 pub mod folders;
 pub mod gpt_chain;
 pub mod idle_drop;
+pub mod keyterm_panel;
 pub mod keyterms;
 pub mod last_good;
 pub mod layers;

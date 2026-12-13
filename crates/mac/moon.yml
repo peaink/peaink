@@ -63,6 +63,7 @@ tasks:
       - 'inkwire:test-settings-reload'
       - 'inkwire:test-hotkeys-last-good'
       - 'inkwire:test-cancel'
+      - 'inkwire:test-keyterm-panel'
   check:
     deps:
       - '~:smoke'

@@ -292,6 +292,15 @@ tasks:
       cache: false
       priority: 'high'   # long: start first (see test-dictation-settle)
 
+  # The key-term panel under the pill (item 567): click routing (cancel, rename, chips, a free click opens and closes
+  # the panel, a dictation start closes it), the panel's edits written and committed with Edited-By and pushed,
+  # contacts read-only, sorting, a full list asking which term to drop, its footprint while open.
+  test-keyterm-panel:
+    script: 'bash tool/test-keyterm-panel.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
   # The pill's cancel control at every stage before the paste (item 473): nothing uploaded while recording, the
   # request in flight closed while transcribing or polishing, nothing pasted, nothing left, memory back to idle.
   test-cancel:
@@ -489,6 +498,7 @@ tasks:
       - '~:conformance'
       - '~:test-chunk-join'
       - '~:test-cancel'
+      - '~:test-keyterm-panel'
 
   check:
     deps:
