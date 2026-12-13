@@ -88,6 +88,7 @@ fn spec() -> serde_json::Value {
             {"name": "config show", "args": ["[--origin]", "[--json]", "[--kind custom_spelling|keyterms]"], "about": "every effective value of config.toml (with this computer's hosts/<computer>.toml and config.local.toml) and of each customization (the file, its drop-in folder <name>.d/, this computer's overlay, <name>.local.toml), and with --origin the file each came from (built-in for a default); --json adds the precedence chain"},
             {"name": "config state", "args": ["--dry-run | --apply | --revert"], "about": "the app's own files an older build left in the settings folder (adopt's record) moved to ~/.local/state/dictation, as the pill does at its start; --revert puts them back. JSON report; exit 2 when a name is in both folders with different contents"},
             {"name": "pick-folder", "args": ["[START]"], "about": "the folder picker the pill menu runs in a process of its own (the desktop portal, else zenity or kdialog): the chosen folder on stdout, nothing when cancelled; exit 69 when there is none"},
+            {"name": "--keyterms-panel", "about": "the key-term panel under the pill (item 572), a single-use helper the pill starts on a click of the idle strip's free area: one JSON line on stdin (the pill's place), then `frame X TOP W H` and `close`; every keyterm with add, change and remove in place, each committed with Edited-By: keyterm-panel. DICTATION_KEYTERM_PANEL_PROBE=1: no grab, test commands on stdin, JSON lines on stdout"},
             {"name": "config path|check|effective|init|adopt", "args": ["[--plain]", "[--example snippets|custom-spelling|keyterms|polish|hotkeys|config]", "[--kind custom_spelling|keyterms]", "[--values-only]", "[--from <dir>]", "[--copy]", "[--dry-run | --apply | --revert]"], "about": "the settings folder (~/.config/dictation unless DICTATION_CONFIG_DIR or config folder set chose another): custom spelling and keyterms are the built-in defaults with its files over them; config.toml's [builtin] turns the built-in entries off, [files] moves a file. path and check print JSON (check exits 2 on any problem, with file:line:column); effective prints each value as a dictation uses it; init writes the examples, never over a file; adopt makes this seat read only its own files (adopt --revert undoes it)"},
             {"name": "display-name get|set|reset|check", "args": ["[NAME]"], "about": concat!("the name every surface shows (default ", dictation_core::brand_display_name!(), "), in display-name in the same folder; the running pill shows a change at once")}
         ],
@@ -178,6 +179,7 @@ pub fn main(mut args: Vec<String>) -> i32 {
         "add" => return shared_cli(|stdin| engine::add_cli(&p, &args[1..], stdin), false),
         "commit" => return shared_cli(|_| engine::commit_cli(&p, &args[1..]), false),
         "pick-folder" => return pick_folder(args.get(1).map(String::as_str)),
+        "--keyterms-panel" => return keyterm_panel(&p),
         "keyterms" => {
             // Without --file the chain is read as the app reads it (dictation-core layers::keyterm_lists).
             let chain = engine::resolved(&p, dictation_core::layers::Kind::Keyterms);
@@ -308,6 +310,24 @@ fn cmd_pill(p: Paths, desktop: resident::Desktop) -> i32 {
         }
     }
     rc
+}
+
+/// `--keyterms-panel`: the key-term panel's helper (dictation-linux `keyterm_panel_window`), on the keyterm lists as
+/// the dictation reads them. No ledger of uses on Linux yet, so every term's count is 0 (sorting by uses then sorts by term).
+fn keyterm_panel(p: &Paths) -> i32 {
+    let r = engine::resolved(p, dictation_core::layers::Kind::Keyterms);
+    let session = dictation_core::keyterm_panel::Session::new(r, Box::new(|_| 0));
+    let socket = p.socket.clone();
+    let opts = dictation_linux::keyterm_panel_window::Options {
+        probe: dictation_core::env::var("DICTATION_KEYTERM_PANEL_PROBE").as_deref() == Ok("1"),
+        log: Box::new(|l| log(l)),
+        toggle: Box::new(move || {
+            if let Err(e) = control::send(&socket, "toggle", Duration::from_secs(5)) {
+                log(&format!("[keyterm-panel] Super+V: the pill did not answer ({e:?})"));
+            }
+        }),
+    };
+    dictation_linux::keyterm_panel_window::run(session, opts)
 }
 
 /// `pick-folder [START]`: the folder picker for the menu's "Settings folder…" (the desktop portal,

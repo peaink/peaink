@@ -54,7 +54,11 @@ pub const RENAME_HINT: &str = "点击改名";
 pub const RENAME_MENU: &str = "改名…";
 /// The settings folder's item (the core's English is `folders::MENU`): the folder picker, then a restart.
 pub const SETTINGS_FOLDER_MENU: &str = "设置文件夹…";
+/// The menu's way to the key-term panel (item 572), beside a click on the key-terms mark.
+pub const KEYTERMS_MENU: &str = "关键词…";
 pub const CHIP_HINT: &str = "点击选择下一段的润色风格";
+/// The key-terms mark at the idle strip's right end (item 572): a click opens the key-term panel beneath the pill.
+pub const TERMS_HINT: &str = "关键词（Key terms）：点击查看、添加、修改";
 /// The keys line under the rename field. No input method reaches the field (the pill is never
 /// focused, so fcitx/ibus never attach), so a Chinese name is typed elsewhere and pasted.
 pub const RENAME_KEYS: &str = "回车 = 保存 · Esc = 取消 · 中文名：复制后 Ctrl+V 粘贴";

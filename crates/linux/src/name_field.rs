@@ -48,6 +48,9 @@ pub struct Field {
     cursor: usize,
     /// Everything selected (the state it opens in, and Ctrl+A).
     all: bool,
+    /// The most visible characters it holds: the core's name cap, or another field's (the key-term panel's
+    /// cells take a keyterm's, item 572).
+    cap: usize,
 }
 
 const XK_BACKSPACE: u32 = 0xff08;
@@ -64,8 +67,14 @@ const XK_KP_DELETE: u32 = 0xff9f;
 
 impl Field {
     pub fn new(current: &str) -> Field {
+        Field { all: true, ..Field::with_cap(current, dictation_core::display_name::MAX_NAME_CHARS) }
+    }
+
+    /// A field of at most `cap` visible characters, opening with `current` all selected (an empty one
+    /// selects nothing).
+    pub fn with_cap(current: &str, cap: usize) -> Field {
         let text = graphemes(current);
-        Field { cursor: text.len(), text, all: true }
+        Field { cursor: text.len(), all: !text.is_empty(), text, cap }
     }
 
     pub fn text(&self) -> String {
@@ -96,7 +105,7 @@ impl Field {
         }
         let mut changed = was_all;
         for g in graphemes(&clean) {
-            if self.text.len() >= dictation_core::display_name::MAX_NAME_CHARS {
+            if self.text.len() >= self.cap {
                 break;
             }
             self.text.insert(self.cursor, g);

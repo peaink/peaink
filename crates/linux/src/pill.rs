@@ -115,6 +115,31 @@ pub enum Hot {
     Name,
     /// The style chip: a click opens the menu.
     Chip,
+    /// The key-terms mark at the strip's right end (item 572): a click opens the key-term panel
+    /// beneath the pill, as a click anywhere else on the strip that is not the name or the chip.
+    Terms,
+}
+
+/// What a left click on the pill is for, by where it lands (the Mac's `Press`, item 567): the
+/// cancel control first (it sits in the header's corner, never over the name), then the name, then
+/// the style chip (idle only), else the free area, where a drag moves the pill and a click (no
+/// movement past [`DRAG_SLOP`]) opens the key-term panel on the idle strip and dismisses a done or
+/// failed message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Cancel,
+    Rename,
+    Chip,
+    Free,
+}
+
+/// How far the pointer may move (|dx| + |dy|, pixels) between a press on the pill and its release
+/// for the press to be a click, not a drag (the Linux pill's rule since the Python client).
+pub const DRAG_SLOP: i32 = 3;
+
+/// Whether a press at `start` has become a drag at `now`.
+pub fn is_drag(start: (i32, i32), now: (i32, i32)) -> bool {
+    (now.0 - start.0).abs() + (now.1 - start.1).abs() > DRAG_SLOP
 }
 
 pub enum PillEvent {
@@ -131,6 +156,9 @@ pub enum PillEvent {
     Moved { x: i32, top: i32 },
     /// `styles`: the click was on the style chip, so only the styles are listed.
     Menu { x: i16, y: i16, time: u32, styles: bool },
+    /// A click on the idle strip's free area (item 572): the key-term panel opens beneath the pill,
+    /// or closes when it is open.
+    Panel { time: u32 },
 }
 
 pub struct Pill {
@@ -147,6 +175,8 @@ pub struct Pill {
     pub name_tip: String,
     /// The tooltip over the style chip.
     pub chip_tip: String,
+    /// The tooltip over the key-terms mark (item 572).
+    pub terms_tip: String,
     tooltip: Option<(Window, Gcontext)>,
     pub hover_since: Option<Instant>,
     hot: Hot,
@@ -274,7 +304,7 @@ impl Pill {
         let _ = hints.set(&x.conn, win);
         let gc = x.conn.generate_id().map_err(|e| e.to_string())?;
         x.conn.create_gc(gc, win, &CreateGCAux::new()).map_err(e)?;
-        Ok(Pill { win, gc, w: 80, h: 26, anchor, view: View::Idle { name: String::new(), chip: String::new() }, drag: None, pos: (cx - 40, top), tooltip_text: String::new(), name_tip: String::new(), chip_tip: String::new(), tooltip: None, hover_since: None, hot: Hot::None, grabbed: false, mapped: false })
+        Ok(Pill { win, gc, w: 80, h: 26, anchor, view: View::Idle { name: String::new(), chip: String::new() }, drag: None, pos: (cx - 40, top), tooltip_text: String::new(), name_tip: String::new(), chip_tip: String::new(), terms_tip: String::new(), tooltip: None, hover_since: None, hot: Hot::None, grabbed: false, mapped: false })
     }
 
     /// The window's title (what a window list or a screen reader names it): the display name.
@@ -341,7 +371,12 @@ fn row_h(fonts: &Fonts) -> f32 {
 pub struct Boxes {
     pub name: (f32, f32),
     pub chip: (f32, f32),
+    /// The key-terms mark (item 572).
+    pub terms: (f32, f32),
 }
+
+/// The key-terms mark's width: a small list sign after the chip, lit under the pointer.
+const TERMS_W: f32 = 22.0;
 
 fn chip_w(chip: &str, fonts: &mut Fonts) -> f32 {
     // The label, then a chevron that says the chip opens a list.
@@ -352,7 +387,8 @@ pub fn idle_boxes(name: &str, chip: &str, fonts: &mut Fonts) -> Boxes {
     let shown = fonts.ellipsize(name, PX_NAME, NAME_MAX_IDLE);
     let name_end = NAME_X + 2.0 * NAME_INSET + fonts.width(&shown, PX_NAME);
     let c0 = name_end + 4.0;
-    Boxes { name: (NAME_X, name_end), chip: (c0, c0 + chip_w(chip, fonts)) }
+    let c1 = c0 + chip_w(chip, fonts);
+    Boxes { name: (NAME_X, name_end), chip: (c0, c1), terms: (c1 + 2.0, c1 + 2.0 + TERMS_W) }
 }
 
 /// The rename view's parts, as x ranges: the field (as wide as its text, at least
@@ -411,6 +447,19 @@ fn draw_chip(cv: &mut Canvas, fonts: &mut Fonts, x: f32, mid: f32, chip: &str, h
     cv.line(vx + 3.0, vy + 1.5, vx + 6.0, vy - 1.5, 1.4, c);
 }
 
+/// The key-terms mark: three short lines with a dot before each (a list), on a plate when lit.
+fn draw_terms_mark(cv: &mut Canvas, (x0, x1): (f32, f32), mid: f32, hot: bool) {
+    if hot {
+        cv.round_rect(x0, mid - 10.0, x1 - x0, 20.0, 6.0, CHIP_HOT);
+    }
+    let c = if hot { FG } else { DIM };
+    let cx = (x0 + x1) / 2.0;
+    for dy in [-4.0, 0.0, 4.0] {
+        cv.circle(cx - 5.0, mid + dy, 1.1, c);
+        cv.line(cx - 2.5, mid + dy, cx + 6.0, mid + dy, 1.3, c);
+    }
+}
+
 /// Where the cancel control is in a `w` x `h` view (x, y, side), if the view has one: the right end of the top row of
 /// a recording, transcribing or polishing pill.
 pub fn cancel_box(view: &View, w: f32, fonts: &Fonts) -> Option<(f32, f32, f32)> {
@@ -449,8 +498,8 @@ pub fn layout_view(view: &View, fonts: &mut Fonts) -> (f32, f32) {
         let w = match view {
             View::Idle { name, chip } => {
                 let b = idle_boxes(name, chip, fonts);
-                // The chip ends as far from the edge as the name's plate begins.
-                b.chip.1 + NAME_X
+                // The key-terms mark ends as far from the edge as the name's plate begins.
+                b.terms.1 + NAME_X
             }
             View::Rename { text, placeholder, hint, .. } => {
                 let b = rename_boxes(text, placeholder, fonts);
@@ -543,6 +592,11 @@ impl Pill {
         self.mapped
     }
 
+    /// Where the pill is on the screen and its size: (x, y, w, h). The key-term panel hangs under it.
+    pub fn frame(&self) -> (i32, i32, i32, i32) {
+        (self.pos.0, self.pos.1, self.w as i32, self.h as i32)
+    }
+
     pub fn draw(&self, x: &X, fonts: &mut Fonts) {
         let cv = render_view_hot(&self.view, self.hot, self.w as usize, self.h as usize, fonts);
         put(x, self.win, self.gc, &cv);
@@ -579,6 +633,7 @@ pub fn render_view_hot(view: &View, hot: Hot, w: usize, h: usize, fonts: &mut Fo
                 let shown = fonts.ellipsize(name, PX_NAME, NAME_MAX_IDLE);
                 fonts.draw(&mut cv, b.name.0 + NAME_INSET, text_y(PX_NAME, fonts), &shown, PX_NAME, FG);
                 draw_chip(&mut cv, fonts, b.chip.0, mid, chip, hot == Hot::Chip, false);
+                draw_terms_mark(&mut cv, b.terms, mid, hot == Hot::Terms);
             }
             View::Rename { text, before, all, placeholder, hint } => {
                 let b = rename_boxes(text, placeholder, fonts);
@@ -732,7 +787,7 @@ impl Pill {
             Event::MotionNotify(m) if m.event == self.win => {
                 if let Some((x0, y0, wx, wy, moved)) = self.drag {
                     let (dx, dy) = ((m.root_x - x0) as i32, (m.root_y - y0) as i32);
-                    if moved || dx.abs() + dy.abs() > 3 {
+                    if moved || is_drag((0, 0), (dx, dy)) {
                         self.drag = Some((x0, y0, wx, wy, true));
                         self.pos = (wx + dx, wy + dy);
                         let _ = x.conn.configure_window(self.win, &ConfigureWindowAux::new().x(self.pos.0).y(self.pos.1));
@@ -750,24 +805,25 @@ impl Pill {
                     self.size_hints(x, self.pos.0, self.pos.1);
                     return Some(PillEvent::Moved { x: self.pos.0, top: self.pos.1 });
                 }
-                // A click (no drag) on the idle strip's name renames it; anywhere else on the
-                // strip it opens the menu where the next dictation's style is picked, as the right
-                // button does (2026-11-29).
+                // A click (no drag) on the idle strip's name renames it, on the style chip it opens
+                // the style list, anywhere else (the key-terms mark at the right end) it opens the
+                // key-term panel beneath the pill (item 572; until then the menu, which the right
+                // button still opens).
                 if let View::Idle { name, chip } = &self.view {
-                    let hot = self.hot_at(fonts, name.clone(), chip.clone(), b.event_x);
-                    if hot == Hot::Name {
+                    let press = self.press_at(fonts, b.event_x, b.event_y);
+                    if press == Press::Rename {
                         return Some(PillEvent::Rename { time: b.time });
                     }
                     let chip_x = idle_boxes(&name.clone(), &chip.clone(), fonts).chip.0;
-                    // The hover plate goes while a menu is open (it would say "click" under it).
+                    // The hover plate goes while a menu or the panel is open (it would say "click" under it).
                     self.hot = Hot::None;
                     self.hover_since = None;
                     self.draw(x, fonts);
-                    if hot == Hot::Chip {
+                    if press == Press::Chip {
                         // The style list hangs under the chip, never over it.
                         return Some(PillEvent::Menu { x: (self.pos.0 + chip_x as i32 - 1) as i16, y: (self.pos.1 + self.h as i32 + 2) as i16, time: b.time, styles: true });
                     }
-                    return Some(PillEvent::Menu { x: b.root_x, y: b.root_y, time: b.time, styles: false });
+                    return Some(PillEvent::Panel { time: b.time });
                 }
                 return Some(PillEvent::Dismiss);
             }
@@ -790,11 +846,14 @@ impl Pill {
         None
     }
 
+    /// What a left press at (ex, ey) of the pill (window coordinates) is for ([`Press`]).
+    pub fn press_at(&self, fonts: &mut Fonts, ex: i16, ey: i16) -> Press {
+        press_at(&self.view, self.w as f32, fonts, ex, ey)
+    }
+
     /// Whether a point of the pill (window coordinates) is on the cancel control.
     fn cancel_at(&self, fonts: &mut Fonts, ex: i16, ey: i16) -> bool {
-        let Some((cx, cy, side)) = cancel_box(&self.view, self.w as f32, fonts) else { return false };
-        let (ex, ey) = (ex as f32, ey as f32);
-        ex >= cx - 2.0 && ex < cx + side + 2.0 && ey >= cy - 2.0 && ey < cy + side + 2.0
+        self.press_at(fonts, ex, ey) == Press::Cancel
     }
 
     /// The cancel control's centre on the screen, while it shows (the control socket's status
@@ -818,15 +877,7 @@ impl Pill {
     }
 
     fn hot_at(&self, fonts: &mut Fonts, name: String, chip: String, ex: i16) -> Hot {
-        let b = idle_boxes(&name, &chip, fonts);
-        let ex = ex as f32;
-        if ex >= b.name.0 && ex < b.name.1 {
-            Hot::Name
-        } else if ex >= b.chip.0 && ex < b.chip.1 {
-            Hot::Chip
-        } else {
-            Hot::None
-        }
+        hot_at(&name, &chip, fonts, ex)
     }
 
     /// The pointer moved over the idle strip: light what is under it, and start the hover again
@@ -917,6 +968,7 @@ impl Pill {
         match self.hot {
             Hot::Name if !self.name_tip.is_empty() => &self.name_tip,
             Hot::Chip if !self.chip_tip.is_empty() => &self.chip_tip,
+            Hot::Terms if !self.terms_tip.is_empty() => &self.terms_tip,
             _ => &self.tooltip_text,
         }
     }
@@ -939,6 +991,39 @@ impl Pill {
             let _ = x.conn.destroy_window(w);
         }
     }
+}
+
+/// The part of the idle strip at x `ex` (window coordinates).
+fn hot_at(name: &str, chip: &str, fonts: &mut Fonts, ex: i16) -> Hot {
+    let b = idle_boxes(name, chip, fonts);
+    let ex = ex as f32;
+    if ex >= b.name.0 && ex < b.name.1 {
+        Hot::Name
+    } else if ex >= b.chip.0 && ex < b.chip.1 {
+        Hot::Chip
+    } else if ex >= b.terms.0 && ex < b.terms.1 {
+        Hot::Terms
+    } else {
+        Hot::None
+    }
+}
+
+/// The pill's one hit test for a left press ([`Press`]): no X needed, so it is tested on any host.
+pub fn press_at(view: &View, w: f32, fonts: &mut Fonts, ex: i16, ey: i16) -> Press {
+    if let Some((cx, cy, side)) = cancel_box(view, w, fonts) {
+        let (x, y) = (ex as f32, ey as f32);
+        if x >= cx - 2.0 && x < cx + side + 2.0 && y >= cy - 2.0 && y < cy + side + 2.0 {
+            return Press::Cancel;
+        }
+    }
+    if let View::Idle { name, chip } = view {
+        match hot_at(name, chip, fonts, ex) {
+            Hot::Name => return Press::Rename,
+            Hot::Chip => return Press::Chip,
+            _ => {}
+        }
+    }
+    Press::Free
 }
 
 /// Where a ConfigureNotify puts the pill on the screen. A window manager's synthetic one (ICCCM 4.1.5) carries root
@@ -1036,6 +1121,40 @@ mod tests {
         assert_eq!(points[0], points[1]);
         // A label with no dots is measured as written.
         assert_eq!(busy_measure("转写中…"), "转写中…");
+    }
+
+    /// The one hit test (item 572): on the idle strip the name renames, the chip opens the style list, the
+    /// key-terms mark and the strip's gaps are free (the key-term panel); on a recording or busy pill the × cancels
+    /// and the rest is free (a drag); a done or failed pill is all free (a click dismisses it).
+    #[test]
+    fn a_press_goes_where_it_lands() {
+        let mut fonts = Fonts::load();
+        let idle = View::Idle { name: dictation_core::brand::DISPLAY_NAME.into(), chip: "结构化".into() };
+        let (w, h) = layout_view(&idle, &mut fonts);
+        let b = idle_boxes(dictation_core::brand::DISPLAY_NAME, "结构化", &mut fonts);
+        let mid = (h / 2.0) as i16;
+        let at = |x: f32| x.round() as i16;
+        assert_eq!(press_at(&idle, w, &mut fonts, at((b.name.0 + b.name.1) / 2.0), mid), Press::Rename);
+        assert_eq!(press_at(&idle, w, &mut fonts, at((b.chip.0 + b.chip.1) / 2.0), mid), Press::Chip);
+        assert_eq!(press_at(&idle, w, &mut fonts, at((b.terms.0 + b.terms.1) / 2.0), mid), Press::Free);
+        assert_eq!(press_at(&idle, w, &mut fonts, at(w - 1.0), mid), Press::Free, "the strip's right edge");
+        assert!(b.chip.1 <= b.terms.0 && b.terms.1 <= w, "the mark after the chip, inside the strip: {b:?} {w}");
+        let r = rec("BlackHole 2ch");
+        let (rw, _) = layout_view(&r, &mut fonts);
+        let (cx, cy, side) = cancel_box(&r, rw, &fonts).unwrap();
+        assert_eq!(press_at(&r, rw, &mut fonts, at(cx + side / 2.0), at(cy + side / 2.0)), Press::Cancel);
+        assert_eq!(press_at(&r, rw, &mut fonts, 20, 10), Press::Free);
+        for v in [View::Done { text: "t".into() }, View::Failed { text: "f".into() }] {
+            assert_eq!(press_at(&v, 300.0, &mut fonts, 150, 10), Press::Free, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn a_press_is_a_drag_only_past_the_slop() {
+        assert!(!is_drag((10, 10), (10, 10)));
+        assert!(!is_drag((10, 10), (12, 11)), "3 pixels in all is still a click");
+        assert!(is_drag((10, 10), (12, 12)));
+        assert!(is_drag((10, 10), (10, 6)));
     }
 
     #[test]
