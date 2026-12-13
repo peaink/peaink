@@ -283,6 +283,97 @@ fn log_since(off: u64) -> String {
     String::from_utf8_lossy(&b).into_owned()
 }
 
+/// The log's bytes from `from` to `to` (the bridge's minutes before a dictation).
+fn log_between(from: u64, to: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(bridge_log()) else { return String::new() };
+    let _ = f.seek(SeekFrom::Start(from));
+    let mut b = Vec::new();
+    let _ = f.take(to.saturating_sub(from)).read_to_end(&mut b);
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+/// Each heartbeat line's wakeups, cpu seconds and the counters that fired (the minute tick's own `taporder=1` and
+/// `events=none` aside), in order; a heartbeat without wakeups (the first after a start) is left out.
+fn heartbeat_minutes(text: &str) -> Vec<(i64, String, Vec<String>)> {
+    text.lines()
+        .filter(|l| l.contains(" heartbeat footprint="))
+        .filter_map(|l| {
+            let mut w = None;
+            let mut cpu = String::new();
+            let mut own = Vec::new();
+            for tok in l.split_whitespace() {
+                if let Some(v) = tok.strip_prefix("wakeups=") {
+                    w = v.parse().ok();
+                } else if let Some(v) = tok.strip_prefix("cpu=") {
+                    cpu = v.trim_end_matches('s').to_string();
+                } else if w.is_some() && tok != "taporder=1" && tok != "events=none" {
+                    own.push(tok.to_string());
+                }
+            }
+            w.map(|w| (w, cpu, own))
+        })
+        .collect()
+}
+
+fn join(v: &[i64]) -> String {
+    v.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// The 1-minute load average.
+fn load1() -> Option<f64> {
+    let mut l = [0f64; 3];
+    // SAFETY: getloadavg writes at most 3 doubles into the array.
+    (unsafe { libc::getloadavg(l.as_mut_ptr(), 3) } >= 1).then_some((l[0] * 100.0).round() / 100.0)
+}
+
+/// The wakeups verdict (6.13.9 failed a run on 8,10, one busy minute on a busy Mac, and one on 22,7 with the person
+/// back at the keys, while its quiet minutes were the lowest of any release). `after`:
+/// the log since the throwaway closed (the 1st heartbeat still counts the dictation, skipped); `inside`: real input
+/// came after that 1st heartbeat. Both minutes single-digit: pass; one not: "more" (read the 4th) and two
+/// single-digit minutes of three pass, since a leaked timer raises every minute; input inside: n/a; a fail names
+/// what the bridge counted, its cpu, its minutes before (`before`) and the load. Returns (verdict, minutes, note).
+fn wakeups_verdict(after: &str, inside: bool, before: &[i64], load: Option<f64>) -> (&'static str, Vec<i64>, Option<String>) {
+    let read: Vec<_> = heartbeat_minutes(after).into_iter().skip(1).take(3).collect();
+    let ws: Vec<i64> = read.iter().map(|m| m.0).collect();
+    if ws.len() < 2 {
+        return ("fail", ws, Some("wakeups: fewer than 3 heartbeats after the delivery (the bridge's minute tick did not come)".into()));
+    }
+    if inside {
+        let n = format!("wakeups {} not read: real key or mouse input inside the minutes read (the person's keys and pointer wake the bridge's tap)", join(&ws));
+        return ("n/a", ws, Some(n));
+    }
+    let quiet = ws.iter().filter(|w| **w < 10).count();
+    match (ws.len(), quiet) {
+        (2, 2) => return ("pass", ws, None),
+        (2, 1) => return ("more", ws, None),
+        (n, q) if n >= 3 && q >= 2 => {
+            let n = format!("wakeups {}: one minute of 10 or more, the others single-digit (a passing disturbance, not a timer the dictation left running)", join(&ws));
+            return ("pass", ws, Some(n));
+        }
+        _ => {}
+    }
+    let mut own: Vec<String> = read.iter().flat_map(|m| m.2.clone()).collect();
+    own.sort();
+    let cpus: Vec<&str> = read.iter().map(|m| m.1.as_str()).collect();
+    let mut n = format!("wakeups {} (cpu {} s; single digits wanted in two of the minutes read): ", join(&ws), cpus.join(","));
+    if own.is_empty() {
+        n += "no event counted by the bridge in those minutes (the minute tick only) and no real input";
+    } else {
+        n += &format!("the bridge's own events in those minutes: {}", own.join(" "));
+    }
+    if !before.is_empty() {
+        n += &format!("; its minutes before this dictation: {}", join(before));
+        if own.is_empty() && before.iter().max().is_some_and(|m| *m >= 6) {
+            n += " (already above its floor of 4: the Mac around it was busy, look at what else ran)";
+        }
+    }
+    if let Some(l) = load {
+        n += &format!("; load average {l}");
+    }
+    ("fail", ws, Some(n))
+}
+
 fn groups(pattern: &str, text: &str) -> Option<Vec<String>> {
     let c = Regex::new(pattern).ok()?.captures(text)?;
     Some((0..c.len()).map(|i| c.get(i).map(|m| m.as_str().to_string()).unwrap_or_default()).collect())
@@ -823,19 +914,46 @@ fn live_run(trigger: &str, loopback: bool, overridden: bool, audio_path: &str, w
         checks.insert("gfx", "pass");
     }
     let mut wakes: Vec<i64> = Vec::new();
+    // The bridge's own minutes before this dictation (the person idle): the fail note's comparison.
+    let before: Vec<i64> = { let w = heartbeat_minutes(&log_between(off.saturating_sub(65_536), off)).into_iter().map(|m| m.0).collect::<Vec<_>>(); w[w.len().saturating_sub(5)..].to_vec() };
     if checks["delivered"] == "pass" && wait_heartbeats {
+        // The 1st heartbeat still counts the dictation (skipped); its arrival opens the minutes read, and real input
+        // after it lands inside them (wakeups_verdict). One minute single-digit, one not: one more is read.
         let hb_off = log_size();
-        let until = Instant::now() + Duration::from_secs(260);
-        while Instant::now() < until && all("heartbeat footprint=", &log_since(hb_off)).len() < 3 {
-            pause(1.0);
-        }
+        let mut hb1: Option<Instant> = None;
+        let mut want = 3;
+        let verdict = loop {
+            let until = Instant::now() + Duration::from_secs(if want == 3 { 260 } else { 80 });
+            loop {
+                let n = all("heartbeat footprint=", &log_since(hb_off)).len();
+                if n >= 1 && hb1.is_none() {
+                    hb1 = Some(Instant::now());
+                }
+                if n >= want || Instant::now() >= until {
+                    break;
+                }
+                pause(1.0);
+            }
+            let inside = hb1.is_some_and(|t| hid_idle() >= 0.0 && hid_idle() < t.elapsed().as_secs_f64());
+            let v = wakeups_verdict(&log_since(hb_off), inside, &before, load1());
+            if v.0 == "more" && want == 3 {
+                want = 4;
+                continue;
+            }
+            break v;
+        };
         let after = log_since(hb_off);
-        wakes = all(r"heartbeat footprint=.*wakeups=([0-9]+)", &after).iter().filter_map(|g| g[1].parse().ok()).skip(1).take(2).collect();
+        wakes = verdict.1;
         if after.contains("=== inkwire starting ===") {
             checks.insert("wakeups", "n/a");
             notes.push("the bridge restarted during the run: no wakeups reading".into());
-        } else if wakes.len() == 2 && wakes.iter().all(|w| *w < 10) {
-            checks.insert("wakeups", "pass");
+        } else {
+            checks.insert("wakeups", if verdict.0 == "more" { "fail" } else { verdict.0 });
+            if let Some(n) = verdict.2 {
+                notes.push(n);
+            } else if verdict.0 == "more" {
+                notes.push(format!("wakeups {}: the 4th heartbeat did not come", join(&wakes)));
+            }
         }
     } else if !wait_heartbeats {
         checks.insert("wakeups", "n/a");
@@ -857,7 +975,7 @@ fn live_run(trigger: &str, loopback: bool, overridden: bool, audio_path: &str, w
     let ms = meter.as_ref();
     emit(
         json!({"result": result, "id": id, "audio_path": audio_path, "checks": checks, "custom_spelling_hits": format!("{hits} of {}", chosen.len()),
-            "opus_bytes": opus_bytes, "peak_mb": max(&fps), "max_gfx_mb": max(&gfxs), "wakeups_after": wakes,
+            "opus_bytes": opus_bytes, "peak_mb": max(&fps), "max_gfx_mb": max(&gfxs), "wakeups_after": wakes, "wakeups_before": before,
             "meter": {"speech_pct": ms.and_then(|g| g[1].parse::<i64>().ok()), "loudest_db": ms.and_then(|g| g[2].parse::<f64>().ok())},
             "clipboard": {"person": person, "run_start": run_start, "after": after, "emptied_for_run": emptied},
             "notes": notes}),
@@ -867,6 +985,35 @@ fn live_run(trigger: &str, loopback: bool, overridden: bool, audio_path: &str, w
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn wakeups_verdict_reads_persistence_input_and_names_the_source() {
+        let hb = |ws: &[&str]| ws.iter().enumerate().map(|(i, w)| format!("2026-12-12 18:{:02}:27  heartbeat footprint=13248KiB peak=14288KiB gfx=0KiB media=0KiB cpu=0.0{:02}s wakeups={w} taporder=1\n", i + 1, i + 1)).collect::<String>();
+        let v = |ws: &[&str], inside: bool, before: &[i64]| super::wakeups_verdict(&hb(ws), inside, before, Some(2.5));
+        assert_eq!(v(&["91", "5", "8"], false, &[4, 4]), ("pass", vec![5, 8], None));
+        assert_eq!(v(&["92", "8", "10"], false, &[7, 6, 7]).0, "more");
+        let (r, w, n) = v(&["92", "8", "10", "7"], false, &[7, 6, 7]);
+        assert_eq!((r, w), ("pass", vec![8, 10, 7]));
+        assert!(n.unwrap().contains("passing disturbance"));
+        let (r, _, n) = v(&["92", "8", "10", "11"], false, &[7, 6, 7]);
+        let n = n.unwrap();
+        assert_eq!(r, "fail");
+        assert!(n.contains("no event counted") && n.contains("before this dictation: 7,6,7") && n.contains("the Mac around it was busy") && n.contains("load average 2.5"), "{n}");
+        let (r, _, n) = v(&["91", "22", "7"], true, &[4]);
+        assert_eq!(r, "n/a");
+        assert!(n.unwrap().contains("real key or mouse input inside the minutes read"));
+        let (r, w, n) = v(&["300", "34", "34"], false, &[4, 4]);
+        assert_eq!((r, w.clone()), ("fail", vec![34, 34]));
+        assert!(!n.unwrap().contains("was busy"));
+        assert_eq!(v(&["92", "13", "10"], false, &[]).0, "fail");
+        let (r, _, n) = v(&["92", "12 switch=3", "11 switch=2 settings=1"], false, &[4]);
+        assert_eq!(r, "fail");
+        assert!(n.unwrap().contains("own events in those minutes: settings=1 switch=2 switch=3"));
+        assert_eq!(v(&["92", "4"], false, &[]).0, "fail");
+        // The first heartbeat after a start has no wakeups: never counted as a minute.
+        let fresh = "2026-12-12 18:00:27  heartbeat footprint=1KiB peak=1KiB taporder=1\n";
+        assert_eq!(super::heartbeat_minutes(fresh).len(), 0);
+    }
     /// Every log pattern in this file (each raw-string or plain literal given to `groups`, `all`
     /// or `wait_log`, `{id}` filled in) compiles under regex-lite and finds exactly what the full
     /// regex crate finds (the engine until 2026-11-30) in a log holding every line they look for.
