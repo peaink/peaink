@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.17.0](https://github.com/peaink/peaink/compare/v6.16.0...v6.17.0) - 2026-12-13
+
+### Added
+
+- *(linux)* edit key terms from a panel under the dictation pill ([#24](https://github.com/peaink/peaink/pull/24))
+
 ## [6.16.0](https://github.com/peaink/peaink/compare/v6.15.0...v6.16.0) - 2026-12-13
 
 ### Added
