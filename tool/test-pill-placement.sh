@@ -24,8 +24,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/tool/lib/test-scratch.sh" # the binary writes only into this run's scratch folders, never the live bridge's
 . "$ROOT/tool/lib/live-keys-gate.sh" # lkg_screen_locked only: nothing here posts a key
 inkwire_bin_resolve "$ROOT" || exit 1
-W="$(mktemp -d)"; PP=""
-trap '[ -n "$PP" ] && kill "$PP" 2>/dev/null; rm -rf "$W"' EXIT
+W="$(mktemp -d)"; PP=""; WATCH=""
+trap '[ -n "$PP" ] && kill "$PP" 2>/dev/null; [ -n "$WATCH" ] && kill "$WATCH" 2>/dev/null; rm -rf "$W"' EXIT
 SHOTS="${DICTATION_TEST_SHOTS:-$W/shots}"; mkdir -p "$SHOTS" "$W/cfg"
 PASS=0; FAIL=0
 check() {  # condition description
@@ -59,12 +59,29 @@ menubar() {  # pid
   local pid="$1" of n pos size desc
   [[ "$pid" =~ ^[0-9]+$ ]] || { echo "0||"; return; }
   of="menu bar 1 of (first process whose unix id is $pid)"
-  se() { /usr/bin/osascript -e "tell application \"System Events\" to get $1" 2>/dev/null; }
+  se() { /usr/bin/osascript -e "tell application \"System Events\" to get $1" 2>>"$W/ax-errors"; }
   n=$(se "count of menu bar items of $of") || n=0
   [ "${n:-0}" -ge 1 ] 2>/dev/null || { echo "0||"; return; }
   pos=$(se "position of menu bar item 1 of $of"); size=$(se "size of menu bar item 1 of $of")
   desc=$(se "description of menu bar item 1 of $of")
   echo "$n|$(tr -d ' ' <<<"$pos,$size")|$desc"
+}
+# The item as Accessibility reads it once the menu bar has caught up with the bridge: read until the answer is whole
+# (an item, its x,y,w,h, its description) and says WANT, for up to AX_SETTLE_S (3) s. The item belongs to this process,
+# but the menu bar lays it out in its own process after the status changes, so a read right after a change can find
+# the item missing or its position empty (item 593: "0||" at rested, "1|,34,24" while recording, each with every other
+# check of the run passing). Prints the last read; AX_SETTLED_MS says when it settled (-1: never).
+menubar_settled() {  # pid want
+  local t0 a end
+  t0=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000'); end=$((SECONDS + ${AX_SETTLE_S:-3}))
+  while :; do
+    a=$(menubar "$1")
+    if [[ "${a%%|*}" -ge 1 && "$a" =~ ^[0-9]+\|-?[0-9]+,-?[0-9]+,[0-9]+,[0-9]+\| && "$a" == *": $2" ]]; then
+      AX_SETTLED_MS=$(( $(perl -MTime::HiRes=time -e 'printf "%d", time*1000') - t0 )); echo "$a"; return 0
+    fi
+    [ "$SECONDS" -lt "$end" ] || { AX_SETTLED_MS=-1; echo "$a"; return 1; }
+    sleep 0.1
+  done
 }
 
 # A process's on-screen windows, as "x,y,w,h" each (the menu helper's menu).
@@ -83,6 +100,52 @@ function run(argv) {
   return out.join(" ");
 }
 JXA
+}
+
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
+secs() { awk -v m="$1" 'BEGIN { if (m < 0) print "never"; else printf "+%.1f s", m / 1000 }'; }
+
+# What happens in the probe, watched by a process of its own from the probe's start to its end (item 596), so nothing
+# depends on how far the checks below have got: each stdout line with when it was printed ($W/out.t: "<ms> <line>",
+# ms from the probe's start), and, once the tray has rested, the menu helper (a child of the probe) and its menu window,
+# the first time each shows, and when the helper is gone ($W/menu: "<helper pid>|<its windows>|<ms>|<ms>|<ms>", written
+# when the probe has exited).
+# The checks used to look for the helper only from the probe's "tray menu" line on (1 s after the click), but a person's
+# key or click anywhere ends a pop-up menu's tracking: on a Mac in use the menu closed 0.1 to 2.6 s after it showed
+# (6 of 40 runs on 2026-12-13; in the 4 measured, the last key or click was under 0.4 s before), twice before that
+# line, and the check found no helper ("helper pid none after -1 ms", item 596).
+watch_probe() {
+  local n=0 m t helper="" mw="" h=-1 w=-1 e=-1 rested=0 alive=1
+  while [ "$alive" = 1 ]; do
+    kill -0 "$PP" 2>/dev/null || alive=0  # one more pass after the exit: the last lines
+    m=$(wc -l <"$W/out"); m=${m//[!0-9]/}
+    if [ "${m:-0}" -gt "$n" ]; then
+      t=$(( $(now_ms) - T0 ))
+      sed -n "$((n + 1)),${m}p" "$W/out" | sed "s/^/$t /" >>"$W/out.t"; n=$m
+      grep -q '^tray rested' "$W/out" && rested=1
+    fi
+    # and when the helper is gone (how long it showed the menu: --hold s, or less when it failed to)
+    if [ -n "$helper" ] && [ "$e" = -1 ] && ! kill -0 "$helper" 2>/dev/null; then e=$(( $(now_ms) - T0 )); fi
+    if [ "$rested" = 1 ] && [ -z "$mw" ] && [ "$alive" = 1 ]; then
+      if [ -z "$helper" ]; then
+        helper=$(pgrep -P "$PP" -f -- '--menu-helper' | head -1 || true)
+        [ -n "$helper" ] && h=$(( $(now_ms) - T0 ))
+      fi
+      if [ -n "$helper" ]; then
+        mw=$(menu_windows "$helper")
+        # the screenshot while the menu is up (it may close before the checks get to its line)
+        [ -n "$mw" ] && { w=$(( $(now_ms) - T0 )); /usr/sbin/screencapture -x -R "${mw%% *}" "$SHOTS/tray-menu.png" 2>/dev/null || true; }
+      fi
+    fi
+    [ "$alive" = 1 ] && sleep 0.05
+  done
+  echo "$helper|$mw|$h|$w|$e" >"$W/menu"
+}
+# When a line was printed (as the watcher saw it) and now, both from the probe's start: "printed +X s, read +Y s".
+when() {  # line
+  local t
+  t=$(awk -v l="$1" '{ t = $1; sub(/^[0-9]+ /, ""); if ($0 == l) { print t; exit } }' "$W/out.t" 2>/dev/null)
+  echo "printed $(secs "${t:--1}"), read $(secs $(( $(now_ms) - T0 )))"
 }
 
 # Behind the lock screen screencapture captures nothing: the screenshots are skipped (said once), the window checks run.
@@ -105,9 +168,13 @@ axcheck() {  # condition description: a check that needs Accessibility
 echo "=== [pill] placement: front and behind read from CGWindowList, the tray from Accessibility ==="
 DICTATION_CONFIG_DIR="$W/cfg" DICTATION_GPT_PILL_STATE="$W/pill.json" DICTATION_POLISH_SELECTION="$W/sel.json" \
   "$BIN" --probe-gpt-pill-placement --hold 4 >"$W/out" 2>"$W/err" &
-PP=$!
+PP=$!; T0=$(now_ms)
+watch_probe & WATCH=$!
 seen=""
-for _ in $(seq 1 200); do
+# Every line is read, until the probe has exited and its last lines are read (a pass after its exit), however long the
+# checks of a step take.
+while :; do
+  alive=1; kill -0 "$PP" 2>/dev/null || alive=0
   while read -r line; do
     case "$line" in
       state\ *)
@@ -118,7 +185,7 @@ for _ in $(seq 1 200); do
         pill=$(sed -n 's/.* pill=\([0-9]*\).*/\1/p' <<<"$line"); cover=$(sed -n 's/.* cover=\([0-9]*\).*/\1/p' <<<"$line")
         rect=$(sed -n 's/.* rect=\([-0-9,]*\).*/\1/p' <<<"$line")
         read -r pl cl pi ci <<<"$(stack "$pill" "$cover")"
-        echo "  $want: effective $eff, pill layer $pl at $pi, throwaway layer $cl at $ci, rect $rect"
+        echo "  $want: effective $eff, pill layer $pl at $pi, throwaway layer $cl at $ci, rect $rect ($(when "$line"))"
         check '[ "$eff" = "$want" ]' "$want: the placement in effect is the one asked for"
         if [ "$want" = front ]; then
           check '[ "$pl" = 25 ] && [ "$pi" -ge 0 ] && [ "$ci" -ge 0 ] && [ "$pi" -lt "$ci" ]' "front: the pill is at the status level (25), in front of a normal window over it"
@@ -132,22 +199,16 @@ for _ in $(seq 1 200); do
         case " $seen " in *" tray:menu "*) continue ;; esac
         seen="$seen tray:menu"
         pid=$(sed -n 's/.* pid=\([0-9]*\).*/\1/p' <<<"$line")
-        # The helper and its window are looked for until they show, for up to about 3 s: the probe keeps the menu open
-        # for --hold s after this line, and under a cold gate's load (every crate rebuilding, the Linux tier beside it)
-        # the helper was not up 1 s after the click (2026-12-10, twice; the same head passed when warm).
-        helper=""; mw=""
-        for _ in $(seq 1 30); do
-          [ -n "$helper" ] || helper=$(pgrep -P "$pid" -f -- '--menu-helper' | head -1 || true)
-          [ -n "$helper" ] && mw=$(menu_windows "$helper")
-          [ -n "$mw" ] && break
-          sleep 0.1
-        done
-        echo "  tray menu: $line; helper pid ${helper:-none}, its windows: ${mw:-none}"
+        # The helper and its window as the watcher saw them, whether the probe still runs or has finished: the
+        # watcher ends with the probe (which holds the menu --hold s and exits --hold + 0.5 s after this line).
+        at=$(when "$line"); wait "$WATCH" 2>/dev/null || true; WATCH=""
+        check '[ "$pid" = "$PP" ]' "tray menu: the probe printing these lines ($pid) is the process the watcher watched ($PP)"
+        IFS='|' read -r helper mw h_ms w_ms e_ms <"$W/menu" || true
+        echo "  tray menu: $line ($at); probe pid $PP, helper pid ${helper:-none} at $(secs "${h_ms:--1}"), its windows: ${mw:-none} at $(secs "${w_ms:--1}"), helper gone at $(secs "${e_ms:--1}") (from the probe's start)"
         check '[[ "$line" == *clicked=true* ]]' "tray menu: the item's button was clicked"
         check '[ -n "$helper" ]' "tray menu: a click opens the menu in the menu helper, a process of its own (child $helper)"
         check '[ -n "$mw" ]' "tray menu: the helper shows a menu window ($mw)"
         check '[[ "$line" == *visible=false* ]]' "tray menu: no pill is shown for the menu"
-        [ -n "$mw" ] && /usr/sbin/screencapture -x -R "$(cut -d' ' -f1 <<<"$mw")" "$SHOTS/tray-menu.png" 2>/dev/null || true
         ;;
       tray\ *)
         step=$(awk '{print $2}' <<<"$line")
@@ -157,9 +218,10 @@ for _ in $(seq 1 200); do
         pid=$(sed -n 's/.* pid=\([0-9]*\).*/\1/p' <<<"$line"); pill=$(sed -n 's/.* pill=\([0-9]*\).*/\1/p' <<<"$line")
         vis=$(sed -n 's/.* visible=\([a-z]*\).*/\1/p' <<<"$line"); item=$(sed -n 's/.* item=\(.*\)$/\1/p' <<<"$line")
         read -r pl _ pi _ <<<"$(stack "$pill" 0)"
-        ax="1||"; [ "$AX" = 1 ] && ax=$(menubar "$pid")
+        case "$step" in recording) say_now=Recording ;; *) say_now=Ready ;; esac
+        ax="1||"; AX_SETTLED_MS=n/a; [ "$AX" = 1 ] && { menubar_settled "$pid" "$say_now" >"$W/ax" || true; ax=$(cat "$W/ax"); }
         axd=$(cut -d'|' -f3- <<<"$ax")
-        echo "  tray $step: effective $eff, pill on screen: bridge $vis / window server index $pi, item $item, Accessibility: $ax"
+        echo "  tray $step: effective $eff, pill on screen: bridge $vis / window server index $pi, item $item, Accessibility: $ax (settled after $AX_SETTLED_MS ms; $(when "$line"))"
         check '[ "$eff" = tray ]' "tray $step: the placement in effect is the tray"
         axcheck '[ "${ax%%|*}" -ge 1 ]' "tray $step: the app has a menu-bar item (Accessibility: $ax)"
         case "$step" in
@@ -187,12 +249,13 @@ for _ in $(seq 1 200); do
     esac
   done <"$W/out"
   [ "$seen" = " front behind tray:idle tray:recording tray:rested tray:menu" ] && break
-  kill -0 "$PP" 2>/dev/null || break
+  [ "$alive" = 1 ] || break
   sleep 0.1
 done
 wait "$PP" 2>/dev/null && rc=0 || rc=$?
 PP=""
 check '[ "$rc" = 0 ]' "the probe exits 0 ($rc; $(tr '\n' ' ' <"$W/err" | cut -c1-200))"
 check '[ "$seen" = " front behind tray:idle tray:recording tray:rested tray:menu" ]' "every placement and tray step was shown ($seen)"
+[ "$FAIL" = 0 ] || [ ! -s "$W/ax-errors" ] || { echo "  System Events errors this run:"; sort "$W/ax-errors" | uniq -c | sed 's/^/    /'; }
 echo "pill-placement: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

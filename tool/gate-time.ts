@@ -22,10 +22,11 @@
 // The log lives in the repository's local state, shared by every worktree and never committed:
 // $(git rev-parse --git-common-dir)/inkwire-gate-times/runs.jsonl (DICTATION_GATE_TIMES overrides the file).
 // The command's own exit code is gate-time's; the log line is written either way.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { hostname, loadavg, cpus, platform as osPlatform } from "node:os";
 import { envVar } from "./lib/env";
+import { moonTasks } from "./gate-summary";
 
 type Rec = Record<string, unknown>;
 const argv = process.argv.slice(2);
@@ -80,26 +81,6 @@ function treeRssKb(root: number): number {
   return total;
 }
 
-function moonTasks(root: string, since: number): Rec[] {
-  const f = join(root, ".moon", "cache", "runReport.json");
-  if (!existsSync(f) || statSync(f).mtimeMs < since) return [];
-  try {
-    const r = JSON.parse(readFileSync(f, "utf8"));
-    return (r.actions ?? [])
-      .filter((a: Rec) => (a.node as Rec)?.action === "run-task")
-      .map((a: Rec) => {
-        const d = a.duration as { secs: number; nanos: number } | undefined;
-        return {
-          name: ((a.node as Rec).params as Rec).target,
-          secs: d ? +(d.secs + d.nanos / 1e9).toFixed(3) : null,
-          status: a.status,
-          started: a.startedAt,
-        };
-      });
-  } catch {
-    return [];
-  }
-}
 
 // JUnit (cargo nextest's): <testcase name=".." classname=".." time=".."> with <failure>/<skipped> children.
 function junitCases(file: string, suite: string): Rec[] {

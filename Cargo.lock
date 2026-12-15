@@ -494,6 +494,7 @@ dependencies = [
  "sha2",
  "unicode-segmentation",
  "ureq",
+ "webpki-roots",
  "x11rb",
  "zbus 5.19.0",
  "zbus 6.6.0",
@@ -522,6 +523,7 @@ dependencies = [
  "toml",
  "unicode-normalization",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

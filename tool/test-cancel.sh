@@ -20,8 +20,8 @@
 #   - polishing:    the same for the polish request (scenario slow-polish).
 #   - the × through Accessibility (2026-12-12; skipped without Accessibility): while transcribing and while polishing,
 #                   a probe not cancelled is read by validate-live's helper (cancel-point, read only): its view carries
-#                   the Cancel action, the pill is the transcribing one (88 high or more) and topmost at the ×; a
-#                   silent recording's "nothing heard" pill carries none and is shorter.
+#                   the Cancel action, the pill is the transcribing one (88 high or more) and topmost at the × (the
+#                   pills of suites running beside it from the same build passed over, item 593); a silent recording's "nothing heard" pill carries none and is shorter.
 #   - --real-click (opt-in, gated like every live-key test: tool/lib/live-keys-gate.sh): a left click posted at the
 #                   control's place on screen, only when the pill's window is topmost there; the frontmost app's pid
 #                   is the same before and after (the pill takes the click without taking focus). Recording,
@@ -167,7 +167,12 @@ ax_read() {
   for _ in $(seq 1 300); do
     if grep -a -q -E "$began" "$W/$name/log" "$W/$name/stderr" 2>/dev/null; then
       sleep "${AX_DELAY:-0.3}"
-      got="$("$HELPER" cancel-point --owner "$PROBE_PID" 2>/dev/null || true)"
+      # --skip-siblings: the gate runs test-gpt-memory and test-gpt-dictate-long beside this suite, each with a pill of
+      # the same build at the same place; the window server lists whichever showed last in front (item 593: every one
+      # of the 16 failures of this check in the week to 2026-12-13 ran beside them, and 6 of 9 runs beside them failed
+      # with a sibling's pill in front, 0 of 4 alone). Their windows are passed over and listed; anything else in
+      # front still fails.
+      got="$("$HELPER" cancel-point --owner "$PROBE_PID" --skip-siblings 2>/dev/null || true)"
       # Read before the stage ended, or the reading proves nothing about it.
       grep -a -q -E "$ended" "$W/$name/log" "$W/$name/stderr" 2>/dev/null || seen=1
       break
@@ -191,7 +196,8 @@ else
     check "$(jq -r '.found == true and .cancellable == true' "$a")" "$st: the pill's view carries the Cancel action (the × shows)" "$(cat "$a")"
     # The transcribing pill (polishing included) is at least PILL_H (88) high; the failed pill that has no × is shorter.
     check "$(jq -r '(.frame[3] // 0) >= 88' "$a")" "$st: the transcribing pill's height ($(jq -c '.frame' "$a"))"
-    check "$(jq -r '.topmost == true' "$a")" "$st: the pill's window is the topmost one at the ×, so a real click lands on it"
+    check "$(jq -r '.topmost == true' "$a")" "$st: the pill's window is the topmost one at the × (other suites' pills of this build aside), so a real click lands on it" "$(jq -c "{frame, point, topmost_window, skipped_siblings}" "$a")"
+    [ "$(jq -r '.skipped_siblings | length' "$a")" = 0 ] || echo "  note  $st: passed over another suite's pill of this build: $(jq -c '.skipped_siblings' "$a")"
   done
   # A recording the silence gate drops shows the failed pill ("nothing heard"): no ×, by design, and shorter than the
   # transcribing pill. This is the 420 x 69 pill the first live cancel-transcribing run found (2026-12-12).

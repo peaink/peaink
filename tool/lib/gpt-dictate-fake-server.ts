@@ -54,6 +54,16 @@
 import { appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
+// A stand-in never outlives the test that started it (item 593, 2026-12-13): a suite killed past its trap (SIGKILL, or
+// moon stopping a failed gate) left its server running in run-capped's job group. It exits once its parent has ended
+// (re-parented, or the pid gone: Windows does not re-parent).
+const PARENT = process.ppid;
+setInterval(() => {
+  let gone = process.ppid !== PARENT;
+  try { process.kill(PARENT, 0); } catch { gone = true; }
+  if (gone) process.exit(0);
+}, 500).unref();
+
 const scenario = process.argv[2] ?? "refresh-ok";
 const logPath = process.argv[3] ?? "/dev/null";
 const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";

@@ -9,7 +9,7 @@ publish = false
 default = ["http"]
 # HTTP through ureq + rustls (ring compiles C, so the Mac's cross type-check of this crate,
 # `moon run inkwire-core:linux-check`, runs without it; the real build is made on Linux).
-http = ["dep:ureq", "dep:rustls"]
+http = ["dep:ureq", "dep:rustls", "dep:webpki-roots"]
 # Microphone backends, compared by measurement on an XFCE desktop (
 # § Audio). The default spawns pw-record and links no audio library.
 audio-pipewire = ["dep:pipewire"]
@@ -37,6 +37,8 @@ libc = "0.2"
 # `rustls` builds aws-lc-rs, a C library compiled with cmake (2026-12-06).
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# The roots ureq used, named because src/http.rs builds the one rustls config every agent shares (TLS resumption, 2026-12-13).
+webpki-roots = { version = "1", optional = true }
 # X11 in pure Rust (no libxcb): the clipboard, XTest for the paste chord, RandR for the
 # monitor, and the pill's window.
 x11rb = { version = "0.14", default-features = false, features = ["xtest", "randr"] }

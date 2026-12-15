@@ -1,0 +1,77 @@
+# gate-units.toml -- the gates tool/gate-reuse.ts may reuse a pass of, and exactly what each one reads (its inputs).
+# Scope: tool/gate's two tiers. Each moon project the `mac` set's tag names may add its own gate-units.toml at its root
+# (more units, or `extend = true` to add paths and exclusions to a set here); gate-reuse.ts loads them from the project
+# graph. Paths: a leading `/` is the repository root, anything else is relative to this file.
+#
+# The fingerprint of a unit: every input's git object id and path, the tool set's outputs, the values of the variables
+# `[env] runs` names (and a unit's own `env`) and the caller's salt. A pass of a unit in `satisfied_by` at the same fingerprint counts too (release runs smoke's suites).
+
+[inputs.mac]
+# tool/gate runs the smoke or check task of every moon project tagged dictation-gate: every tracked file under their
+# roots is an input. A task in them that reads outside its project (a scan of the whole repository) does not belong in
+# this tier: it belongs in the repository's own gate, whose input is the whole tree.
+moon_tag = "dictation-gate"
+# the workspace's moon and toolchain configuration, and the bun dependencies the tests import
+paths = ["/.moon", "/.prototools", "/package.json", "/bun.lock"]
+
+[tools.mac]
+cmds = [
+  "sw_vers -productVersion; sw_vers -buildVersion; uname -m",
+  "rustc -Vv",
+  "cargo -V",
+  "bun --version",
+  "moon --version",
+  "xcrun swiftc --version 2>&1 | head -1",
+  "cargo nextest --version 2>/dev/null | head -1 || echo none",
+]
+
+[unit.mac-smoke]
+inputs = "mac"
+tools = "mac"
+satisfied_by = ["mac-release"]
+labels = ["inkwire-smoke"]
+
+[unit.mac-release]
+inputs = "mac"
+tools = "mac"
+labels = ["inkwire-release"]
+
+# What each variable of the project's prefixes that a gate's scripts read does to a run (item 596). `runs`: it changes
+# what a gate runs, so its value is part of every unit's fingerprint. `no_reuse`: it points the gate at a binary outside
+# its inputs, so when it is set the gate runs and records nothing. `ignore`: it does not change what runs, and why.
+# `gate-reuse.ts lint` fails on a variable a script in an input set reads that no `[env]` table declares, and a
+# variable of the prefixes set when a gate starts that none declares means no fingerprint. This table names what the
+# scripts here read; a project's own units file (see the header) may add an [env] table for its own scripts. The gate
+# tools' own controls (DICTATION_GATE_FULL, _PASSES, _LOG, _VERBOSE, ...) are declared in gate-reuse.ts (HARNESS_ENV).
+[env]
+runs = [
+  "DICTATION_PROFILE",            # the Cargo profile every build uses
+  "DICTATION_TEST_LIVE_KEYS",     # whether the suites post real keys (off, require)
+  "DICTATION_TEST_IDLE_MIN",      # how long the person must be idle before a suite posts keys
+  "DICTATION_TEST_SCREEN_LOCKED", # the suites' answer to "is the screen locked" (which checks are skipped)
+  "DICTATION_TEST_LONG",          # the long dictation and transcription cases (0, only)
+  "DICTATION_TEST_NO_LIVE_DIRS",  # the check that no suite touched the live settings folders
+  "DICTATION_MAC_GATE_SUITES",    # crates/mac/tool/gate.sh runs the suites too
+  "DICTATION_MAC_GATE_PROBE_S",   # crates/mac/tool/gate.sh's deadline for each probe
+  "DICTATION_BIN_ARGS",           # double-tap-parity.ts's reference probe arguments
+  "DICTATION_LINKER",             # the linker cargo-fast and build-static.sh use
+  # the settings and state folders: test-scratch.sh makes its own, a script without it would read the caller's
+  "DICTATION_CONFIG_DIR", "DICTATION_STATE_DIR", "DICTATION_LOCAL_STATE_DIR", "DICTATION_LOG_PATH",
+  "DICTATION_GPT_DICTATION_LOG", "DICTATION_GPT_RECORDINGS_DIR",
+  # the live-keys gate's state: its lock, the idle record and their folder decide whether a suite may post keys
+  "DICTATION_HARNESS_DIR", "DICTATION_IDLE_STATE", "DICTATION_LIVE_KEYS_LOCK",
+]
+no_reuse = [
+  "DICTATION_BIN",     # the binary every suite tests (tool/lib/inkwire-bin.sh)
+  "DICTATION_MAC_BIN", # the binary crates/mac/tool/gate.sh tests
+]
+
+[env.ignore]
+DICTATION_TEST_SHOTS = "the folder test-pill-placement.sh keeps its screenshots in"
+DICTATION_TEST_SCRATCH = "test-scratch.sh's scratch folder, made fresh for every suite (an outer one is put back after)"
+DICTATION_CARGO_JOBS = "how many jobs cargo-fast builds with"
+DICTATION_SCCACHE = "whether cargo-fast compiles through sccache, a cache that gives the same output"
+DICTATION_SCCACHE_BIN = "the sccache binary cargo-fast uses"
+DICTATION_WS = "the workspace root cargo-fast passes to rustc-wrapper"
+DICTATION_X = "a name in env.sh's and env.ts's own tests, which set it themselves"
+DICTATION_A_B = "a name in env.sh's own tests, which set it themselves"
