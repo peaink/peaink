@@ -301,6 +301,22 @@ target mousepad
 dictate 56 56
 check "the chosen template survived the restart" bash -c "$BIN --status | jq -e '.template == \"bullets\"'"
 check "a dictation on the ChatGPT engine is typed raw" wait_for 15 pasted_has $'ctrl+v\thello from the fake ChatGPT'
+echo "== a key-term panel opened while recording (item 644)"
+panel_up() { [[ -n $(xdotool search --classname '^keyterm-panel$' 2>/dev/null) ]]; }
+n_pasted=$(grep -c . "$W/pasted.txt" 2>/dev/null || echo 0)
+key double 56
+wait_for 3 state_is recording || echo "  (the pill is not recording: $(state))"
+focus_before=$(xdotool getwindowfocus 2>/dev/null || echo none)
+check "the menu's key terms open the panel while recording" bash -c "[[ \$($BIN ctl keyterms) == ok ]]"
+check "  a window of its own" wait_for 5 panel_up
+check "  the recording goes on" state_is recording
+check "  the window being dictated into keeps the focus" bash -c "[[ \$(xdotool getwindowfocus 2>/dev/null || echo none) == $focus_before ]]"
+speak
+sleep 2
+key double 56
+check "the end of the speech: the text is still typed into that window" wait_for 15 bash -c "[[ \$(grep -c . $W/pasted.txt) -gt $n_pasted ]]"
+check "  the panel was gone before the delivery" log_has "[keyterm-panel] gone before the delivery"
+check "  and is closed" bash -c "! [[ -n \$(xdotool search --classname '^keyterm-panel\$' 2>/dev/null) ]]"
 "$BIN" --quit; wait "$PILL_PID" || true
 
 echo "== ChatGPT engine without a keyring: the 0600 file"

@@ -473,6 +473,19 @@ impl Win {
         const RETURN: u32 = 0xff0d;
         let key = |keysym: u32| Key { keysym, ctrl: false, alt: false, sup: false };
         match verb {
+            // type TEXT: the add field emptied, then TEXT typed into it key by key (each character's keysym), as a
+            // person's keystrokes arrive: each narrows the table (item 644).
+            "type" => {
+                self.m.focus = km::Focus::Field;
+                self.m.add = crate::name_field::Field::with_cap("", dictation_core::keyterms::MAX_CHARS);
+                let _ = self.m.key(key(0xff08)); // a Backspace on the empty field: the query follows it
+                for c in arg.chars() {
+                    let cp = c as u32;
+                    let keysym = if (0x20..=0x7e).contains(&cp) || (0xa0..=0xff).contains(&cp) { cp } else { 0x0100_0000 + cp };
+                    let a = self.m.key(key(keysym));
+                    self.act(a);
+                }
+            }
             // add TERM[\tKIND]: the kind picked, the term typed into the field, then Return.
             "add" => {
                 let (t, k) = arg.split_once('\t').unwrap_or((arg, "Auto"));
@@ -580,12 +593,29 @@ impl Win {
         }
         let _ = self.x.conn.destroy_window(self.win);
         let _ = self.x.conn.flush();
+        // A round trip: the server has done the ungrabs and the destroy before the pill hears the window is gone.
+        let _ = self.x.conn.get_input_focus().map(|c| c.reply());
+        say_hidden();
         let t0 = Instant::now();
         while self.commits.load(Ordering::SeqCst) > 0 && t0.elapsed().as_secs() < COMMIT_WAIT_S {
             std::thread::sleep(Duration::from_millis(50));
         }
         if self.commits.load(Ordering::SeqCst) > 0 {
             (self.log)("[keyterm-panel] closed with a commit still running: the change is saved; `dictation commit` commits it");
+        }
+    }
+}
+
+/// Tells the pill the window and its grabs are gone: standard output is pointed at /dev/null, so the pill's end of
+/// the pipe reads its end and a delivery waiting for it goes on (item 644).
+fn say_hidden() {
+    let _ = std::io::stdout().flush();
+    // SAFETY: plain descriptor calls on this process's own standard output.
+    unsafe {
+        let fd = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+        if fd >= 0 {
+            libc::dup2(fd, 1);
+            libc::close(fd);
         }
     }
 }

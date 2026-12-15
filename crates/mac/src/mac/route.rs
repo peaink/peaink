@@ -116,6 +116,8 @@ pub fn deliver(text: &str, id: &str, route: &str, send_return: bool, at: voice::
         drop(at);
         return log(&format!("[gpt-dictate] id={id} delivered DRY (probe) via {route} len={len} return={send_return} {}", super::counters::footprint_tag()));
     }
+    // A key-term panel opened during the recording (item 644) is gone before anything is pasted.
+    let _ = super::keyterm_panel::hide_before_delivery();
     match route {
         "vnc" => {
             let (text, id) = (text.to_string(), id.to_string());

@@ -60,6 +60,30 @@ pub const KEYTERM_PANEL_MANIFEST_ID: u16 = 101;
 static OPEN: Mutex<Option<(ChildStdin, u32)>> = Mutex::new(None);
 /// When the last panel closed (`model::may_open`).
 static CLOSED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// The helper whose window is gone (its standard output closed), though it may still wait for a commit.
+static HIDDEN: Mutex<Option<u32>> = Mutex::new(None);
+
+/// Before a delivery pastes: an open panel (opened during the recording, item 644) is closed, its window
+/// gone and the foreground given back, so the paste lands in the window the person was in. The pill
+/// closes it when the speech is finished; this waits, bounded by [`model::HIDE_WAIT_MS`], for the
+/// helper to say its window is gone. None when no panel was open; else whether it went in time and
+/// the milliseconds waited.
+pub fn hide_before_delivery() -> Option<(bool, u128)> {
+    let pid = OPEN.lock().ok().and_then(|g| g.as_ref().map(|(_, p)| *p))?;
+    close();
+    let t0 = Instant::now();
+    while t0.elapsed().as_millis() < u128::from(model::HIDE_WAIT_MS) {
+        let hidden = HIDDEN.lock().map(|h| *h == Some(pid)).unwrap_or(true);
+        if hidden || !is_open() {
+            let ms = t0.elapsed().as_millis();
+            crate::logf!("[keyterm-panel] gone before the delivery ({ms} ms)");
+            return Some((true, ms));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    crate::logf!("[keyterm-panel] still on screen after {} ms; delivering anyway", model::HIDE_WAIT_MS);
+    Some((false, t0.elapsed().as_millis()))
+}
 
 pub fn is_open() -> bool {
     OPEN.lock().map(|g| g.is_some()).unwrap_or(false)
@@ -100,7 +124,7 @@ pub fn toggle(pill: Rect) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return crate::logf!("[keyterm-panel] no path to this binary") };
-    let mut child = match Command::new(&exe).arg(model::HELPER_ARG).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    let mut child = match Command::new(&exe).arg(model::HELPER_ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(c) => c,
         Err(e) => return crate::logf!("[keyterm-panel] helper failed to start: {e}"),
     };
@@ -120,7 +144,15 @@ pub fn toggle(pill: Rect) {
         *g = Some((stdin, pid));
     }
     crate::logf!("[keyterm-panel] open (pid {pid})");
+    // Its standard output closes when its window is gone (hide_before_delivery).
+    let stdout = child.stdout.take();
     let _ = std::thread::Builder::new().name("keyterm-panel-wait".into()).stack_size(64 * 1024).spawn(move || {
+        if let Some(mut out) = stdout {
+            let _ = std::io::copy(&mut out, &mut std::io::sink());
+        }
+        if let Ok(mut h) = HIDDEN.lock() {
+            *h = Some(pid);
+        }
         let status = child.wait();
         if let Ok(mut g) = OPEN.lock() {
             if g.as_ref().is_some_and(|(_, p)| *p == pid) {
@@ -501,11 +533,55 @@ fn finish() {
             }
         }
     }
+    say_hidden();
     let t0 = Instant::now();
     while COMMITS.load(Ordering::SeqCst) > 0 && t0.elapsed().as_secs() < model::COMMIT_WAIT_S {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     std::process::exit(0);
+}
+
+/// Tells the resident the window is gone: standard output is pointed at NUL and the pipe's handle
+/// closed, so the resident's end reads its end and a delivery waiting in [`hide_before_delivery`] goes on.
+fn say_hidden() {
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_OUTPUT_HANDLE};
+    let _ = std::io::stdout().lock().flush();
+    // SAFETY: plain handle calls on this process's own standard output.
+    unsafe {
+        let old = GetStdHandle(STD_OUTPUT_HANDLE);
+        let nul = CreateFileW(w!("NUL"), FILE_GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if nul != INVALID_HANDLE_VALUE {
+            SetStdHandle(STD_OUTPUT_HANDLE, nul);
+        }
+        if !old.is_null() && old != INVALID_HANDLE_VALUE {
+            CloseHandle(old);
+        }
+    }
+}
+
+/// The add field changed (a key, a paste): the table shows the terms it matches (item 644).
+fn field_changed() {
+    let Some(h) = hw() else { return };
+    let t = text_of(h.field);
+    let changed = with(|u| {
+        let before = u.s.query.clone();
+        u.s.set_query(&t);
+        before != u.s.query
+    })
+    .unwrap_or(false);
+    if changed {
+        touch();
+        refresh(None);
+    }
+}
+
+/// One message through the panel's loop: IsDialogMessage first (Tab, Return, Esc), else translated and dispatched.
+unsafe fn pump(win: HWND, msg: &MSG) {
+    if IsDialogMessageW(win, msg) == 0 {
+        TranslateMessage(msg);
+        DispatchMessageW(msg);
+    }
 }
 
 /// Writes `s` into a ListView's text buffer (at most `max` UTF-16 units with the terminator).
@@ -635,6 +711,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 ID_ADD if code == BN_CLICKED => add_from_field(),
                 ID_REMOVE if code == BN_CLICKED => remove_selected(),
                 ID_CANCEL if code == BN_CLICKED => cancel_drop(),
+                ID_FIELD if code == EN_CHANGE => field_changed(),
                 // Return (IsDialogMessage): in the add row it adds; on the list it edits the term.
                 IDOK_ => {
                     let f = GetFocus();
@@ -931,10 +1008,7 @@ pub fn run_helper(session: Session) -> i32 {
         let win = PANEL.load(Ordering::SeqCst) as HWND;
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            if IsDialogMessageW(win, &msg) == 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
+            pump(win, &msg);
         }
     }
     finish();
@@ -946,6 +1020,9 @@ pub fn run_helper(session: Session) -> i32 {
 mod probe {
     use super::*;
 
+    /// Whether the last `paste` left the pasted text in the field.
+    static PASTED: AtomicBool = AtomicBool::new(false);
+
     fn view_row(term: &str) -> Option<usize> {
         with(|u| u.s.view_row(term)).flatten()
     }
@@ -953,6 +1030,31 @@ mod probe {
     pub fn run(verb: &str, arg: &str) {
         let Some(h) = hw() else { return };
         match verb {
+            // type TEXT: the add field's text set as keys would leave it (EN_CHANGE, as each keystroke sends).
+            "type" => set_text(h.field, arg),
+            // paste TEXT: TEXT on the clipboard, the empty add field focused, and the ^V character Ctrl+V
+            // translates to through the panel's own loop, IsDialogMessage first; the clipboard is put back after.
+            // (The key-down itself is not sent: without Ctrl held, its translation would type a "v".)
+            "paste" => {
+                let saved = crate::deliver::Saved::capture(h.win, crate::deliver::SAVE_CAP_BYTES);
+                if crate::deliver::write_text(h.win, arg, true) {
+                    set_text(h.field, "");
+                    unsafe {
+                        SetFocus(h.field);
+                        let mut m: MSG = std::mem::zeroed();
+                        m.hwnd = h.field;
+                        m.message = WM_CHAR;
+                        m.wParam = 0x16;
+                        pump(h.win, &m);
+                    }
+                    PASTED.store(text_of(h.field) == arg, Ordering::SeqCst);
+                    if crate::deliver::read_text(h.win).as_deref() == Some(arg) {
+                        if let Some(s) = &saved {
+                            s.restore(h.win);
+                        }
+                    }
+                }
+            }
             // add TERM[\tKIND]: typed into the field, the kind picked, then Add (as Return does).
             "add" => {
                 let (t, k) = arg.split_once('\t').unwrap_or((arg, "Auto"));
@@ -1020,7 +1122,8 @@ mod probe {
                 "button": button, "cancel_shown": cancel_shown, "pending": u.s.pending.as_ref().map(|p| p.0.clone()),
                 "sort": [kp::COLUMNS.iter().find(|(k, _)| SortBy::from_key(k) == Some(u.s.sort)).map(|(k, _)| *k), if u.s.ascending { "asc" } else { "desc" }],
                 "field": field, "frame": [r.left, r.top, r.right - r.left, r.bottom - r.top],
-                "commits_in_flight": COMMITS.load(Ordering::SeqCst),
+                "commits_in_flight": COMMITS.load(Ordering::SeqCst), "paste_taken": PASTED.load(Ordering::SeqCst),
+                "matches": (0..u.s.len()).map(|v| u.s.match_at(v).map(|m| format!("{m:?}"))).collect::<Vec<_>>(),
             })
             .to_string()
         });

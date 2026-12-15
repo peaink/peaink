@@ -354,7 +354,9 @@ pub fn press_at(v: &View, l: &Layout, x: i32, y: i32) -> Press {
 /// done), never while a dictation records, is transcribed or polished (its delivery must never land
 /// in the panel).
 pub fn panel_allowed(v: &View) -> bool {
-    matches!(v, View::Idle { .. } | View::Message { tone: Tone::Error, .. })
+    // Recording too (item 644): to look up or add a term mid-sentence; the end of the speech (the
+    // transcribing message) closes it, and the delivery waits until its window is gone.
+    matches!(v, View::Idle { .. } | View::Recording { .. } | View::Message { tone: Tone::Error, .. })
 }
 
 /// `s` cut with "…" to fit `max` device pixels (whole characters; never mid-character).
@@ -723,11 +725,11 @@ mod tests {
             let (cx, cy) = ((l.cancel.left + l.cancel.right) / 2, (l.cancel.top + l.cancel.bottom) / 2);
             assert_eq!(press_at(w, &l, cx, cy), Press::Cancel, "{w:?}");
             assert_eq!(press_at(w, &l, p_left(&l), l.h / 2), Press::Free, "{w:?}");
-            assert!(!panel_allowed(w), "{w:?}");
         }
         let lf = layout(&mut c, &failed, &Ui::default());
         assert_eq!(press_at(&failed, &lf, lf.w / 2, lf.h / 2), Press::Free);
-        assert!(panel_allowed(&v) && panel_allowed(&failed) && !panel_allowed(&View::Hidden));
+        // Recording opens the panel too (item 644); the transcribing message (busy) never does.
+        assert!(panel_allowed(&v) && panel_allowed(&rec) && panel_allowed(&failed) && !panel_allowed(&busy) && !panel_allowed(&View::Hidden));
     }
 
     #[test]

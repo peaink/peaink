@@ -7,7 +7,9 @@
 #   1. Click routing (`--probe-pill-click-routes`, the pill's one hit test, pill_draw::press_at): on the idle pill the name
 #      renames, the style opens its menu, the free area is free; on the recording pill the cancel control cancels. A
 #      free click on the idle pill opens the panel (a helper process) and a second closes it; a click just after a close
-#      does not reopen it; a dictation start closes it; a free click on the recording pill opens nothing; a failed
+#      does not reopen it; a dictation start closes it; a free click on the recording pill opens it again (item 644) and
+#      the recording's next second keeps it open; the end of the speech closes it and a delivery waits until its
+#      window is gone; a failed
 #      dictation's message opens it; hiding the pill closes it; the pill's process holds no more memory after the panel
 #      closed than before it opened (CLOSE_SLACK_KIB); the helper's memory while open is under OPEN_MAX_KIB.
 #   2. The panel itself (`dictation.exe --keyterms-panel` with DICTATION_KEYTERM_PANEL_PROBE=1: the ComCtl32 ListView
@@ -17,6 +19,9 @@
 #      written at once and committed with `Edited-By: keyterm-panel` and pushed to a bare upstream; contacts read-only;
 #      a duplicate refused; sorting; a full list asks which term to drop, Cancel leaves the lists as they were, Drop and
 #      add replaces in one save; Esc (cancel) closes.
+#   3. Live search and paste (item 644): each keystroke (EN_CHANGE) narrows the ListView to the terms the typed text
+#      starts or is inside, any case, Chinese as written, and names a duplicate or a sound-alike twin; Ctrl+V (its key
+#      and its ^V character, through the panel's own loop, IsDialogMessage first) pastes into the add field.
 #
 # Wine's numbers are Wine's: the memory checks here prove the shape (the pill's process the same after a close, the
 # helper's memory only while open); the private working set on a real PC comes from the same probe there.
@@ -98,7 +103,10 @@ check "$(ends "$(r 'second free click')" 'open false')" "a second click closes i
 check "$(ends "$(r 'right after the close')" 'open false')" "a click just after a close does not reopen it" "$(r 'right after the close')"
 check "$(ends "$(r '0.7 s after')" 'open true')" "a later click opens it again" "$(r '0.7 s after')"
 check "$(ends "$(r 'a dictation starts')" 'open false')" "a dictation start closes it" "$(r 'a dictation starts')"
-check "$(ends "$(r 'recording free click')" 'open false')" "a free click while recording opens nothing" "$(r 'recording free click')"
+check "$(ends "$(r 'recording free click')" 'open true')" "a free click while recording opens the panel" "$(r 'recording free click')"
+check "$(ends "$(r "the recording's next second")" 'open true')" "the recording goes on with the panel open" "$(r "the recording's next second")"
+check "$([[ "$(r 'gone before the delivery')" == *'delivery true ('* ]] && echo true || echo false)" "the end of the speech: the panel's window is gone before the delivery" "$(r 'gone before the delivery')"
+check "$(ends "$(r 'the speech is finished: panel open')" 'open false')" "the end of the speech closes the panel" "$(r 'the speech is finished: panel open')"
 check "$(ends "$(r 'failed free click')" 'open true')" "a failed dictation's message opens it" "$(r 'failed free click')"
 check "$(ends "$(r 'the pill hides')" 'open false')" "hiding the pill closes it" "$(r 'the pill hides')"
 read -r fb fa <<<"$(r 'footprint of this process' | sed -E 's/.*before the panel ([0-9]+) KiB, after it closed ([0-9]+) KiB.*/\1 \2/')"
@@ -199,6 +207,21 @@ if [ "$GIT_RAN" = 1 ]; then
   check "$([ "$last" = 'chore(keyterms): add Zstd; remove Filler007' ] && echo true || echo false)" "one commit for the replace" "$last"
 fi
 check "$(j full "len(L) == 5")" "Esc (cancel) with nothing pending closes the panel"
+
+echo "== 4. live search and paste (item 644)"
+setup "$W/c"
+printf 'schema = 1\n[[keyterm]]\nterm = "Siobhan Nguyen"\nkind = "name"\n[[keyterm]]\nterm = "深圳市"\nkind = "term"\n' >> "$W/c/cfg/keyterms.toml"
+run_search() { envs "$W/c"; script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 timeout --foreground 180 wine "$EXE" --keyterms-panel > "$W/search.raw" 2> "$W/search.err" || true; tr -d '\r' < "$W/search.raw" | grep '^{' > "$W/search.jsonl" || true; }
+run_search 'sort term asc' 'type c' 'type CLICKH' 'type click house' 'type 圳' 'type Siobhan Nguen' 'type ' 'paste Tailsc' 'paste Siobhan Wynne'
+check "$(j search "len(L) == 9")" "one state line per command" "$(j search "len(L)") lines; stderr: $(tail -c 300 "$W/search.err" | tr '\n' ' ')"
+check "$(j search "[r[0] for r in L[1]['rows']] == ['ClickHouse','o.fairweather@example.com','Tailscale'] and L[1]['matches'] == ['Starts','Contains','Contains']")" "one letter: the terms it starts or is inside" "$(j search "[[r[0] for r in L[1]['rows']], L[1]['matches']]")"
+check "$(j search "[r[0] for r in L[2]['rows']] == ['ClickHouse'] and L[2]['status'].startswith('1 listed term matches')")" "any case, narrowed on each keystroke" "$(j search "L[2]['status']")"
+check "$(j search "L[3]['matches'] == ['Same'] and L[3]['status'].startswith('Already listed') and L[3]['error']")" "a duplicate is named before it is added" "$(j search "L[3]['status']")"
+check "$(j search "[r[0] for r in L[4]['rows']] == ['深圳市']")" "Chinese, in the middle of a term" "$(j search "L[4]['rows']")"
+check "$(j search "[r[0] for r in L[5]['rows']] == ['Siobhan Nguyen'] and L[5]['matches'] == ['SoundsLike'] and 'sounds like' in L[5]['status']")" "a sound-alike twin is named before it is added" "$(j search "L[5]['status']")"
+check "$(j search "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "an empty field shows the whole list"
+check "$(j search "L[7]['paste_taken'] and L[7]['field'] == 'Tailsc' and [r[0] for r in L[7]['rows']] == ['Tailscale']")" "Ctrl+V pastes into the add field, and the paste searches" "$(j search "[L[7]['field'], L[7]['paste_taken']]")"
+check "$(j search "L[8]['field'] == 'Siobhan Wynne' and 'Siobhan Nguyen' in [r[0] for r in L[8]['rows']]")" "a pasted name shows its sound-alike" "$(j search "[L[8]['field'], L[8]['rows'], L[8]['status']]")"
 
 echo
 echo "test-keyterm-panel-windows: $PASS passed, $FAIL failed"

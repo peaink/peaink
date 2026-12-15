@@ -946,9 +946,21 @@ pub fn probe_pill_click_routes() -> i32 {
     println!("a dictation starts: panel open {}", wait(false));
     spin(0.3);
     routes("recording");
+    // Item 644: a free click while recording opens the panel; the recording goes on (the next second's
+    // view keeps it open); the end of the speech (the transcribing message) closes it, and a delivery
+    // waits until its window is gone. (Past the reopen grace after the start's close, as a person's click is.)
+    spin(0.6);
     pill::probe_free_click();
+    println!("recording free click: panel open {}", wait(true));
     spin(0.5);
-    println!("recording free click: panel open {}", kt::is_open());
+    pill::show_view(pill::View::Recording { name: "Probe".into(), engine: ENGINE.into(), seconds: 2, warning: false, left: 59, chips: vec![("1 Prompt".into(), true)], stop: "stop".into(), hint: "keys".into() });
+    spin(0.3);
+    println!("the recording's next second: panel open {}", kt::is_open());
+    pill::show_view(pill::View::Message { name: "Probe".into(), text: "Transcribing".into(), tone: pill::Tone::Busy });
+    let waited = kt::hide_before_delivery();
+    println!("the speech is finished: the panel's window gone before the delivery {} ({} ms)", waited.is_some_and(|(gone, _)| gone), waited.map(|w| w.1).unwrap_or(0));
+    println!("the speech is finished: panel open {}", wait(false));
+    spin(0.5);
     let failed = pill::View::Message { name: "Probe".into(), text: "Nothing heard".into(), tone: pill::Tone::Error };
     pill::show_view(failed);
     spin(0.3);

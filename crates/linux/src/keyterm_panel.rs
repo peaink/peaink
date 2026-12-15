@@ -534,7 +534,28 @@ impl Model {
     }
 
     /// A key press (an X keysym and the modifiers).
+    /// A key: what it does, and the table narrowed to what the add field holds after it (item 644).
     pub fn key(&mut self, k: Key) -> Act {
+        let a = self.key_inner(k);
+        if self.sync_query() { a.or(Act::Redraw) } else { a }
+    }
+
+    /// The add field's text as the session's query (live search, item 644): the table shows the terms it
+    /// matches from the top. True when it changed.
+    fn sync_query(&mut self) -> bool {
+        if self.edit.is_some() {
+            return false;
+        }
+        let t = self.add.text();
+        if t == self.s.query {
+            return false;
+        }
+        self.s.set_query(&t);
+        self.top = 0;
+        true
+    }
+
+    fn key_inner(&mut self, k: Key) -> Act {
         const ESC: u32 = 0xff1b;
         const RET: u32 = 0xff0d;
         const KP_RET: u32 = 0xff8d;
@@ -649,10 +670,11 @@ impl Model {
             Some((_, f)) => f,
             None => &mut self.add,
         };
-        match f.insert(text) {
+        let a = match f.insert(text) {
             Outcome::Changed => Act::Redraw,
             _ => Act::Nothing,
-        }
+        };
+        if self.sync_query() { a.or(Act::Redraw) } else { a }
     }
 }
 
@@ -714,6 +736,7 @@ pub fn dump(m: &Model, frame: (i32, i32, i32, i32), commits: usize) -> serde_jso
         "selected": m.selected().map(|v| s.cell(v, "term")),
         "button": button, "button_enabled": enabled, "cancel_shown": s.pending.is_some(), "pending": s.pending.as_ref().map(|p| p.0.clone()),
         "sort": [kp::COLUMNS[sort_col(s.sort)].0, if s.ascending { "asc" } else { "desc" }],
+        "matches": (0..m.s.len()).map(|v| m.s.match_at(v).map(|x| format!("{x:?}"))).collect::<Vec<_>>(),
         "field": m.add.text(), "add_kind": add_kind_label(m.add_kind), "focus": if m.focus == Focus::Field { "field" } else { "table" },
         "editing": m.edit.as_ref().map(|(v, f)| serde_json::json!([s.cell(*v, "term"), f.text()])), "choices": m.choices.map(|v| s.cell(v, "term")),
         "frame": [frame.0, frame.1, frame.2, frame.3], "commits_in_flight": commits,

@@ -657,9 +657,20 @@ pub fn click_routes() -> i32 {
     pill::spin(0.3);
     routes("recording");
     pill::spin(0.5);
+    // Item 644: a free click while recording opens the panel beneath the pill; the recording goes on,
+    // and the frontmost app (the one the text goes to) stays frontmost.
+    let front = || objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier());
+    let front_before = front();
     pill::probe_free_click();
-    pill::spin(0.3);
-    println!("recording free click: panel open {}", open());
+    println!("recording free click: panel open {}", wait(true));
+    pill::spin(0.5);
+    println!("while the panel is open: pill {}", pill::mode_name());
+    println!("while the panel is open: the frontmost app unchanged {}", front() == front_before);
+    // The speech is finished: the pill closes the panel, and a delivery waits until its window is gone.
+    pill::show_transcribing("probe-routes", 5.0, Some("probe"), 1);
+    let waited = super::keyterm_panel::hide_before_delivery();
+    println!("the speech is finished: the panel's window gone before the delivery {} ({} ms)", waited.is_some_and(|(gone, _)| gone), waited.map(|w| w.1).unwrap_or(0));
+    println!("the speech is finished: panel open {}", wait(false));
     flush();
     0
 }
