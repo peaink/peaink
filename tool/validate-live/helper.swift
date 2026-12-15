@@ -47,12 +47,14 @@
 //   pick --keyterms F[,F...] --spelling F --out DIR [--keyterm-index N]
 //                                      choose one keyterm and up to three custom-spelling entries a TTS voice can say;
 //                                      writes keyterm.txt and up to three heard-N.txt / replace-N.txt (0600) into DIR, prints counts only
-//   cancel-point --owner P | --frame X,Y,W,H
+//   cancel-point --owner P [--skip-siblings] | --frame X,Y,W,H
 //                                      the pill's cancel control (item 473) as the bridge reports it: the pill of process P
 //                                      found through Accessibility, showing the control only while its view carries the
 //                                      "Cancel this dictation" action (pill.rs, dictation-core's CANCEL_LABEL), its frame
 //                                      (AXPosition, AXSize: global points, top-left origin) and the control's centre in it
-//                                      (pill.rs cancel_rect), and whether the pill's window is the topmost one there;
+//                                      (pill.rs cancel_rect), and whether the pill's window is the topmost one there
+//                                      (topmost_window: the window found there; --skip-siblings passes over other
+//                                      processes of the same executable, the gate's suites side by side);
 //                                      --frame: the centre alone, for the hermetic test
 //   click-cancel --owner P --pid T --title T [--wait-gone MS] [--when-log F --from OFFSET --pattern RE --timeout S
 //                [--settle-ms MS]] [--dry-run]
@@ -403,14 +405,31 @@ func pill(owner: pid_t) -> (frame: CGRect, cancellable: Bool)? {
 }
 /// The window server's own answer: the frontmost on-screen window containing `p` belongs to `owner` and has the pill's
 /// frame (CGWindowList lists on-screen windows front to back, in the same global top-left points as Accessibility).
-func topmostIsPill(_ p: CGPoint, owner: pid_t, frame: CGRect) -> Bool {
+func topmostIsPill(_ p: CGPoint, owner: pid_t, frame: CGRect) -> Bool { topmostAt(p, owner: owner, frame: frame).top }
+/// A process's executable path ("" when it cannot be read).
+func exePath(_ pid: pid_t) -> String {
+    var buf = [CChar](repeating: 0, count: 4096)
+    return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+}
+/// The same answer with what the window server listed first at `p` (owner pid and name, layer, bounds), so a refusal
+/// says which window was in the way: another app's, or the pill's own at another frame. `skipSiblings`: windows of
+/// other processes running the owner's own executable are passed over and listed in `skipped` (the gate's suites run
+/// the same build side by side, each with its pill at the same place; item 593). A person has one bridge, so only a
+/// test asks for this, and click-cancel never does: a real click would land on the sibling.
+func topmostAt(_ p: CGPoint, owner: pid_t, frame: CGRect, skipSiblings: Bool = false) -> (top: Bool, at: [String: Any], skipped: [[String: Any]]) {
     let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+    let mine = skipSiblings ? exePath(owner) : ""
+    var skipped: [[String: Any]] = []
     for w in list {
         guard let d = w[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: d), b.contains(p) else { continue }
         if (w[kCGWindowAlpha as String] as? Double ?? 1) == 0 { continue }
-        return (w[kCGWindowOwnerPID as String] as? Int).map { pid_t($0) } == owner && b.integral == frame.integral
+        let pid = (w[kCGWindowOwnerPID as String] as? Int).map { pid_t($0) }
+        let at: [String: Any] = ["pid": Int(pid ?? 0), "name": w[kCGWindowOwnerName as String] as? String ?? "",
+                                 "layer": w[kCGWindowLayer as String] as? Int ?? 0, "bounds": rectJSON(b)]
+        if let q = pid, q != owner, !mine.isEmpty, exePath(q) == mine { skipped.append(at); continue }
+        return (pid == owner && b.integral == frame.integral, at, skipped)
     }
-    return false
+    return (false, [:], skipped)
 }
 func rectJSON(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height] }
 
@@ -629,8 +648,9 @@ case "cancel-point":
     guard let o = pid_t(need("--owner")) else { die("--owner wants a pid", 2) }
     guard let p = pill(owner: o) else { jsonLine(["found": false]); exit(4) }
     let c = cancelCentre(p.frame)
+    let t = topmostAt(c, owner: o, frame: p.frame, skipSiblings: flag("--skip-siblings"))
     jsonLine(["found": true, "frame": rectJSON(p.frame), "cancellable": p.cancellable, "point": [c.x, c.y],
-              "topmost": p.cancellable && topmostIsPill(c, owner: o, frame: p.frame)])
+              "topmost": p.cancellable && t.top, "topmost_window": t.at, "skipped_siblings": t.skipped])
     exit(p.cancellable ? 0 : 4)
 
 case "click-cancel":
@@ -691,8 +711,8 @@ case "click-cancel":
     let c = cancelCentre(p.frame)
     out["frame"] = rectJSON(p.frame); out["point"] = [c.x, c.y]; out["cancellable"] = p.cancellable
     if !p.cancellable { finish("the pill shows no cancel control (its view has no \(CANCEL_LABEL) action)", 4) }
-    let top = topmostIsPill(c, owner: o, frame: p.frame)
-    out["topmost"] = top
+    let t = topmostAt(c, owner: o, frame: p.frame), top = t.top
+    out["topmost"] = top; out["topmost_window"] = t.at
     if !top { finish("the pill's window is not the topmost one at its cancel control: a click there could land elsewhere", 3) }
     out["front_pid_before"] = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
     // Lines before this were written before the click (a transcription still in flight or a polish: whether the id's

@@ -6,6 +6,13 @@
 #                       inkwire-core, inkwire-win, and any project a maintainer's checkout adds with the same tag)
 #   tool/gate release   before a release: their check tasks (smoke plus the suites long on purpose)
 #   tool/gate report [gate-time report flags]   the slowest tasks, suites and tests; totals per platform over time
+#   tool/gate status [UNIT...]   each gate's fingerprint at HEAD and whether it has a pass there (tool/gate-reuse.ts)
+#
+# A tier whose inputs (every file it reads, its toolchain) have the fingerprint of a recorded pass is not run again:
+# it prints `mac-<tier>: reused pass from <commit> at <time>: inputs unchanged` and exits 0 (tool/gate-reuse.ts;
+# a release pass also satisfies smoke). `tool/gate smoke|release --full` (or DICTATION_GATE_FULL=1) runs it anyway.
+# The output is a short summary (tool/gate-summary.ts: one line per moon task, a failure's tests and last lines, the
+# log's path); --verbose (or DICTATION_GATE_VERBOSE=1) streams the full output too.
 #
 # Heavy: run it with nothing else building. DICTATION_TEST_LIVE_KEYS=off keeps every suite from posting real keys.
 set -euo pipefail
@@ -16,7 +23,11 @@ tier="${1:-}"; shift || true
 case "$tier" in
   smoke | release)
     task=smoke; [ "$tier" = release ] && task=check
-    cd "$ws" && exec bun "$here/gate-time.ts" run --label "inkwire-$tier" --platform mac -- moon run "#dictation-gate:$task" "$@" ;;
+    full=(); while [ "${1:-}" = --full ] || [ "${1:-}" = --verbose ]; do full+=("$1"); shift; done
+    # Extra arguments go to moon and change what runs, so they are part of the fingerprint (the salt).
+    cd "$ws" && exec bun "$here/gate-reuse.ts" run "mac-$tier" ${full[@]+"${full[@]}"} --salt "$*" -- \
+      bun "$here/gate-time.ts" run --label "inkwire-$tier" --platform mac -- moon run "#dictation-gate:$task" "$@" ;;
   report) exec bun "$here/gate-time.ts" report "$@" ;;
-  *) echo "usage: tool/gate smoke|release|report (see the header)" >&2; exit 64 ;;
+  status) exec bun "$here/gate-reuse.ts" status "$@" ;;
+  *) echo "usage: tool/gate smoke|release [--full] [--verbose]|report|status (see the header)" >&2; exit 64 ;;
 esac
