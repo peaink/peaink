@@ -21,6 +21,8 @@ pub const REOPEN_GRACE_MS: u128 = 400;
 pub const IDLE_TIMEOUT_S: u64 = 900;
 /// How long a close waits for a commit in flight.
 pub const COMMIT_WAIT_S: u64 = 30;
+/// The longest a delivery waits for an open panel's window to go (item 644).
+pub const HIDE_WAIT_MS: u64 = 1500;
 /// The commit's source (the `Edited-By:` trailer), the Mac's.
 pub const SOURCE: &str = "keyterm-panel";
 /// The helper's command, as the Mac's (`dictation --keyterms-panel`).

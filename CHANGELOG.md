@@ -6,9 +6,9 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [6.18.0](https://github.com/peaink/peaink/compare/v6.17.0...v6.18.0) - 2026-12-15
 
-### Added
+### Changed
 
-- *(keyterm-panel)* paste, live search and adding terms while recording ([#26](https://github.com/peaink/peaink/pull/26))
+- the source as it was before the key-term panel's paste, live search and recording changes (tests, gates, the release command, and the secure connection resumed across dictations); the export pull request ([#26](https://github.com/peaink/peaink/pull/26)) was titled after changes that are in 6.19.0
 
 ## [6.17.0](https://github.com/peaink/peaink/compare/v6.16.0...v6.17.0) - 2026-12-13
 

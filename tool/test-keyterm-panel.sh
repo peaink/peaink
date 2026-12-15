@@ -5,8 +5,10 @@
 #   1. Click routing (`--probe-pill-click-routes`, the pill's one hit test): on the idle pill the name renames, a chip
 #      opens its menu, the free area is free; on the recording pill the cancel control cancels and the name renames.
 #      A free click on the idle pill opens the panel (a helper process) and a second closes it; a click just after a
-#      close does not reopen it; a dictation start closes it; a free click on the recording pill opens nothing; the
-#      pill's own process holds no more memory after the panel closed than before it opened (CLOSE_SLACK_KIB).
+#      close does not reopen it; a dictation start closes it; a free click on the recording pill opens it again (item
+#      644) while the recording goes on and the frontmost app stays frontmost; the end of the speech closes it and a
+#      delivery waits until its window is gone; the pill's own process holds no more memory after the panel closed
+#      than before it opened (CLOSE_SLACK_KIB).
 #   2. The panel itself (`dictation --keyterms-panel` with DICTATION_KEYTERM_PANEL_PROBE=1: shown, never key, test
 #      commands on stdin acting through the same functions a click or a key does, its state as JSON lines):
 #      every keyterm of the common, own and contacts lists with its list; add, change in place (term, kind),
@@ -14,6 +16,9 @@
 #      contacts read-only; a duplicate refused; sorting; a full list asks which term to drop, Cancel leaves the
 #      lists as they were, Drop and add replaces in one save; Esc (cancel) closes; the open panel's footprint
 #      under OPEN_MAX_KIB.
+#   3. Live search and paste (item 644): each keystroke narrows the table to the terms the typed text starts or is
+#      inside, any case, Chinese as written, and names a duplicate or a sound-alike twin; ⌘V pastes into the add
+#      field through the panel's own key-equivalent handling (the helper has no Edit menu), the clipboard put back.
 # Run: bash tool/test-keyterm-panel.sh
 set -euo pipefail
 
@@ -74,7 +79,11 @@ check "$(ends "$(r 'second free click')" 'open false')" "a second click closes i
 check "$(ends "$(r 'right after the close')" 'open false')" "a click just after a close does not reopen it" "$(r 'right after the close')"
 check "$(ends "$(r '0.7 s after')" 'open true')" "a later click opens it again" "$(r '0.7 s after')"
 check "$(ends "$(r 'a dictation starts')" 'open false')" "a dictation start closes it" "$(r 'a dictation starts')"
-check "$(ends "$(r 'recording free click')" 'open false')" "a free click while recording opens nothing" "$(r 'recording free click')"
+check "$(ends "$(r 'recording free click')" 'open true')" "a free click while recording opens the panel" "$(r 'recording free click')"
+check "$(ends "$(r 'while the panel is open: pill')" 'pill Recording')" "the recording goes on while the panel is open" "$(r 'while the panel is open: pill')"
+check "$(ends "$(r 'frontmost app unchanged')" 'unchanged true')" "the frontmost app stays frontmost" "$(r 'frontmost app unchanged')"
+check "$([[ "$(r 'gone before the delivery')" == *'delivery true ('* ]] && echo true || echo false)" "the end of the speech: the panel's window is gone before the delivery" "$(r 'gone before the delivery')"
+check "$(ends "$(r 'the speech is finished: panel open')" 'open false')" "the end of the speech closes the panel" "$(r 'the speech is finished: panel open')"
 read -r fb fa <<<"$(r 'footprint of this process' | sed -E 's/.*before the panel ([0-9]+) KiB, after it closed ([0-9]+) KiB/\1 \2/')"
 check "$([ -n "${fb:-}" ] && [ "$fa" -le $((fb + CLOSE_SLACK_KIB)) ] && echo true || echo false)" "the pill's process after the panel closed: ${fa:-?} KiB, before ${fb:-?} KiB (slack $CLOSE_SLACK_KIB)"
 
@@ -144,6 +153,23 @@ check "$(j full "'Zstd' in [r[0] for r in L[4]['rows']] and 'Filler007' not in [
 last="$(G -C "$W/b/cfg" log -1 --format=%s)"
 check "$([ "$last" = 'chore(keyterms): add Zstd; remove Filler007' ] && echo true || echo false)" "one commit for the replace" "$last"
 check "$(j full "len(L) == 5")" "Esc (cancel) with nothing pending closes the panel"
+
+echo "== 4. live search and paste (item 644)"
+setup "$W/c"
+printf 'schema = 1\n[[keyterm]]\nterm = "Siobhan Nguyen"\nkind = "name"\n[[keyterm]]\nterm = "深圳市"\nkind = "term"\n' >> "$W/c/cfg/keyterms.toml"
+G -C "$W/c/cfg" commit -qam "search fixture"
+clip_before="$(pbpaste | shasum)"
+run_search() { envs "$W/c"; script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel > "$W/search.jsonl" 2> "$W/search.err" || true; }
+run_search 'sort term asc' 'type c' 'type CLICKH' 'type click house' 'type 圳' 'type Siobhan Nguen' 'type ' 'paste Tailsc' 'paste Siobhan Wynne'
+check "$(j search "[r[0] for r in L[1]['rows']] == ['ClickHouse','o.fairweather@example.com','Tailscale'] and L[1]['matches'] == ['Starts','Contains','Contains']")" "one letter: the terms it starts or is inside" "$(j search "[[r[0] for r in L[1]['rows']], L[1]['matches']]")"
+check "$(j search "[r[0] for r in L[2]['rows']] == ['ClickHouse'] and L[2]['status'].startswith('1 listed term matches')")" "any case, narrowed on each keystroke" "$(j search "L[2]['status']")"
+check "$(j search "L[3]['matches'] == ['Same'] and L[3]['status'].startswith('Already listed') and L[3]['error']")" "a duplicate is named before it is added" "$(j search "L[3]['status']")"
+check "$(j search "[r[0] for r in L[4]['rows']] == ['深圳市']")" "Chinese, in the middle of a term" "$(j search "L[4]['rows']")"
+check "$(j search "[r[0] for r in L[5]['rows']] == ['Siobhan Nguyen'] and L[5]['matches'] == ['SoundsLike'] and 'sounds like' in L[5]['status']")" "a sound-alike twin is named before it is added" "$(j search "L[5]['status']")"
+check "$(j search "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "an empty field shows the whole list"
+check "$(j search "L[7]['paste_taken'] and L[7]['field'] == 'Tailsc' and [r[0] for r in L[7]['rows']] == ['Tailscale']")" "⌘V pastes into the add field, and the paste searches" "$(j search "[L[7]['field'], L[7]['paste_taken']]")"
+check "$(j search "L[8]['field'] == 'Siobhan Wynne' and 'Siobhan Nguyen' in [r[0] for r in L[8]['rows']]")" "a pasted name shows its sound-alike" "$(j search "[L[8]['field'], L[8]['rows'], L[8]['status']]")"
+check "$([ "$(pbpaste | shasum)" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the paste test"
 
 echo
 echo "test-keyterm-panel: $PASS passed, $FAIL failed"

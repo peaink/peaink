@@ -69,7 +69,7 @@ impl Drop for Clip {
     }
 }
 
-fn read_text(owner: HWND) -> Option<String> {
+pub(crate) fn read_text(owner: HWND) -> Option<String> {
     let _c = Clip::open(owner)?;
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
@@ -228,7 +228,7 @@ unsafe fn put_emf(bits: &[u8]) -> bool {
     true
 }
 
-fn write_text(owner: HWND, text: &str, transient: bool) -> bool {
+pub(crate) fn write_text(owner: HWND, text: &str, transient: bool) -> bool {
     let Some(_c) = Clip::open(owner) else { return false };
     unsafe {
         EmptyClipboard();
@@ -320,6 +320,9 @@ pub fn start(settle_ms: u64) {
     std::thread::spawn(move || {
         let owner = message_window();
         for (text, reply) in rx {
+            // A key-term panel opened during the recording (item 644) is gone, and the foreground given
+            // back to the window the text is for, before anything is pasted.
+            let _ = crate::keyterm_panel::hide_before_delivery();
             let _ = reply.send(paste_with(owner, &text, settle_ms));
         }
     });

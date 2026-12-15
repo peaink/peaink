@@ -809,6 +809,13 @@ impl Pill {
                 // the style list, anywhere else (the key-terms mark at the right end) it opens the
                 // key-term panel beneath the pill (item 572; until then the menu, which the right
                 // button still opens).
+                // On the recording pill a click on the free area opens the panel too (item 644: to look up or add a
+                // term mid-sentence); the × is taken on the press, before this.
+                if matches!(self.view, View::Recording { .. }) && self.press_at(fonts, b.event_x, b.event_y) == Press::Free {
+                    self.hot = Hot::None;
+                    self.hover_since = None;
+                    return Some(PillEvent::Panel { time: b.time });
+                }
                 if let View::Idle { name, chip } = &self.view {
                     let press = self.press_at(fonts, b.event_x, b.event_y);
                     if press == Press::Rename {

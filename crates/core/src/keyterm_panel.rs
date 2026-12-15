@@ -17,6 +17,14 @@
 //! at once. The shell then commits the files as the Snippets app's Keyterms view does
 //! ([`crate::add::commit_edited_files`]: `chore(keyterms): …` with an `Edited-By:` trailer, pushed).
 //!
+//! LIVE SEARCH (item 644, owner 2026-12-15). What is typed in the add field narrows the table, on every
+//! keystroke, to the listed terms it matches ([`Session::set_query`], [`match_of`]): the typed text at a
+//! term's start or in its middle, compared folded ([`keyterms::fold`]: case, accents, spaces and
+//! punctuation ignored; Chinese and other scripts compared as written), and the terms that sound like
+//! it ([`keyterms::Likeness`] at [`keyterms::TWIN`], the bar at which two listed terms are twins). The
+//! status line names a duplicate or a sound-alike before it is added: sound-alike twins are the
+//! measured risk as the list nears [`MAX_KEYTERMS`].
+//!
 //! A FULL LIST. Adding a name or term when the list holds [`MAX_KEYTERMS`] is refused with
 //! [`Refusal::Full`]; the shell asks which term to drop and sends [`Edit::Replace`], which removes
 //! that one and adds the new one in one save.
@@ -475,6 +483,43 @@ impl Panel {
     }
 }
 
+/// How a listed term matches what is typed in the add field (item 644), best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Match {
+    /// The same term (folded): adding it would be refused as a duplicate.
+    Same,
+    /// The typed text starts it.
+    Starts,
+    /// The typed text is in its middle.
+    Contains,
+    /// It sounds like the typed text ([`keyterms::TWIN`] or more): adding both makes twins.
+    SoundsLike,
+}
+
+/// The shortest typed text (folded characters) compared by sound: two letters sound like too much.
+pub const SOUND_MIN_CHARS: usize = 3;
+
+/// How `term` matches the typed text, folded once by the caller as `query` ([`keyterms::fold`]);
+/// `raw` is the text as typed (an address is compared by sound half by half). None: no match, or
+/// nothing typed that folds to a letter or digit.
+pub fn match_of(raw: &str, query: &str, term: &str, like: &mut keyterms::Likeness) -> Option<Match> {
+    if query.is_empty() {
+        return None;
+    }
+    let t = keyterms::fold(term);
+    if t == query {
+        Some(Match::Same)
+    } else if t.starts_with(query) {
+        Some(Match::Starts)
+    } else if t.contains(query) {
+        Some(Match::Contains)
+    } else if query.chars().count() >= SOUND_MIN_CHARS && like.score(raw, term) >= keyterms::TWIN {
+        Some(Match::SoundsLike)
+    } else {
+        None
+    }
+}
+
 /// What the panel window shows and does, the same on every system: the [`Panel`], the sort, the rows
 /// in view order, a pending add waiting for a term to drop, and the status line. Each shell maps its
 /// table's row `v` (view order) through this, so no shell sorts, plans or words a refusal itself.
@@ -488,6 +533,11 @@ pub struct Session {
     pub pending: Option<(String, Option<Kind>)>,
     /// The status line and whether it is a problem.
     pub status: (String, bool),
+    /// The add field's text as typed (item 644): the rows shown are the terms it matches.
+    pub query: String,
+    /// Each row's match (indexes into `panel.rows`), while something is typed.
+    matches: Vec<Option<Match>>,
+    like: keyterms::Likeness,
     uses: Box<dyn Fn(&str) -> u64>,
 }
 
@@ -508,7 +558,7 @@ pub const ADD_KINDS: [&str; 4] = ["Auto", "Name", "Term", "Email"];
 impl Session {
     pub fn new(r: Resolved, uses: Box<dyn Fn(&str) -> u64>) -> Session {
         let panel = Panel::load(r, &*uses);
-        let mut s = Session { panel, sort: SortBy::Term, ascending: true, order: Vec::new(), pending: None, status: (String::new(), false), uses };
+        let mut s = Session { panel, sort: SortBy::Term, ascending: true, order: Vec::new(), pending: None, status: (String::new(), false), query: String::new(), matches: Vec::new(), like: keyterms::Likeness::default(), uses };
         s.resort();
         s.status = match s.panel.problems.first() {
             Some(p) => (format!("The lists do not load: {p}"), true),
@@ -517,8 +567,58 @@ impl Session {
         s
     }
 
+    /// The rows in view: every row in the chosen sort, narrowed to the matches while something is typed
+    /// (never while a full list waits for the term to drop: every term is a choice then).
     fn resort(&mut self) {
-        self.order = self.panel.order(self.sort, self.ascending);
+        let folded = keyterms::fold(&self.query);
+        let like = &mut self.like;
+        self.matches = if folded.is_empty() { Vec::new() } else { self.panel.rows.iter().map(|r| match_of(&self.query, &folded, &r.term, like)).collect() };
+        let mut order = self.panel.order(self.sort, self.ascending);
+        if self.pending.is_none() && !self.matches.is_empty() {
+            order.retain(|i| self.matches[*i].is_some());
+        }
+        self.order = order;
+    }
+
+    /// The add field's text changed (every keystroke, a paste): the table narrows to the matching terms
+    /// and the status line names a duplicate or a sound-alike (item 644).
+    pub fn set_query(&mut self, text: &str) {
+        if self.query == text {
+            return;
+        }
+        self.query = text.to_string();
+        self.resort();
+        if self.pending.is_some() {
+            return;
+        }
+        self.status = self.match_line();
+    }
+
+    /// A row's match to the typed text (view order); None when nothing is typed or it does not match.
+    pub fn match_at(&self, v: usize) -> Option<Match> {
+        self.order.get(v).and_then(|i| self.matches.get(*i).copied().flatten())
+    }
+
+    /// The status line for what is typed: the duplicate, the sound-alikes, or how many terms match.
+    fn match_line(&self) -> (String, bool) {
+        if self.matches.is_empty() {
+            return (String::new(), false);
+        }
+        let q = self.query.split_whitespace().collect::<Vec<_>>().join(" ");
+        let with = |m: Match| -> Vec<&Row> { self.order.iter().filter(|i| self.matches[**i] == Some(m)).map(|i| &self.panel.rows[*i]).collect() };
+        let quoted = |rows: &[&Row]| rows.iter().take(3).map(|r| format!("\u{201C}{}\u{201D}", r.term)).collect::<Vec<_>>().join(", ") + if rows.len() > 3 { ", …" } else { "" };
+        if let Some(r) = with(Match::Same).first() {
+            return (format!("Already listed: \u{201C}{}\u{201D} ({})", r.term, r.source.label()), true);
+        }
+        let alike = with(Match::SoundsLike);
+        if !alike.is_empty() {
+            return (format!("\u{201C}{q}\u{201D} sounds like {}: adding it makes a twin", quoted(&alike)), true);
+        }
+        match self.order.len() {
+            0 => (format!("No listed term matches \u{201C}{q}\u{201D}"), false),
+            1 => (format!("1 listed term matches \u{201C}{q}\u{201D}"), false),
+            n => (format!("{n} listed terms match \u{201C}{q}\u{201D}"), false),
+        }
     }
 
     pub fn set_sort(&mut self, by: SortBy, ascending: bool) {
@@ -600,6 +700,10 @@ impl Session {
             Err(e) => self.done(Err(e)),
             Ok(plan) => {
                 let r = self.panel.save(&plan, &*self.uses).map(|f| (f, plan.subject.clone()));
+                if r.is_ok() {
+                    // The shell clears its field: the whole list shows again, the new term in it.
+                    self.query.clear();
+                }
                 self.done(r)
             }
         }
@@ -613,11 +717,15 @@ impl Session {
         if r.is_ok() || matches!(r, Err(Refusal::Conflict(_))) {
             self.pending = None;
         }
+        if r.is_ok() {
+            self.query.clear();
+        }
         self.done(r)
     }
 
     pub fn cancel_drop(&mut self) {
         if self.pending.take().is_some() {
+            self.resort();
             self.status = ("Not added".into(), false);
         }
     }
@@ -887,4 +995,74 @@ mod tests {
         assert!(!crate::add::commit_edited_files(&files, &subject, "keyterm panel", 1, &|_| {})[0].committed);
         std::fs::remove_dir_all(&d).ok();
     }
+    #[test]
+    fn live_search_matches_start_middle_case_chinese_and_sound_on_every_keystroke() {
+        let d = scratch("search");
+        std::fs::write(d.join("keyterms.toml"), entries(&[("Siobhan Nguyen", "name"), ("ClickHouse", "term"), ("深圳市", "term"), ("Tailscale", "term"), ("rowan@example.org", "email")])).unwrap();
+        let mut cfg = FolderConfig::default();
+        cfg.builtin.insert(LKind::Keyterms, false);
+        let mut s = Session::new(resolve(LKind::Keyterms, &d, &d, &cfg, &|_| None), Box::new(|_| 0));
+        let shown = |s: &Session| (0..s.len()).map(|v| s.cell(v, "term")).collect::<Vec<_>>();
+        assert_eq!(s.len(), 5);
+        // Every keystroke narrows: the start, then the middle, any case.
+        s.set_query("c");
+        assert_eq!(shown(&s), vec!["ClickHouse", "Tailscale"], "start (ClickHouse) and middle (Tailscale)");
+        assert_eq!((s.match_at(0), s.match_at(1)), (Some(Match::Starts), Some(Match::Contains)));
+        s.set_query("CLICKH");
+        assert_eq!(shown(&s), vec!["ClickHouse"]);
+        assert_eq!(s.status, ("1 listed term matches \u{201C}CLICKH\u{201D}".to_string(), false));
+        s.set_query("click house");
+        assert_eq!(s.match_at(0), Some(Match::Same));
+        assert_eq!(s.status, ("Already listed: \u{201C}ClickHouse\u{201D} (mine)".to_string(), true));
+        // Chinese: the middle of a term, as written.
+        s.set_query("圳");
+        assert_eq!(shown(&s), vec!["深圳市"]);
+        assert_eq!(s.match_at(0), Some(Match::Contains));
+        // A sound-alike twin is named before it is added.
+        s.set_query("Siobhan Nguen");
+        assert_eq!(shown(&s), vec!["Siobhan Nguyen"]);
+        assert_eq!(s.match_at(0), Some(Match::SoundsLike));
+        assert!(s.status.0.contains("sounds like \u{201C}Siobhan Nguyen\u{201D}") && s.status.1, "{:?}", s.status);
+        s.set_query("rowen@example.org");
+        assert_eq!(shown(&s), vec!["rowan@example.org"], "an address by its two halves");
+        s.set_query("zzz");
+        assert!(s.is_empty());
+        assert_eq!(s.status.0, "No listed term matches \u{201C}zzz\u{201D}");
+        // Two letters are not compared by sound; punctuation alone is no search.
+        s.set_query("xq");
+        assert!(s.is_empty());
+        s.set_query("  ·");
+        assert_eq!(s.len(), 5);
+        // An add through a filter saves, clears the query and shows the whole list with the new term.
+        s.set_query("Restate");
+        assert!(s.is_empty());
+        assert!(s.add("Restate", None).is_some());
+        assert_eq!(s.query, "");
+        assert_eq!(s.len(), 6);
+        assert!(s.view_row("Restate").is_some());
+        // A duplicate typed in full is refused and stays shown.
+        s.set_query("tailscale");
+        assert!(s.add("tailscale", None).is_none());
+        assert_eq!(shown(&s), vec!["Tailscale"]);
+    }
+
+    #[test]
+    fn a_term_saved_mid_dictation_is_in_the_list_the_request_reads() {
+        // Item 644: every shell reads the list through layers::kept_load when the speech is finished and
+        // the polish request (or the raw path's correction) is built, so a term the panel saves while
+        // the person is still speaking is in that dictation's request.
+        static KEPT: std::sync::Mutex<crate::kept::Kept<Vec<Keyterm>>> = std::sync::Mutex::new(crate::kept::Kept::new());
+        let d = setup("midrecording");
+        let mut cfg = FolderConfig::default();
+        cfg.builtin.insert(LKind::Keyterms, false);
+        let r = resolve(LKind::Keyterms, &d, &d, &cfg, &|_| None);
+        let read = || layers::kept_load(&KEPT, &r, &d, &|_| {}, || layers::keyterms(&r).map(|(l, _)| l)).0.unwrap();
+        let at_start = read();
+        assert!(!at_start.iter().any(|k| k.term == "Quokka Labs"));
+        let mut s = Session::new(r.clone(), Box::new(|_| 0));
+        assert!(s.add("Quokka Labs", None).is_some());
+        let at_request = read();
+        assert!(at_request.iter().any(|k| k.term == "Quokka Labs"), "the request reads the list as it is when it is built");
+    }
+
 }

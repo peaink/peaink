@@ -743,8 +743,11 @@ pub fn show_view(v: View) {
     if v == View::Hidden {
         return hide();
     }
-    // A dictation at work never shares the screen with the key-term panel (its delivery must not land in it).
-    if !draw::panel_allowed(&v) {
+    // A dictation at work never shares the screen with the key-term panel (its delivery must not land in
+    // it): a start closes it, as on the Mac and Linux; while recording a click may open it again (item 644),
+    // and the end of the speech closes it.
+    let starts = matches!(v, View::Recording { .. }) && !matches!(view(), View::Recording { .. });
+    if starts || !draw::panel_allowed(&v) {
         crate::keyterm_panel::close();
     }
     if let Some(n) = view_name(&v) {

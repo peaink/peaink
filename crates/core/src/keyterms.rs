@@ -419,6 +419,50 @@ impl Memo {
     }
 }
 
+/// How alike two folded strings sound: spelling and Double Metaphone codes for Latin script,
+/// spelling alone otherwise.
+fn sound(dm: &DoubleMetaphone, memo: &mut Memo, a: &str, b: &str) -> f64 {
+    let lev = memo.normalized_levenshtein(a, b);
+    let ca = memo.codes(dm, a).clone();
+    let cb = memo.codes(dm, b);
+    if ca.0.is_empty() || cb.0.is_empty() { lev } else { 0.5 * lev + 0.5 * code_sim(&ca, cb) }
+}
+
+/// How alike two keyterms sound, measured as [`Keyterms::compile`] measures two listed ones for
+/// [`TWIN`]: an address against an address by both halves, never an address against a name or term.
+/// The key-term panel's live search uses it to show a sound-alike before a twin is added (item 644).
+pub struct Likeness {
+    dm: DoubleMetaphone,
+    memo: Memo,
+}
+
+impl Default for Likeness {
+    fn default() -> Self {
+        Likeness { dm: DoubleMetaphone::new(Some(12)), memo: Memo::default() }
+    }
+}
+
+impl Likeness {
+    /// 0 (nothing alike) to 1 (the same letters); [`TWIN`] and above sound alike.
+    pub fn score(&mut self, a: &str, b: &str) -> f64 {
+        let (ea, eb) = (is_email(a), is_email(b));
+        if ea != eb {
+            return 0.0;
+        }
+        if ea {
+            let (la, da) = a.split_once('@').unwrap_or((a, ""));
+            let (lb, db) = b.split_once('@').unwrap_or((b, ""));
+            let local = sound(&self.dm, &mut self.memo, &fold(la), &fold(lb));
+            return local.min(sound(&self.dm, &mut self.memo, &fold(da), &fold(db)));
+        }
+        let (fa, fb) = (fold(a), fold(b));
+        if fa.is_empty() || fb.is_empty() {
+            return 0.0;
+        }
+        sound(&self.dm, &mut self.memo, &fa, &fb)
+    }
+}
+
 impl Keyterms {
     pub fn compile(list: &[Keyterm]) -> Self {
         let dm = DoubleMetaphone::new(Some(12));
@@ -483,10 +527,7 @@ impl Keyterms {
     /// How alike two folded strings sound: spelling and Double Metaphone codes for Latin script,
     /// spelling alone otherwise.
     fn sound_memo(&self, memo: &mut Memo, a: &str, b: &str) -> f64 {
-        let lev = memo.normalized_levenshtein(a, b);
-        let ca = memo.codes(&self.dm, a).clone();
-        let cb = memo.codes(&self.dm, b);
-        if ca.0.is_empty() || cb.0.is_empty() { lev } else { 0.5 * lev + 0.5 * code_sim(&ca, cb) }
+        sound(&self.dm, memo, a, b)
     }
 
     /// Pairs of keyterms that sound alike: the raw path leaves both alone.

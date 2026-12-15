@@ -8,7 +8,9 @@
 //! as the menus and the rename field do (menu_helper.rs's WHY: AppKit keeps a table's and a field
 //! editor's memory for good): the bridge holds a pipe and a pid while it is open and nothing after.
 //! Its panel is non-activating and may become key, so the typing goes to it and the app the person was
-//! in stays frontmost. A dictation start closes it (pill.rs), so a delivery never pastes into it.
+//! in stays frontmost. A dictation start closes it (pill.rs); it may be opened again while recording (item
+//! 644), and the end of the speech closes it, a delivery waiting until its window is gone
+//! ([`hide_before_delivery`]), so a delivery never pastes into it.
 //!
 //! A change is written at once (the dictation reads the files at its next use) and committed on a
 //! thread as the Snippets app's Keyterms view does (`chore(keyterms): …`, `Edited-By: keyterm-panel`,
@@ -59,6 +61,31 @@ static OPEN: Mutex<Option<(ChildStdin, i32)>> = Mutex::new(None);
 /// soon after a close does not open it again.
 static CLOSED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 const REOPEN_GRACE_S: f64 = 0.4;
+/// The helper whose window is gone (its standard output closed), though it may still wait for a commit.
+static HIDDEN: Mutex<Option<i32>> = Mutex::new(None);
+/// The longest a delivery waits for an open panel's window to go (item 644).
+const HIDE_WAIT_MS: u64 = 1500;
+
+/// Before a delivery pastes: an open panel (opened during the recording, item 644) is closed and its
+/// window gone, so the paste lands in the app the person was in. The pill closes it when the speech
+/// is finished (show_transcribing); this waits, bounded, for the helper to say its window is gone.
+/// None when no panel was open; else whether its window went in time and the milliseconds waited.
+pub fn hide_before_delivery() -> Option<(bool, u128)> {
+    let pid = OPEN.lock().ok().and_then(|g| g.as_ref().map(|(_, p)| *p))?;
+    close();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_millis() < u128::from(HIDE_WAIT_MS) {
+        let hidden = HIDDEN.lock().map(|h| *h == Some(pid)).unwrap_or(true);
+        if hidden || !is_open() {
+            let ms = t0.elapsed().as_millis();
+            log(&format!("[keyterm-panel] gone before the delivery ({ms} ms)"));
+            return Some((true, ms));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    log(&format!("[keyterm-panel] still on screen after {HIDE_WAIT_MS} ms; delivering anyway"));
+    Some((false, t0.elapsed().as_millis()))
+}
 
 pub fn is_open() -> bool {
     OPEN.lock().map(|g| g.is_some()).unwrap_or(false)
@@ -93,7 +120,8 @@ pub fn toggle(x: f64, bottom: f64, w: f64) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return log("[keyterm-panel] no path to this binary") };
-    let child = Command::new(&exe).arg("--keyterms-panel").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    // Its standard output says when its window is gone: it closes then (hide_before_delivery).
+    let child = Command::new(&exe).arg("--keyterms-panel").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return log(&format!("[keyterm-panel] helper failed to start: {e}")),
@@ -111,7 +139,14 @@ pub fn toggle(x: f64, bottom: f64, w: f64) {
         *g = Some((stdin, pid));
     }
     log(&format!("[keyterm-panel] open (pid {pid})"));
+    let stdout = child.stdout.take();
     let _ = std::thread::Builder::new().name("inkwire-keyterm-panel".into()).spawn(move || {
+        if let Some(mut out) = stdout {
+            let _ = std::io::copy(&mut out, &mut std::io::sink());
+        }
+        if let Ok(mut h) = HIDDEN.lock() {
+            *h = Some(pid);
+        }
         let status = child.wait();
         if let Ok(mut g) = OPEN.lock() {
             if g.as_ref().is_some_and(|(_, p)| *p == pid) {
@@ -149,8 +184,53 @@ define_class!(
         fn cancel_operation(&self, _s: Option<&AnyObject>) {
             escape();
         }
+        /// ⌘V, ⌘C, ⌘X, ⌘A, ⌘Z and ⇧⌘Z (item 644). An app reaches a text field's paste: through its Edit
+        /// menu's key equivalents; this helper is an accessory app whose panel never activates it, so it
+        /// has no menu bar and ⌘V did nothing. The panel sends each action down the responder chain
+        /// itself (to the add field or a cell being edited), as the Edit menu would.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            let app = NSApplication::sharedApplication(self.mtm());
+            // SAFETY: a standard editing action, sent to the first responder that takes it.
+            let sent = edit_action(event).is_some_and(|action| unsafe { app.sendAction_to_from(action, None, Some(self)) });
+            if sent {
+                touch();
+                true
+            } else {
+                // SAFETY: NSWindow's own performKeyEquivalent:.
+                unsafe { msg_send![super(self), performKeyEquivalent: event] }
+            }
+        }
     }
 );
+
+/// The editing action a ⌘ key stands for in an Edit menu, or None.
+fn edit_action(event: &NSEvent) -> Option<Sel> {
+    use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+    if event.r#type() != NSEventType::KeyDown {
+        return None;
+    }
+    let flags = event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+    let shift = flags.contains(NSEventModifierFlags::Shift);
+    if !flags.contains(NSEventModifierFlags::Command) || flags.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Option) {
+        return None;
+    }
+    let key = event.charactersIgnoringModifiers()?.to_string().to_lowercase();
+    edit_selector(&key, shift)
+}
+
+/// The Edit menu's key equivalents: a key (lowercase) with ⌘, and whether ⇧ is held.
+fn edit_selector(key: &str, shift: bool) -> Option<Sel> {
+    Some(match (key, shift) {
+        ("v", false) => sel!(paste:),
+        ("c", false) => sel!(copy:),
+        ("x", false) => sel!(cut:),
+        ("a", false) => sel!(selectAll:),
+        ("z", false) => sel!(undo:),
+        ("z", true) => sel!(redo:),
+        _ => return None,
+    })
+}
 
 define_class!(
     /// The table, with Delete and Backspace removing the selected term.
@@ -260,6 +340,14 @@ define_class!(
     }
 
     unsafe impl NSControlTextEditingDelegate for Target {
+        /// The add field changed (a key, a paste): the table shows the terms it matches (item 644).
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_did_change(&self, n: &NSNotification) {
+            let ours = with(|u| n.object().is_some_and(|o| std::ptr::eq(&*o as *const AnyObject as *const u8, &*u.field as *const NSTextField as *const u8))).unwrap_or(false);
+            if ours {
+                field_changed();
+            }
+        }
         /// Return in the add field adds; Esc closes (or cancels a pending drop).
         #[unsafe(method(control:textView:doCommandBySelector:))]
         unsafe fn do_command(&self, _c: &NSControl, _t: &NSTextView, cmd: Sel) -> bool {
@@ -473,6 +561,16 @@ fn add_from_field() {
     });
 }
 
+/// The add field's text changed: the table narrows to the terms it matches (item 644).
+fn field_changed() {
+    touch();
+    with(|u| {
+        let t = u.field.stringValue().to_string();
+        u.s.set_query(&t);
+    });
+    refresh(None);
+}
+
 fn remove_selected() {
     let Some((v, pending)) = with(|u| selected(u).map(|v| (v, u.s.pending.clone()))).flatten() else { return };
     match pending {
@@ -506,11 +604,25 @@ fn finish() {
         p.makeFirstResponder(None);
         p.orderOut(None);
     }
+    say_hidden();
     let t0 = std::time::Instant::now();
     while COMMITS.load(Ordering::SeqCst) > 0 && t0.elapsed().as_secs() < COMMIT_WAIT_S {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     std::process::exit(0);
+}
+
+/// Tells the bridge the window is gone: standard output is pointed at /dev/null, so the bridge's
+/// end of the pipe reads its end and a delivery waiting in [`hide_before_delivery`] goes on.
+fn say_hidden() {
+    // SAFETY: plain descriptor calls on this process's own standard output.
+    unsafe {
+        let fd = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+        if fd >= 0 {
+            libc::dup2(fd, 1);
+            libc::close(fd);
+        }
+    }
 }
 
 fn label(text: &str, size: f64, semibold: bool, mtm: MainThreadMarker) -> Retained<NSTextField> {
@@ -817,6 +929,14 @@ mod probe {
                     t.setSortDescriptors(&NSArray::from_retained_slice(&[NSSortDescriptor::sortDescriptorWithKey_ascending(Some(&ns(k)), dir != "desc")]));
                 }
             }
+            // type TEXT: the add field's text set as keys would leave it (each keystroke ends the same way).
+            "type" => {
+                with(|u| u.field.setStringValue(&ns(arg)));
+                field_changed();
+            }
+            // paste TEXT: TEXT on the clipboard and ⌘V pressed in the empty add field, through the panel's own
+            // key-equivalent handling (the path a person's ⌘V takes); the clipboard is put back as it was after.
+            "paste" => paste(arg),
             "shot" => {
                 if let Some(n) = with(|u| u.panel.windowNumber()) {
                     let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &n.to_string()]).arg(arg).status();
@@ -825,6 +945,40 @@ mod probe {
             _ => {}
         }
         dump();
+    }
+
+    /// Whether the last `paste` was taken by the panel's ⌘V handling.
+    static PASTE_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn paste(text: &str) {
+        use super::super::pasteboard;
+        use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+        let general = pasteboard::open(None);
+        let pasteboard::Capture::Saved(saved) = pasteboard::Saved::capture(&general, 64 << 20) else { return };
+        let Some((panel, field)) = with(|u| (u.panel.clone(), u.field.clone())) else { return };
+        let n = panel.windowNumber();
+        // The gate runs clipboard suites beside this one: when another test changed the clipboard between the set
+        // and the paste, the paste is tried again (at most three times).
+        let mut taken = false;
+        for _ in 0..3 {
+            pasteboard::set_string(&general, text);
+            panel.makeFirstResponder(None);
+            field.setStringValue(&ns(""));
+            panel.makeFirstResponder(Some(&field));
+            // SAFETY: AppKit's key-event constructor; a nil graphics context is allowed.
+            let ev: Option<Retained<NSEvent>> = unsafe {
+                msg_send![objc2::class!(NSEvent), keyEventWithType: NSEventType::KeyDown, location: NSPoint::new(0.0, 0.0), modifierFlags: NSEventModifierFlags::Command, timestamp: 0.0f64, windowNumber: n, context: std::ptr::null_mut::<AnyObject>(), characters: &*ns("v"), charactersIgnoringModifiers: &*ns("v"), isARepeat: false, keyCode: 9u16]
+            };
+            taken = ev.is_some_and(|e| panel.performKeyEquivalent(&e));
+            if field.stringValue().to_string() == text {
+                break;
+            }
+        }
+        PASTE_TAKEN.store(taken, Ordering::SeqCst);
+        // Put back only while the clipboard still holds the test's text (a newer copy wins).
+        if pasteboard::string(&general).as_deref() == Some(text) {
+            saved.restore(&general);
+        }
     }
 
     /// The state as the window shows it: header, status, the rows in view order, buttons, the sort.
@@ -838,7 +992,8 @@ mod probe {
                 "button": u.remove.title().to_string(), "cancel_shown": !u.cancel.isHidden(), "pending": u.s.pending.as_ref().map(|p| p.0.clone()),
                 "sort": [kp::COLUMNS.iter().find(|(k, _)| SortBy::from_key(k) == Some(u.s.sort)).map(|(k, _)| *k), if u.s.ascending { "asc" } else { "desc" }],
                 "field": u.field.stringValue().to_string(), "frame": [u.panel.frame().origin.x, u.panel.frame().origin.y, u.panel.frame().size.width, u.panel.frame().size.height],
-                "commits_in_flight": COMMITS.load(Ordering::SeqCst),
+                "commits_in_flight": COMMITS.load(Ordering::SeqCst), "paste_taken": PASTE_TAKEN.load(Ordering::SeqCst),
+                "matches": (0..u.s.len()).map(|v| u.s.match_at(v).map(|m| format!("{m:?}"))).collect::<Vec<_>>(),
             })
             .to_string()
         });

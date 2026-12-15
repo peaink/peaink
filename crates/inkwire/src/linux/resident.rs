@@ -172,6 +172,8 @@ pub struct Resident {
 struct PanelChild {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
+    /// Ends when the helper's window and grabs are gone (item 644).
+    stdout: Option<std::process::ChildStdout>,
     /// Readable once the helper has exited; -1 where the kernel has no pidfd_open (before 5.3, or an emulator such
     /// as Rosetta): then the pill looks every 250 ms while the helper is there (`wait`).
     pidfd: RawFd,
@@ -375,7 +377,19 @@ impl Resident {
             buttons: Vec::new(),
             // On GNOME only the display name's folder is watched: no keyboard is read (rescan), so a
             // keyboard plugged in or out must not wake the daemon either.
-            hotplug: if matches!(desktop, Desktop::Gnome { .. }) { Hotplug::config_only() } else { Hotplug::new() }.map_err(|e| log(&format!("no hot-plug watch on /dev/input: {e}"))).ok().map(|mut h| {
+            // No /dev/input yet (a machine with no input device: the scratch machine after a restart, 2026-12-15) still
+            // gets the settings watch, so a rename from the command line shows at once.
+            hotplug: if matches!(desktop, Desktop::Gnome { .. }) {
+                Hotplug::config_only()
+            } else {
+                Hotplug::new().or_else(|e| {
+                    log(&format!("no hot-plug watch on /dev/input: {e}; the settings folder is still watched"));
+                    Hotplug::config_only()
+                })
+            }
+            .map_err(|e| log(&format!("no settings watch: {e}")))
+            .ok()
+            .map(|mut h| {
                 // The display name's folder on the same watch; made if missing, so a rename from
                 // the command line shows at once.
                 let _ = std::fs::create_dir_all(&p.inkwire_conf);
@@ -1024,6 +1038,7 @@ impl Resident {
     }
 
     fn deliver(&mut self, text: &str) -> Result<(), String> {
+        self.panel_gone_before_delivery();
         let Some(x) = self.x.as_mut() else {
             log(&format!("headless: {} chars not pasted", text.chars().count()));
             return Ok(());
@@ -1069,9 +1084,11 @@ impl Resident {
             }
             log("rename: ended by another view, not saved");
         }
-        // A dictation (recording, transcribing, polishing) or the rename field closes the key-term panel: a
-        // delivery never waits on it, and its grab never meets theirs.
-        if !matches!(v, View::Idle { .. } | View::Done { .. } | View::Failed { .. }) {
+        // A dictation's start, its transcribing and polishing, or the rename field close the key-term panel: its grab
+        // never meets theirs. While recording a click may open it again (item 644); the end of the speech (Busy)
+        // closes it, and a delivery waits until its window and grabs are gone (panel_gone_before_delivery).
+        let starts = matches!(v, View::Recording { .. }) && !matches!(self.view, Some(View::Recording { .. }));
+        if starts || !matches!(v, View::Idle { .. } | View::Done { .. } | View::Failed { .. } | View::Recording { .. }) {
             self.close_panel(match v {
                 View::Recording { .. } => "a dictation starts",
                 View::Busy { .. } => "a dictation is transcribed",
@@ -1463,12 +1480,12 @@ impl Resident {
         if self.panel.is_some() {
             return self.close_panel("a second click");
         }
-        if !matches!(self.state, "idle" | "done" | "failed") || self.editing.is_some() || self.refused {
+        if !matches!(self.state, "idle" | "done" | "failed" | "recording") || self.editing.is_some() || self.refused {
             return;
         }
         let Some(frame) = self.pill.as_ref().filter(|p| p.is_mapped()).map(|p| p.frame()) else { return };
         let Ok(exe) = std::env::current_exe() else { return log("[keyterm-panel] no path to this binary") };
-        let spawned = std::process::Command::new(&exe).arg("--keyterms-panel").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        let spawned = std::process::Command::new(&exe).arg("--keyterms-panel").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn();
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => return log(&format!("[keyterm-panel] the helper did not start: {e}")),
@@ -1493,7 +1510,9 @@ impl Resident {
         // SAFETY: pidfd_open(2) on our own child's pid; the fd is ours and closed in reap_panel.
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) } as RawFd;
         log(&format!("[keyterm-panel] open (pid {}){}", child.id(), if pidfd < 0 { "; no pidfd_open here: looked for every 250 ms while it is open" } else { "" }));
-        self.panel = Some(PanelChild { child, stdin, pidfd, frame, closing: false });
+        // Its standard output reaches its end when its window and grabs are gone (panel_gone_before_delivery).
+        let stdout = child.stdout.take();
+        self.panel = Some(PanelChild { child, stdin, stdout, pidfd, frame, closing: false });
     }
 
     /// Asks the panel to close (it saves an edit in a cell, waits for a commit in flight, exits).
@@ -1510,6 +1529,33 @@ impl Resident {
             // Dropped: its end of the pipe closes, so even a helper that missed the line sees the end.
         }
         self.reap_panel();
+    }
+
+    /// Before a delivery pastes: an open panel (opened during the recording, item 644) is closed and its window and
+    /// grabs are gone, so the paste lands in the window the person was in. The helper's standard output reaches its
+    /// end then; this waits for that, bounded by HIDE_WAIT_MS.
+    fn panel_gone_before_delivery(&mut self) {
+        const HIDE_WAIT_MS: u128 = 1500;
+        let Some(c) = self.panel.as_mut() else { return };
+        let out = c.stdout.take();
+        self.close_panel("a delivery");
+        let Some(out) = out else { return };
+        use std::os::fd::AsRawFd;
+        let fd = out.as_raw_fd();
+        let t0 = Instant::now();
+        let mut buf = [0u8; 256];
+        loop {
+            let left = HIDE_WAIT_MS.saturating_sub(t0.elapsed().as_millis());
+            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: poll(2) and read(2) on our own pipe's descriptor, into our own buffer.
+            let ready = left > 0 && unsafe { libc::poll(&mut p, 1, left as i32) } > 0;
+            if !ready {
+                return log(&format!("[keyterm-panel] still on screen after {HIDE_WAIT_MS} ms; delivering anyway"));
+            }
+            if unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) } <= 0 {
+                return log(&format!("[keyterm-panel] gone before the delivery ({} ms)", t0.elapsed().as_millis()));
+            }
+        }
     }
 
     /// The helper has exited: reaped, its descriptors closed, nothing kept.

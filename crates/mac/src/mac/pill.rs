@@ -330,8 +330,11 @@ fn click_or_drag(w: &NSWindow, down: &NSEvent) -> Gesture {
 
 /// Whether the pill's mode lets a click open the key-term panel: not while a dictation records,
 /// transcribes or is polished (its delivery must never land in the panel).
+/// Whether a click on the pill opens the key-term panel: between dictations, and while recording (item
+/// 644: to look up or add a term mid-sentence; the panel never activates, so the app being dictated into
+/// stays frontmost, and it closes when the speech is finished, before the delivery).
 fn panel_allowed(mode: Mode) -> bool {
-    matches!(mode, Mode::Idle | Mode::Done | Mode::Failed)
+    matches!(mode, Mode::Idle | Mode::Done | Mode::Failed | Mode::Recording)
 }
 
 /// A click on the pill's free area: the key-term panel opens under the pill, or closes.
@@ -2004,6 +2007,11 @@ pub fn probe_click_style(id: &str) -> Option<Vec<String>> {
 /// For probes: the pointer on (or off) the name, as its tracking area reports it.
 pub fn probe_hover(on: bool) {
     with_existing(|p| p.set_hover(on));
+}
+
+/// For probes: the pill's mode (`Recording`, `Transcribing`, ...).
+pub fn mode_name() -> String {
+    PILL.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|p| format!("{:?}", p.mode)))).unwrap_or_default()
 }
 
 /// For probes: the pill's frame (x, y, width, height in screen points).
