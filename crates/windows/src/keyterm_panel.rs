@@ -129,17 +129,19 @@ pub fn toggle(pill: Rect) {
         Err(e) => return crate::logf!("[keyterm-panel] helper failed to start: {e}"),
     };
     let Some(mut stdin) = child.stdin.take() else { return };
+    // SAFETY: a plain call; the click on the pill was this process's input, so it may pass the
+    // foreground on to the helper, which takes it for the typing. Before the helper gets its input
+    // line: it builds its window and calls SetForegroundWindow once it has read it, and a call that
+    // came first would be refused (the window flashes on the taskbar and the typing stays where it was).
+    unsafe {
+        AllowSetForegroundWindow(child.id());
+    }
     if stdin.write_all(format!("{}\n", model::pill_line(pill)).as_bytes()).and_then(|_| stdin.flush()).is_err() {
         let _ = child.kill();
         let _ = child.wait();
         return crate::logf!("[keyterm-panel] helper did not take its input");
     }
     let pid = child.id();
-    // SAFETY: a plain call; the click on the pill was this process's input, so it may pass the
-    // foreground on to the helper, which takes it for the typing.
-    unsafe {
-        AllowSetForegroundWindow(pid);
-    }
     if let Ok(mut g) = OPEN.lock() {
         *g = Some((stdin, pid));
     }

@@ -25,6 +25,12 @@
 #   6. The kind menu filters: Name, Term or Email shows only that kind, Auto all, with the typed text
 #      applying too; the header keeps the totals and the status line says how many are shown; a term added with
 #      Name chosen is a name and the filter stays on.
+#   7. Typing at once (item 644): key events sent to the panel's window right after the open all reach the add field,
+#      in order; with the field dropping every key in its first 0.8 s (the seam, as the live text input did on a macOS 26 Mac)
+#      they are held and replayed once it takes them; the control without the gate loses them.
+#   8. The bundled layout (item 644): the helper run from an app bundle laid out as the cask installs it
+#      (tool/validate-live/scratch-app.sh, ad hoc signed): LSUIElement and the hardened runtime, typing at once as in
+#      7, and the Accessibility read of 5. validate-live --panel-app runs the live panel from such a bundle.
 # Run: bash tool/test-keyterm-panel.sh
 set -euo pipefail
 
@@ -228,6 +234,52 @@ check "$(j kinds "[r[0] for r in L[4]['rows']] == ['ClickHouse','Tailscale'] and
 check "$(j kinds "[r[0] for r in L[5]['rows']] == [r[0] for r in L[0]['rows'] if 'c' in r[0].lower()] and len({r[1] for r in L[5]['rows']}) > 1 and L[5]['add_kind'] == 'Auto'")" "Auto shows every kind again, the search still on" "$(j kinds "L[5]['rows']")"
 check "$(j kinds "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "Auto and an empty field: the whole list"
 check "$(j kinds "['Quinn Abara','name'] in [r[:2] for r in L[8]['rows']] and {r[1] for r in L[8]['rows']} == {'name'} and L[8]['add_kind'] == 'Name'")" "a term added with Name chosen is a name, shown under the filter that stays on" "$(j kinds "[L[8]['rows'], L[8]['status']]")"
+
+echo "== 7. typing at once: nothing typed right after the open is lost (item 644)"
+# The live text input came up late on a macOS 26 Mac: a key reaching the field 0.6 s after the open was dropped. The seam drops
+# every key reaching the field within 0.8 s; `keys` sends key events to the panel's window at once, as typing arrives.
+setup "$W/t"
+printf '[[keyterm]]\nterm = "Brotli"\nkind = "term"\n' >> "$W/t/cfg/keyterms.toml"
+G -C "$W/t/cfg" commit -qam "typing fixture"
+run_keys() { # name extra-env...
+  local name="$1"; shift
+  envs "$W/t"
+  { echo '{"x": 24, "bottom": 430, "w": 420}'; echo 'keys Brot'; sleep 0.3; echo 'keys li'; sleep 1.6; echo 'sort term asc'; sleep 0.3; echo close; } |
+    env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$@" "${KP_BIN:-$BIN}" --keyterms-panel > "$W/$name.jsonl" 2> "$W/$name.err" || true
+}
+run_keys at-once
+check "$(j at-once "L[-1]['field'] == 'Brotli' and [r[0] for r in L[-1]['rows']] == ['Brotli']")" "typed at once: every key in the field, in order, and the search narrowed" "$(j at-once "[x['field'] for x in L]")"
+run_keys dropped DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8
+check "$(j dropped "L[0]['field'] == '' and L[-1]['field'] == 'Brotli' and [r[0] for r in L[-1]['rows']] == ['Brotli']")" "keys the field drops in its first 0.8 s are held and replayed in order once it takes them" "$(j dropped "[x['field'] for x in L]")"
+run_keys control DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8 DICTATION_KEYTERM_PANEL_NO_GATE=1
+check "$(j control "L[-1]['field'] == ''")" "the control (no gate): those keys are lost, so the drop above is real" "$(j control "[x['field'] for x in L]")"
+
+echo "== 8. the bundled layout: the panel's helper run from the app bundle as the cask installs it (item 644)"
+# validate-live's --panel-app runs the live panel from such a bundle (tool/validate-live/scratch-app.sh); here, ad hoc
+# signed, the same checks as 7 and the Accessibility read of 5 against the bundle's executable.
+APPOUT="$W/app"
+if KP_BIN="$(bash "$ROOT/tool/validate-live/scratch-app.sh" --binary "$BIN" --out "$APPOUT" --sign - 2>"$W/app.err")"; then
+  APP="${KP_BIN%/Contents/MacOS/*}"
+  check "$( [ "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$APP/Contents/Info.plist")" = true ] && [[ "$(codesign -dv "$APP" 2>&1)" == *flags=*runtime* ]] && echo true || echo false)" "the scratch bundle: LSUIElement and the hardened runtime, as the release ships it"
+  export KP_BIN
+  run_keys app-dropped DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8
+  check "$(j app-dropped "L[-1]['field'] == 'Brotli'")" "from the bundle: keys typed at once, held while dropped, all in the field in order" "$(j app-dropped "[x['field'] for x in L]")"
+  if [ -n "${HELPER:-}" ] && [ "$("$HELPER" preflight | jq -r .ax_trusted)" = true ]; then
+    envs "$W/t"; mkfifo "$W/t/in"
+    env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$KP_BIN" --keyterms-panel < "$W/t/in" > /dev/null 2> "$W/t/app-ax.err" &
+    APID=$!
+    exec 8> "$W/t/in"; echo '{"x": 24, "bottom": 430, "w": 420}' >&8
+    "$HELPER" panel-wait --panel "$APID" --timeout 5 >/dev/null || true; sleep 0.5
+    ra="$("$HELPER" panel-read --panel "$APID" --out "$W/t/ra.json" || echo '{}')"
+    check "$(jq -r '.found == true and .rows > 0 and .key_focus_in_field == false' <<< "$ra" 2>/dev/null || echo false)" "from the bundle: the panel read through Accessibility, a panel that is not key never read as having the keyboard" "$ra"
+    echo close >&8; exec 8>&-; wait "$APID" 2>/dev/null || true
+  else
+    echo "  SKIP  the bundle's Accessibility read (no helper, or no Accessibility)"
+  fi
+  unset KP_BIN
+else
+  fail "scratch-app.sh built no bundle ($(head -c 300 "$W/app.err"))"
+fi
 
 echo
 echo "test-keyterm-panel: $PASS passed, $FAIL failed"
