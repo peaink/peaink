@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.20.3](https://github.com/peaink/peaink/compare/v6.20.2...v6.20.3) - 2026-12-16
+
+### Fixed
+
+- *(keyterm-panel)* a paste pressed right after the panel opens is never lost on the Mac ([#36](https://github.com/peaink/peaink/pull/36))
+
 ## [6.20.2](https://github.com/peaink/peaink/compare/v6.20.1...v6.20.2) - 2026-12-16
 
 ### Fixed
