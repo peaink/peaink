@@ -4,12 +4,14 @@
 //! (a replay goes back through the panel's own `sendEvent:` or `performKeyEquivalent:` with the gate stepped aside).
 //!
 //! Test seams, honoured only in the probe (`DICTATION_KEYTERM_PANEL_PROBE=1`): `DICTATION_KEYTERM_PANEL_TEST_DROP_S`
-//! drops every key that reaches the field within that many seconds of the open, as the live text input did on a macOS 26 Mac,
-//! and `DICTATION_KEYTERM_PANEL_NO_GATE=1` turns the gate off, the control that shows the drop is real.
+//! drops every key and editing command (⌘V and the rest, item 668) that reaches the field within that many seconds of
+//! the open, as the live text input did on a macOS 26 Mac, and `DICTATION_KEYTERM_PANEL_NO_GATE=1` turns the gate off,
+//! the control that shows the drop is real.
 
 use crate::early_keys::{self, Gate, Kind, Step};
 use objc2::rc::Retained;
-use objc2::{msg_send, Message};
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{msg_send, sel, Message};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSTextView, NSWindow};
 use objc2_foundation::NSRange;
 use std::cell::{Cell, RefCell};
@@ -88,20 +90,70 @@ pub fn window_key(event: &NSEvent) -> bool {
     let flags = event.modifierFlags();
     let cmd_ctrl = flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
     let chars = event.characters().map(|c| c.to_string()).unwrap_or_default();
-    let kind = if early_keys::types_text(&chars, cmd_ctrl) { Kind::Text } else { Kind::Other };
+    let kind = if early_keys::types_text(&chars, cmd_ctrl) { Kind::Changes } else { Kind::Other };
     take(event, Via::Window, kind)
 }
 
-/// A key equivalent reached the panel's `performKeyEquivalent:`. True when the gate held it behind earlier keys (the
-/// caller then answers "handled"); false when nothing is held, so it is handled at once as before.
+/// A key equivalent reached the panel's `performKeyEquivalent:`. True when the gate took it (held, or sent on by the
+/// gate itself; the caller then answers "handled"); false when it is to be handled at once as before.
 pub fn key_equivalent(event: &NSEvent) -> bool {
-    // Only a ⌘ or ⌃ shortcut: AppKit may offer a plain key to the key-equivalent pass too before dispatching it, and
-    // held here it would be replayed as a key equivalent, which no field takes; plain keys wait in `window_key`.
+    // The panel's own editing commands (⌘V, ⌘X, ⌘A, ⌘Z, ⇧⌘Z, ⌘C; item 668) always go through the gate while it is
+    // closed: one that will change the field is a probe like a typed key, so a ⌘V pressed at once is held until the
+    // field takes it, and the keys typed after it wait for it.
+    if let Some(action) = super::keyterm_panel::edit_action(event) {
+        return match GATE.with(|g| g.borrow().as_ref().map(Gate::is_open)) {
+            Some(true) => false,
+            Some(false) => take(event, Via::KeyEquivalent, edit_kind(action)),
+            // No gate (the probe's control): handled at once, where the seam's drop applies (`seam_drops`).
+            None => false,
+        };
+    }
+    // Any other ⌘ or ⌃ shortcut waits only behind held keys. Not a plain key: AppKit may offer a plain key to the
+    // key-equivalent pass too before dispatching it, and held here it would be replayed as a key equivalent, which no
+    // field takes; plain keys wait in `window_key`.
     let shortcut = event.modifierFlags().intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
     if !shortcut || !GATE.with(|g| g.borrow().as_ref().is_some_and(|g| g.holding())) {
         return false;
     }
     take(event, Via::KeyEquivalent, Kind::Other)
+}
+
+/// Whether an editing command will change the field now, so that its landing can be seen (`Kind::Changes`): ⌘V with
+/// text on the clipboard (only its types are looked at, never its contents), ⌘X with a selection, ⌘A with the text
+/// not all selected, ⌘Z or ⇧⌘Z with something to undo or redo. ⌘C never changes the field.
+fn edit_kind(action: Sel) -> Kind {
+    let tv = text_view();
+    let changes = if action == sel!(paste:) {
+        clipboard_has_text()
+    } else if let Some(tv) = tv {
+        let sel: NSRange = tv.selectedRange();
+        let len = tv.string().length();
+        if action == sel!(cut:) {
+            sel.length > 0
+        } else if action == sel!(selectAll:) {
+            len > 0 && (sel.location, sel.length) != (0, len)
+        } else if action == sel!(undo:) || action == sel!(redo:) {
+            // SAFETY: NSResponder's undoManager, then NSUndoManager's canUndo / canRedo.
+            let um: Option<Retained<AnyObject>> = unsafe { msg_send![&*tv, undoManager] };
+            um.is_some_and(|um| if action == sel!(undo:) { unsafe { msg_send![&*um, canUndo] } } else { unsafe { msg_send![&*um, canRedo] } })
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if changes {
+        Kind::Changes
+    } else {
+        Kind::Other
+    }
+}
+
+/// Whether the clipboard offers plain text, read from its types alone (reading the types asks the person nothing and
+/// reads no contents).
+fn clipboard_has_text() -> bool {
+    let pb = super::pasteboard::open(None);
+    pb.types().is_some_and(|ts| ts.to_vec().iter().any(|t| t.to_string() == "public.utf8-plain-text"))
 }
 
 fn take(event: &NSEvent, via: Via, kind: Kind) -> bool {
@@ -140,7 +192,8 @@ fn run(steps: Vec<Step<Held>>) {
 /// A held key sent on through the panel's own handler, the gate stepped aside.
 fn replay((event, via): &Held) {
     let Some(w) = WINDOW.with(|w| w.borrow().clone()) else { return };
-    // The probe's seam: a key reaching the field this soon after the open is lost, as on a macOS 26 Mac.
+    // The probe's seam: a key reaching the field this soon after the open is lost, as on a macOS 26 Mac (an editing
+    // command's is in the panel's `performKeyEquivalent:`, `seam_drops`).
     if *via == Via::Window && dropping() {
         return;
     }
@@ -159,11 +212,22 @@ fn dropping() -> bool {
     now() - OPENED.get() < DROP_S.get()
 }
 
+/// The probe's seam for an editing command (item 668): whether one performed now is lost, as a ⌘V pressed at once was
+/// on a macOS 26 Mac (the clipboard read, the field left empty). Asked where the panel performs the command, so a
+/// command run at once and one replayed by the gate meet the same field.
+pub fn seam_drops() -> bool {
+    dropping()
+}
+
+/// The first responder, when it is a text view (the add field's editor, or a cell's).
+fn text_view() -> Option<Retained<NSTextView>> {
+    let w = WINDOW.with(|w| w.borrow().clone())?;
+    w.firstResponder()?.downcast::<NSTextView>().ok()
+}
+
 /// The first responder's text state, when it is a text view (the add field's editor, or a cell's).
 fn snapshot() -> Option<Snapshot> {
-    let w = WINDOW.with(|w| w.borrow().clone())?;
-    let r = w.firstResponder()?;
-    let tv = r.downcast::<NSTextView>().ok()?;
+    let tv = text_view()?;
     let sel: NSRange = tv.selectedRange();
     Some(Snapshot(tv.string().to_string(), (sel.location, sel.length), {
         // SAFETY: NSTextInputClient's hasMarkedText, which NSTextView implements.

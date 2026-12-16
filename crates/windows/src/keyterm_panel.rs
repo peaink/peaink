@@ -25,8 +25,9 @@
 //! The protocol: the resident writes `pill L T R B` (the pill's window, screen pixels) first, then
 //! again when the pill moves, and `close`. With `DICTATION_KEYTERM_PANEL_PROBE=1` the helper is shown
 //! without taking the foreground and also takes the Mac's test commands (`add`, `change`, `kind`,
-//! `remove`, `drop`, `cancel`, `sort`, `dump`), each acting through the same functions a click or a
-//! key does, and answers each with one JSON line on stdout, the Mac's fields.
+//! `remove`, `drop`, `cancel`, `sort`, `dump`; `keys`, `ctrlv` and `clip-restore` for a paste at once,
+//! item 668), each acting through the same functions a click or a key does, and answers each with one
+//! JSON line on stdout, the Mac's fields.
 
 use crate::keyterm_panel_model::{self as model, Line};
 use crate::pill_draw::Rect;
@@ -517,6 +518,9 @@ fn row_menu(v: usize, full: bool) {
 fn finish() {
     if FINISHING.swap(true, Ordering::SeqCst) {
         return;
+    }
+    if PROBE.load(Ordering::SeqCst) {
+        probe::clip_restore();
     }
     if let Some(h) = hw() {
         // SAFETY: plain calls on this process's own windows; the message pump runs what the end of
@@ -1047,6 +1051,32 @@ mod probe {
         send(h.win, WM_COMMAND, ID_KIND | ((CBN_SELCHANGE as usize) << 16), h.kind as isize);
     }
 
+    thread_local! {
+        /// The clipboard as the first `ctrlv` found it, and the text it put there.
+        static CLIP: RefCell<Option<(crate::deliver::Saved, String)>> = const { RefCell::new(None) };
+    }
+
+    /// Each UTF-16 unit of TEXT posted to WND as a WM_CHAR, as a key's translation arrives in the queue.
+    fn post_chars(wnd: HWND, text: &str) {
+        for u in text.encode_utf16() {
+            // SAFETY: a post to this process's own window.
+            unsafe {
+                PostMessageW(wnd, WM_CHAR, u as usize, 0);
+            }
+        }
+    }
+
+    /// The clipboard put back as the first `ctrlv` found it, only while it still holds the test's text (a newer copy
+    /// wins). Also run when the probe panel closes.
+    pub fn clip_restore() {
+        let Some(h) = hw() else { return };
+        if let Some((saved, text)) = CLIP.with(|c| c.borrow_mut().take()) {
+            if crate::deliver::read_text(h.win).as_deref() == Some(text.as_str()) {
+                saved.restore(h.win);
+            }
+        }
+    }
+
     pub fn run(verb: &str, arg: &str) {
         let Some(h) = hw() else { return };
         match verb {
@@ -1075,6 +1105,31 @@ mod probe {
                     }
                 }
             }
+            // keys TEXT: each character posted to the add field as the WM_CHAR its key translates to, through the
+            // panel's own loop (IsDialogMessage first), queued behind whatever came before as typing arrives; `keys`
+            // right after the open is typing at once (item 668).
+            "keys" => post_chars(h.field, arg),
+            // ctrlv TEXT: TEXT on the clipboard (the clipboard as it was kept, once, to put back), then the ^V
+            // character Ctrl+V translates to posted to the add field the same way, the field left as it is: `ctrlv`
+            // right after the open is a paste pressed at once (item 668).
+            "ctrlv" => {
+                if !CLIP.with(|c| c.borrow().is_some()) {
+                    match crate::deliver::Saved::capture(h.win, crate::deliver::SAVE_CAP_BYTES) {
+                        Some(saved) => CLIP.with(|c| *c.borrow_mut() = Some((saved, String::new()))),
+                        None => return,
+                    }
+                }
+                if crate::deliver::write_text(h.win, arg, true) {
+                    CLIP.with(|c| {
+                        if let Some((_, t)) = c.borrow_mut().as_mut() {
+                            *t = arg.to_string();
+                        }
+                    });
+                    post_chars(h.field, "\u{16}");
+                }
+            }
+            // clip-restore: the clipboard put back as `ctrlv` found it, while it still holds the test's text.
+            "clip-restore" => clip_restore(),
             // add TERM[\tKIND]: typed into the field, the kind picked, then Add (as Return does).
             "add" => {
                 let (t, k) = arg.split_once('\t').unwrap_or((arg, "Auto"));

@@ -558,13 +558,25 @@ func panelKeyRefusal(panel: pid_t, pid: pid_t, title: String) -> String? {
 
 /// The keys the panel runs type: each character (a key event carrying it), ⌘V, ⌘A, Return, Esc.
 let KC_A: CGKeyCode = 0, KC_V: CGKeyCode = 9, KC_RETURN: CGKeyCode = 36, KC_ESCAPE: CGKeyCode = 53
+/// `--plan F --which prefix|middle` types a fragment from search-plan's 0600 file (never on the command line). It is read
+/// first: until 2026-12-16 the plain forms were, so a --plan call died with the usage message and the search typed
+/// nothing. An empty fragment or text is refused too: "0 of 0 posted" would read as every key typed.
 func panelKeys() -> [(code: CGKeyCode, cmd: Bool, text: String)] {
-    if let t = opt("--text") { return t.map { (KC_A, false, String($0)) } }
+    if let planFile = opt("--plan") {
+        let which = need("--which")
+        guard let plan = readJSON(planFile), let q = plan[which] as? String else { die("--plan F --which prefix|middle: no \(which) fragment in the plan", 2) }
+        if q.isEmpty { die("--plan F --which \(which): the plan's fragment is empty", 2) }
+        return q.map { (KC_A, false, String($0)) }
+    }
+    if let t = opt("--text") {
+        if t.isEmpty { die("panel-keys --text wants at least one character", 2) }
+        return t.map { (KC_A, false, String($0)) }
+    }
     if flag("--paste") { return [(KC_V, true, "v")] }
     if flag("--select-all") { return [(KC_A, true, "a")] }
     if flag("--return") { return [(KC_RETURN, false, "\r")] }
     if flag("--escape") { return [(KC_ESCAPE, false, "\u{1b}")] }
-    die("panel-keys wants --text S, --paste, --select-all, --return or --escape", 2)
+    die("panel-keys wants --text S, --paste, --select-all, --return, --escape or --plan F --which prefix|middle", 2)
 }
 
 /// A real left click at `p` at the HID point, the pointer put back after.
@@ -1012,11 +1024,7 @@ case "panel-keys":
     guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
     let pid = pidArg(), title = need("--title"), dry = flag("--dry-run")
     if flag("--tag") { postTag = DICTATION_EVENT_TAG }
-    var keys = panelKeys()
-    if let planFile = opt("--plan") {   // a search fragment from search-plan's 0600 file: never on the command line
-        guard let plan = readJSON(planFile), let q = plan[need("--which")] as? String else { die("--plan F --which prefix|middle", 2) }
-        keys = q.map { (KC_A, false, String($0)) }
-    }
+    let keys = panelKeys()
     if !dry, !CGPreflightPostEventAccess() { jsonLine(["posted": 0, "of": keys.count, "refused": "no post-event access"]); exit(3) }
     guard let src = CGEventSource(stateID: .hidSystemState) else { die("no event source", 1) }
     var posted = 0

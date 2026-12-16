@@ -21,7 +21,8 @@
 #      add replaces in one save; Esc (cancel) closes.
 #   3. Live search and paste (item 644): each keystroke (EN_CHANGE) narrows the ListView to the terms the typed text
 #      starts or is inside, any case, Chinese as written, and names a duplicate or a sound-alike twin; Ctrl+V (its key
-#      and its ^V character, through the panel's own loop, IsDialogMessage first) pastes into the add field.
+#      and its ^V character, through the panel's own loop, IsDialogMessage first) pastes into the add field; a ^V and
+#      typed characters posted the moment the window exists land in order, the paste first (item 668, section 4b).
 #   4. The kind menu filters: the combo box's pick (CBN_SELCHANGE) of Name, Term or Email shows only that kind
 #      in the ListView, Auto all, with the typed text applying too; the header keeps the totals, the status says how many.
 #
@@ -224,6 +225,19 @@ check "$(j search "[r[0] for r in L[5]['rows']] == ['Siobhan Nguyen'] and L[5]['
 check "$(j search "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "an empty field shows the whole list"
 check "$(j search "L[7]['paste_taken'] and L[7]['field'] == 'Tailsc' and [r[0] for r in L[7]['rows']] == ['Tailscale']")" "Ctrl+V pastes into the add field, and the paste searches" "$(j search "[L[7]['field'], L[7]['paste_taken']]")"
 check "$(j search "L[8]['field'] == 'Siobhan Wynne' and 'Siobhan Nguyen' in [r[0] for r in L[8]['rows']]")" "a pasted name shows its sound-alike" "$(j search "[L[8]['field'], L[8]['rows'], L[8]['status']]")"
+
+echo "== 4b. a paste pressed at once: never lost (item 668)"
+# A Mac panel ran a first-key ⌘V at once and lost it. Here the ^V character and the typed characters are posted to the
+# add field the moment the window exists, the way a person's keys arrive in its queue: the panel's own loop takes them
+# in order and the edit control pastes synchronously, so the paste and then the keys must all be in the field.
+setup "$W/p"
+printf '[[keyterm]]\nterm = "Brotli"\nkind = "term"\n' >> "$W/p/cfg/keyterms.toml"
+G -C "$W/p/cfg" commit -qam "paste fixture"
+envs "$W/p"
+{ echo 'pill 24 300 444 366'; echo 'ctrlv Brot'; echo 'keys li'; sleep 3; echo 'sort term asc'; echo 'clip-restore'; sleep 1; { echo close; } 2>/dev/null || true; } |
+  env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 timeout --foreground 180 wine "$EXE" --keyterms-panel > "$W/paste-at-once.raw" 2> "$W/paste-at-once.err" || true
+tr -d '\r' < "$W/paste-at-once.raw" | grep '^{' > "$W/paste-at-once.jsonl" || true
+check "$(j paste-at-once "L[-1]['field'] == 'Brotli' and [r[0] for r in L[-1]['rows']] == ['Brotli']")" "Ctrl+V the moment the panel opens, keys typed right after it: the paste then the keys, in order, and the search narrowed" "$(j paste-at-once "[x['field'] for x in L]"); stderr: $(tail -c 300 "$W/paste-at-once.err" | tr '\n' ' ')"
 
 echo "== 5. the kind menu filters the list"
 setup "$W/k" # a fixture of its own: the search fixture's second schema line makes keyterms.toml refuse a save

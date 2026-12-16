@@ -28,9 +28,15 @@
 #   7. Typing at once (item 644): key events sent to the panel's window right after the open all reach the add field,
 #      in order; with the field dropping every key in its first 0.8 s (the seam, as the live text input did on a macOS 26 Mac)
 #      they are held and replayed once it takes them; the control without the gate loses them.
+#   7b. A paste pressed at once (item 668): a ⌘V key-down sent to the window right after the open (its key-equivalent
+#      pass first, as the window server's arrives) lands, and keys typed right after it follow it in order; with the
+#      field dropping every key and editing command in its first 0.8 s (the seam) a ⌘V at 0, 0.1, 0.3 and 0.6 s is held
+#      and sent again until it lands, keys typed before it keep their place, and the control without the gate loses it;
+#      the clipboard put back.
 #   8. The bundled layout (item 644): the helper run from an app bundle laid out as the cask installs it
 #      (tool/validate-live/scratch-app.sh, ad hoc signed): LSUIElement and the hardened runtime, typing at once as in
-#      7, and the Accessibility read of 5. validate-live --panel-app runs the live panel from such a bundle.
+#      7, a paste at once as in 7b, and the Accessibility read of 5. validate-live --panel-app runs the live panel
+#      from such a bundle.
 # Run: bash tool/test-keyterm-panel.sh
 set -euo pipefail
 
@@ -254,6 +260,30 @@ check "$(j dropped "L[0]['field'] == '' and L[-1]['field'] == 'Brotli' and [r[0]
 run_keys control DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8 DICTATION_KEYTERM_PANEL_NO_GATE=1
 check "$(j control "L[-1]['field'] == ''")" "the control (no gate): those keys are lost, so the drop above is real" "$(j control "[x['field'] for x in L]")"
 
+echo "== 7b. a paste pressed at once: never lost (item 668)"
+# One live panel-paste run of four on 6.20.2 left the field empty after a ⌘V pressed as the panel opened: the panel ran
+# a first-key ⌘V at once instead of holding it like a typed key. `cmdv` sends a ⌘V key-down to the window as the window
+# server's arrives (its key-equivalent pass first), the field untouched; the seam drops every key and editing command
+# reaching the field within 0.8 s. The clipboard is the person's: kept by the first `cmdv`, put back by `clip-restore`.
+run_paste() { # name delay first second extra-env...: `first` then `second` sent at once, `delay` s after the open
+  local name="$1" d="$2" a="$3" b="$4"; shift 4
+  envs "$W/t"
+  { echo '{"x": 24, "bottom": 430, "w": 420}'; sleep "$d"; echo "$a"; echo "$b"; sleep 1.6; echo 'sort term asc'; echo clip-restore; sleep 0.2; echo close; } |
+    env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$@" "${KP_BIN:-$BIN}" --keyterms-panel > "$W/$name.jsonl" 2> "$W/$name.err" || true
+}
+clip_before="$(pbpaste | shasum)"
+run_paste paste-at-once 0 'cmdv Brot' 'keys li'
+check "$(j paste-at-once "L[-1]['field'] == 'Brotli' and [r[0] for r in L[-1]['rows']] == ['Brotli']")" "⌘V pressed at once, keys typed right after it: the paste then the keys, in order, and the search narrowed" "$(j paste-at-once "[x['field'] for x in L]")"
+for d in 0 0.1 0.3 0.6; do
+  run_paste "paste-dropped-$d" "$d" 'cmdv Brot' 'keys li' DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8
+  check "$(j "paste-dropped-$d" "L[0]['field'] == '' and L[-1]['field'] == 'Brotli'")" "⌘V $d s after the open, while the field drops what it gets: held, sent again until it lands, the keys behind it" "$(j "paste-dropped-$d" "[x['field'] for x in L]")"
+done
+run_paste typed-then-paste 0 'keys Br' 'cmdv otli' DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8
+check "$(j typed-then-paste "L[-1]['field'] == 'Brotli'")" "keys then ⌘V at once, while the field drops what it gets: the paste waits its turn behind the keys" "$(j typed-then-paste "[x['field'] for x in L]")"
+run_paste paste-control 0 'cmdv Brot' 'keys li' DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8 DICTATION_KEYTERM_PANEL_NO_GATE=1
+check "$(j paste-control "L[-1]['field'] == ''")" "the control (no gate): the early ⌘V is lost, so the drop above is real" "$(j paste-control "[x['field'] for x in L]")"
+check "$([ "$(pbpaste | shasum)" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the at-once pastes"
+
 echo "== 8. the bundled layout: the panel's helper run from the app bundle as the cask installs it (item 644)"
 # validate-live's --panel-app runs the live panel from such a bundle (tool/validate-live/scratch-app.sh); here, ad hoc
 # signed, the same checks as 7 and the Accessibility read of 5 against the bundle's executable.
@@ -264,6 +294,8 @@ if KP_BIN="$(bash "$ROOT/tool/validate-live/scratch-app.sh" --binary "$BIN" --ou
   export KP_BIN
   run_keys app-dropped DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8
   check "$(j app-dropped "L[-1]['field'] == 'Brotli'")" "from the bundle: keys typed at once, held while dropped, all in the field in order" "$(j app-dropped "[x['field'] for x in L]")"
+  run_paste app-paste 0 'cmdv Brot' 'keys li' DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8
+  check "$(j app-paste "L[0]['field'] == '' and L[-1]['field'] == 'Brotli'")" "from the bundle: ⌘V pressed at once, held while dropped, then the keys typed after it" "$(j app-paste "[x['field'] for x in L]")"
   if [ -n "${HELPER:-}" ] && [ "$("$HELPER" preflight | jq -r .ax_trusted)" = true ]; then
     envs "$W/t"; mkfifo "$W/t/in"
     env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$KP_BIN" --keyterms-panel < "$W/t/in" > /dev/null 2> "$W/t/app-ax.err" &
