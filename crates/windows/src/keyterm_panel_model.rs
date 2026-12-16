@@ -83,13 +83,7 @@ pub fn may_open(since_close_ms: Option<u128>) -> bool {
 
 /// The kind the add row's choice `i` (`keyterm_panel::ADD_KINDS`: Auto, Name, Term, Email) means.
 pub fn add_kind(i: usize) -> Option<dictation_core::keyterms::Kind> {
-    use dictation_core::keyterms::Kind;
-    match i {
-        1 => Some(Kind::Name),
-        2 => Some(Kind::Term),
-        3 => Some(Kind::Email),
-        _ => None,
-    }
+    dictation_core::keyterm_panel::add_kind(i)
 }
 
 /// The bottom button's title: Remove, or "Drop and add “X”" while a full list waits for a drop

@@ -16,8 +16,8 @@
 //! Its input is one line from the pill ([`Spec`]: the pill's place and size and the click's time),
 //! then `frame X TOP W H` when the pill moves or changes size (the panel follows) and `close`; the end
 //! of its input closes it too (the pill is gone). With `DICTATION_KEYTERM_PANEL_PROBE=1` it grabs
-//! nothing and takes the test commands of the Mac's panel (`add`, `change`, `kind`, `remove`, `drop`,
-//! `cancel`, `sort`, `dump`, `shot`) plus `click X Y` and `key KEYSYM`, each acting through the same
+//! nothing and takes the test commands of the Mac's panel (`add`, `change`, `kind`, `pick`, `type`, `remove`,
+//! `drop`, `cancel`, `sort`, `dump`, `shot`) plus `click X Y` and `key KEYSYM`, each acting through the same
 //! functions a click or a key does, and answers each with one JSON line on stdout.
 //!
 //! Each save is written at once (the dictation reads the files at its next use) and committed on a
@@ -485,6 +485,12 @@ impl Win {
                     let a = self.m.key(key(keysym));
                     self.act(a);
                 }
+            }
+            // pick KIND: a click on the add row's kind (the table shows that kind; Auto all).
+            "pick" => {
+                let i = kp::ADD_KINDS.iter().position(|x| x.eq_ignore_ascii_case(arg)).unwrap_or(0);
+                let r = self.m.lay.kinds[i];
+                self.press_at(r);
             }
             // add TERM[\tKIND]: the kind picked, the term typed into the field, then Return.
             "add" => {

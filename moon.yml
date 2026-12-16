@@ -300,6 +300,9 @@ tasks:
     deps: ['~:build']
     options:
       cache: false
+      # Never beside test-pill-placement: its throwaway window and tray menu take the keyboard focus, and the probe
+      # panel's ⌘V and its reads through Accessibility then fail (reproduced by running the two at once, 2026-12-16).
+      mutex: 'pill-focus'
 
   # The pill's cancel control at every stage before the paste (item 473): nothing uploaded while recording, the
   # request in flight closed while transcribing or polishing, nothing pasted, nothing left, memory back to idle.
@@ -336,6 +339,7 @@ tasks:
     deps: ['~:build']
     options:
       cache: false
+      mutex: 'pill-focus'   # not beside test-keyterm-panel (its note)
 
   # The settings folder (dictation-core layers, 2026-12-01): a fresh folder on the built-in defaults, the checkout's
   # own customizations byte-identical three ways (environment overrides, config adopt, config adopt --copy), adopt's

@@ -560,6 +560,15 @@ fn say_hidden() {
     }
 }
 
+/// The kind menu changed: the next term's kind, and the only kind the table shows (Auto: all).
+fn kind_picked() {
+    let Some(h) = hw() else { return };
+    let i = usize::try_from(send(h.kind, CB_GETCURSEL, 0, 0)).unwrap_or(0);
+    with(|u| u.s.set_add_kind(i));
+    touch();
+    refresh(None);
+}
+
 /// The add field changed (a key, a paste): the table shows the terms it matches (item 644).
 fn field_changed() {
     let Some(h) = hw() else { return };
@@ -712,6 +721,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 ID_REMOVE if code == BN_CLICKED => remove_selected(),
                 ID_CANCEL if code == BN_CLICKED => cancel_drop(),
                 ID_FIELD if code == EN_CHANGE => field_changed(),
+                ID_KIND if code == CBN_SELCHANGE => kind_picked(),
                 // Return (IsDialogMessage): in the add row it adds; on the list it edits the term.
                 IDOK_ => {
                     let f = GetFocus();
@@ -1027,6 +1037,14 @@ mod probe {
         with(|u| u.s.view_row(term)).flatten()
     }
 
+    /// The add row's kind menu set to KIND (Auto, Name, Term, Email) and the CBN_SELCHANGE a person's
+    /// pick sends (CB_SETCURSEL alone sends none).
+    fn pick(h: &Hw, k: &str) {
+        let i = kp::ADD_KINDS.iter().position(|x| x.eq_ignore_ascii_case(k)).unwrap_or(0);
+        send(h.kind, CB_SETCURSEL, i, 0);
+        send(h.win, WM_COMMAND, ID_KIND | ((CBN_SELCHANGE as usize) << 16), h.kind as isize);
+    }
+
     pub fn run(verb: &str, arg: &str) {
         let Some(h) = hw() else { return };
         match verb {
@@ -1059,10 +1077,11 @@ mod probe {
             "add" => {
                 let (t, k) = arg.split_once('\t').unwrap_or((arg, "Auto"));
                 set_text(h.field, t);
-                let i = kp::ADD_KINDS.iter().position(|x| x.eq_ignore_ascii_case(k)).unwrap_or(0);
-                send(h.kind, CB_SETCURSEL, i, 0);
+                pick(&h, k);
                 add_from_field();
             }
+            // pick KIND: the add row's kind menu picked (the table shows that kind; Auto all).
+            "pick" => pick(&h, arg),
             // change OLD\tNEW: the term edited in place, as F2, typing and Return do.
             "change" => {
                 if let Some((old, new)) = arg.split_once('\t') {
@@ -1114,6 +1133,7 @@ mod probe {
             IsWindowVisible(h.cancel) != 0
         };
         let (header, status, field, button) = (text_of(h.header), text_of(h.status), text_of(h.field), text_of(h.remove));
+        let add_kind = kp::ADD_KINDS.get(usize::try_from(send(h.kind, CB_GETCURSEL, 0, 0)).unwrap_or(0)).copied().unwrap_or("Auto");
         let line = with(|u| {
             let rows: Vec<serde_json::Value> = (0..u.s.len()).map(|v| serde_json::json!([u.s.cell(v, "term"), u.s.cell(v, "kind"), u.s.cell(v, "source"), u.s.cell(v, "uses")])).collect();
             serde_json::json!({
@@ -1121,7 +1141,7 @@ mod probe {
                 "rows": rows, "table_rows": shown, "selected": sel.map(|v| u.s.cell(v, "term")),
                 "button": button, "cancel_shown": cancel_shown, "pending": u.s.pending.as_ref().map(|p| p.0.clone()),
                 "sort": [kp::COLUMNS.iter().find(|(k, _)| SortBy::from_key(k) == Some(u.s.sort)).map(|(k, _)| *k), if u.s.ascending { "asc" } else { "desc" }],
-                "field": field, "frame": [r.left, r.top, r.right - r.left, r.bottom - r.top],
+                "field": field, "add_kind": add_kind, "frame": [r.left, r.top, r.right - r.left, r.bottom - r.top],
                 "commits_in_flight": COMMITS.load(Ordering::SeqCst), "paste_taken": PASTED.load(Ordering::SeqCst),
                 "matches": (0..u.s.len()).map(|v| u.s.match_at(v).map(|m| format!("{m:?}"))).collect::<Vec<_>>(),
             })

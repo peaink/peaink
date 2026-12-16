@@ -22,6 +22,8 @@
 #   3. Live search and paste (item 644): each keystroke (EN_CHANGE) narrows the ListView to the terms the typed text
 #      starts or is inside, any case, Chinese as written, and names a duplicate or a sound-alike twin; Ctrl+V (its key
 #      and its ^V character, through the panel's own loop, IsDialogMessage first) pastes into the add field.
+#   4. The kind menu filters: the combo box's pick (CBN_SELCHANGE) of Name, Term or Email shows only that kind
+#      in the ListView, Auto all, with the typed text applying too; the header keeps the totals, the status says how many.
 #
 # Wine's numbers are Wine's: the memory checks here prove the shape (the pill's process the same after a close, the
 # helper's memory only while open); the private working set on a real PC comes from the same probe there.
@@ -222,6 +224,23 @@ check "$(j search "[r[0] for r in L[5]['rows']] == ['Siobhan Nguyen'] and L[5]['
 check "$(j search "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "an empty field shows the whole list"
 check "$(j search "L[7]['paste_taken'] and L[7]['field'] == 'Tailsc' and [r[0] for r in L[7]['rows']] == ['Tailscale']")" "Ctrl+V pastes into the add field, and the paste searches" "$(j search "[L[7]['field'], L[7]['paste_taken']]")"
 check "$(j search "L[8]['field'] == 'Siobhan Wynne' and 'Siobhan Nguyen' in [r[0] for r in L[8]['rows']]")" "a pasted name shows its sound-alike" "$(j search "[L[8]['field'], L[8]['rows'], L[8]['status']]")"
+
+echo "== 5. the kind menu filters the list"
+setup "$W/k" # a fixture of its own: the search fixture's second schema line makes keyterms.toml refuse a save
+printf '[[keyterm]]\nterm = "Siobhan Nguyen"\nkind = "name"\n' >> "$W/k/cfg/keyterms.toml"
+G -C "$W/k/cfg" commit -qam "kind fixture"
+run_kinds() { envs "$W/k"; script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 timeout --foreground 180 wine "$EXE" --keyterms-panel > "$W/kinds.raw" 2> "$W/kinds.err" || true; tr -d '\r' < "$W/kinds.raw" | grep '^{' > "$W/kinds.jsonl" || true; }
+run_kinds 'sort term asc' 'pick Name' 'pick Email' 'pick Term' 'type c' 'pick Auto' 'type ' 'pick Name' $'add Quinn Abara\tName'
+check "$(j kinds "len(L) == 9")" "one state line per command" "$(j kinds "len(L)") lines; stderr: $(tail -c 300 "$W/kinds.err" | tr '\n' ' ')"
+# kinds(i): the kinds of line i's rows; every(k): the terms of that kind in the whole list (line 0).
+K="kinds=lambda i: {r[1] for r in L[i]['rows']}; every=lambda k: [r[0] for r in L[0]['rows'] if r[1]==k]"
+check "$(j kinds "exec(\"$K\") or (kinds(1) == {'name'} and [r[0] for r in L[1]['rows']] == every('name') and L[1]['status'] == f\"{len(every('name'))} of {len(L[0]['rows'])} shown: names\" and L[1]['add_kind'] == 'Name' and L[1]['header'] == L[0]['header'] and L[1]['table_rows'] == len(L[1]['rows']))")" "Name (CBN_SELCHANGE) shows only the names in the ListView; the header keeps the totals, the status says how many" "$(j kinds "[L[1]['rows'], L[1]['status'], L[1]['header']]")"
+check "$(j kinds "exec(\"$K\") or (kinds(2) == {'email'} and len(L[2]['rows']) == len(every('email')) and L[2]['status'].endswith('shown: email addresses'))")" "Email shows only the addresses" "$(j kinds "[L[2]['rows'], L[2]['status']]")"
+check "$(j kinds "exec(\"$K\") or (kinds(3) == {'term'} and len(L[3]['rows']) == len(every('term')))")" "Term shows only the terms" "$(j kinds "L[3]['rows']")"
+check "$(j kinds "[r[0] for r in L[4]['rows']] == ['ClickHouse','Tailscale'] and L[4]['status'] == f\"2 of {len(L[0]['rows'])} shown: terms matching “c”\"")" "the kind and the typed text both apply" "$(j kinds "[L[4]['rows'], L[4]['status']]")"
+check "$(j kinds "[r[0] for r in L[5]['rows']] == [r[0] for r in L[0]['rows'] if 'c' in r[0].lower()] and len({r[1] for r in L[5]['rows']}) > 1 and L[5]['add_kind'] == 'Auto'")" "Auto shows every kind again, the search still on" "$(j kinds "L[5]['rows']")"
+check "$(j kinds "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "Auto and an empty field: the whole list"
+check "$(j kinds "['Quinn Abara','name'] in [r[:2] for r in L[8]['rows']] and {r[1] for r in L[8]['rows']} == {'name'} and L[8]['add_kind'] == 'Name'")" "a term added with Name chosen is a name, shown under the filter that stays on" "$(j kinds "[L[8]['rows'], L[8]['status']]")"
 
 echo
 echo "test-keyterm-panel-windows: $PASS passed, $FAIL failed"

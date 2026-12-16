@@ -39,8 +39,6 @@ pub const COMMIT_WAIT_S: u64 = 30;
 pub const SOURCE: &str = "keyterm-panel";
 /// One table row's height.
 pub const ROW_H: f32 = 20.0;
-/// What a click on Add with a kind picks: Auto (guessed) or one of [`kp::KINDS`]' order as the Mac's pop-up lists it.
-const ADD_KIND: [Option<Kind>; 4] = [None, Some(Kind::Name), Some(Kind::Term), Some(Kind::Email)];
 /// A double click: the second press within this many milliseconds (X server time), on the same cell.
 const DOUBLE_MS: u32 = 400;
 const PAD: f32 = 12.0;
@@ -381,7 +379,10 @@ impl Model {
                 None
             }
             Hit::AddKind(i) => {
+                // The next term's kind, and the only kind the table shows (Auto: all).
                 self.add_kind = i;
+                self.s.set_add_kind(i);
+                self.top = 0;
                 None
             }
             Hit::Add => self.add_from_field(),
@@ -472,7 +473,7 @@ impl Model {
             return None;
         }
         let keep = term.split_whitespace().collect::<Vec<_>>().join(" ");
-        let saved = self.s.add(&term, ADD_KIND[self.add_kind.min(3)]);
+        let saved = self.s.add(&term, kp::add_kind(self.add_kind));
         if saved.is_some() {
             self.add = Field::with_cap("", MAX_CHARS);
             self.selected = Some(keep);
@@ -1007,6 +1008,27 @@ mod tests {
         assert_eq!(m.top, m.s.len() - n);
         let (t, h) = m.thumb();
         assert!((t + h - m.lay.track.bottom()).abs() < 0.5, "the thumb at the bottom");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_click_on_a_kind_filters_the_list_and_sets_the_next_terms_kind() {
+        // Name, Term or Email shows only that kind, Auto all; the search still applies.
+        let d = setup("kindfilter");
+        let mut m = model(&d);
+        let (x, y) = centre(m.lay.kinds[1]);
+        m.press(x, y, 1000);
+        assert_eq!((m.add_kind, terms(&m)), (1, vec!["Jane Doe".to_string()]));
+        assert_eq!(m.s.status.0, "1 of 4 shown: names");
+        let (x, y) = centre(m.lay.kinds[2]);
+        m.press(x, y, 2000);
+        typed(&mut m, "c");
+        assert_eq!(terms(&m), vec!["ClickHouse", "Tailscale"], "terms with a c; Jane Doe is a name");
+        let (x, y) = centre(m.lay.kinds[0]);
+        m.press(x, y, 3000);
+        assert_eq!(terms(&m), vec!["ClickHouse", "Tailscale"]);
+        key(&mut m, 0xff08);
+        assert_eq!(terms(&m).len(), 4, "Auto and an empty field: every term");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
