@@ -19,6 +19,7 @@ mod menu_helper;
 mod name;
 mod keyterm_panel;
 mod panel_keys;
+mod panel_launch;
 mod rename;
 mod layout;
 mod kq;

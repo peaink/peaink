@@ -263,12 +263,27 @@ pub fn on_app_activated(f: impl Fn(String) + 'static) {
 fn on_workspace_note(name: &str, f: impl Fn(&objc2::runtime::AnyObject) + 'static) {
     let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
     let center: objc2::rc::Retained<objc2::runtime::AnyObject> = unsafe { objc2::msg_send![&*ws, notificationCenter] };
-    let name = objc2_foundation::NSString::from_str(name);
     let Some(qcls) = objc2::runtime::AnyClass::get(c"NSOperationQueue") else { return };
     let main: objc2::rc::Retained<objc2::runtime::AnyObject> = unsafe { objc2::msg_send![qcls, mainQueue] };
+    observe(&center, name, Some(&main), f);
+}
+
+/// `f(notification)` for each of this process's own notifications called `name` (the default center: NSApplication's
+/// launch and activation notifications, for one), on the thread that posts it, before the poster goes on.
+pub fn on_app_note(name: &str, f: impl Fn(&objc2::runtime::AnyObject) + 'static) {
+    let Some(ccls) = objc2::runtime::AnyClass::get(c"NSNotificationCenter") else { return };
+    let center: objc2::rc::Retained<objc2::runtime::AnyObject> = unsafe { objc2::msg_send![ccls, defaultCenter] };
+    observe(&center, name, None, f);
+}
+
+/// One block observer on `center` for `name`, on `queue` (None: the posting thread, synchronously).
+fn observe(center: &objc2::runtime::AnyObject, name: &str, queue: Option<&objc2::runtime::AnyObject>, f: impl Fn(&objc2::runtime::AnyObject) + 'static) {
+    let name = objc2_foundation::NSString::from_str(name);
+    let queue = queue.map_or(std::ptr::null(), |q| q as *const objc2::runtime::AnyObject);
     // SAFETY: the notification outlives the block's call.
     let block = block2::RcBlock::new(move |n: std::ptr::NonNull<objc2::runtime::AnyObject>| f(unsafe { n.as_ref() }));
-    let token: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = unsafe { objc2::msg_send![&*center, addObserverForName: &*name, object: std::ptr::null::<objc2::runtime::AnyObject>(), queue: &*main, usingBlock: &*block] };
+    // SAFETY: NSNotificationCenter's block observer; a null object and a null queue are allowed by its contract.
+    let token: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = unsafe { objc2::msg_send![center, addObserverForName: &*name, object: std::ptr::null::<objc2::runtime::AnyObject>(), queue: queue, usingBlock: &*block] };
     // The observer lives as long as the process.
     std::mem::forget(token);
 }

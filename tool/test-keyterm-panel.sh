@@ -313,6 +313,30 @@ else
   fail "scratch-app.sh built no bundle ($(head -c 300 "$W/app.err"))"
 fi
 
+echo "== 9. no window before AppKit has finished launching the helper (item 673)"
+# AppKit's launch asks for the app's activation when a window is already open as it finishes restoring windows; on the
+# installed app that request made the helper the front process in 3 of 10 live opens. The panel is shown only after
+# the launch: no window on screen at either moment, never active. The control (TEST_SHOW_EARLY) shows it at once, as
+# before the fix, and must see the window there, so the reading is real. From the binary and, when § 8 built one, the
+# bundle (the layout that went wrong live).
+launch_of() { # name exe [env...]: the probe's `launch` state 1 s after the open
+  local name="$1" exe="$2"; shift 2
+  envs "$W/l"
+  { echo '{"x": 24, "bottom": 430, "w": 420}'; sleep 1; echo dump; sleep 0.3; echo close; } \
+    | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$@" "$exe" --keyterms-panel 2> "$W/$name.err" | jq -c '.launch' > "$W/$name.launch" 2>/dev/null || true
+  cat "$W/$name.launch"
+}
+setup "$W/l"
+LAUNCH_EXES=("binary:$BIN")
+[ -n "${APP:-}" ] && [ -x "$APP/Contents/MacOS/dictation" ] && LAUNCH_EXES+=("bundle:$APP/Contents/MacOS/dictation")
+for le in "${LAUNCH_EXES[@]}"; do
+  where="${le%%:*}" exe="${le#*:}"
+  l="$(launch_of "launch-$where" "$exe")"
+  check "$(jq -r '.finished == true and .windows_at_restore == 0 and .windows_at_finish == 0 and .shown_after_launch == true and .active == false' <<< "$l" 2>/dev/null || echo false)" "from the $where: the panel shown only after the launch finished (no window as AppKit restored windows or finished launching), never active" "$l"
+  c="$(launch_of "launch-$where-control" "$exe" DICTATION_KEYTERM_PANEL_TEST_SHOW_EARLY=1)"
+  check "$(jq -r '.windows_at_restore == 1 and .shown_after_launch == false' <<< "$c" 2>/dev/null || echo false)" "from the $where, the control (shown at once, as before the fix): the window is there as AppKit restores windows, so the check above can fail" "$c"
+done
+
 echo
 echo "test-keyterm-panel: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

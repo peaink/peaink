@@ -84,6 +84,10 @@
 //   panel-click --panel P --pid T --title T (--row-file F | --button TITLE) [--dry-run]
 //                                      a real click on a row (its term in F) or a button inside the panel's own window,
 //                                      only while the throwaway is in front and the panel's window is topmost there
+//   panel-hover --panel P --pid T --title T [--dry-run]   the pointer moved (no button) over the longest term in view
+//                                      in the panel's rows (else their middle), only while the throwaway is in front and the panel's window is topmost
+//                                      there; `from` is where it was (item 669)
+//   pointer-to --at X,Y                the pointer put back there (a mouse-moved event, no button)
 //   search-plan --rows F --out F2 · search-check --plan F2 --rows F3 --which prefix|middle
 //                                      the search run's fragments from the panel's own rows and the rows each should
 //                                      leave (dictation-core keyterms::fold, ported); counts only on stdout
@@ -504,7 +508,13 @@ func cellText(_ el: AXUIElement, depth: Int = 0) -> String? {
     return cellText(c, depth: depth + 1)
 }
 /// The panel helper's window (it has one).
-func panelWindow(_ pid: pid_t) -> AXUIElement? { windows(pid: pid).first }
+/// The panel's own window: the one holding its count line, not the process's first window. A table shows a truncated
+/// cell's whole text in an expansion tooltip, a window of the panel's process listed FIRST among its AXWindows, with no
+/// subrole and never focused (item 669, 2026-12-16: with the pointer resting over the rows, the first search
+/// key's filtered list put a long term under it, and the guard read that tooltip as the keyboard having left the panel).
+func panelWindow(_ pid: pid_t) -> AXUIElement? {
+    windows(pid: pid).first { w in axChildren(w).contains { c in axDesc(c) == PANEL_HEADER || axChildren(c).contains { axDesc($0) == PANEL_HEADER } } }
+}
 func panelTable(_ w: AXUIElement) -> AXUIElement? { axFind(w) { axRole($0) == "AXTable" && axDesc($0) == PANEL_TABLE } }
 func panelField(_ w: AXUIElement) -> AXUIElement? { axFind(w) { axRole($0) == "AXTextField" && axDesc($0) == PANEL_FIELD } }
 func panelRows(_ w: AXUIElement) -> [(el: AXUIElement, term: String)] {
@@ -546,12 +556,33 @@ func keyFocus(panel: pid_t) -> (pid: pid_t, desc: String?) {
     if d != PANEL_FIELD, let parent = axAttr(el, kAXParentAttribute), axDesc(parent as! AXUIElement) == PANEL_FIELD { d = PANEL_FIELD }
     return (panel, d)
 }
+/// What each Accessibility read behind `keyFocus` answered, for a refusal's note (item 669): the panel's windows (their
+/// count, or the AXError), its own window's AXFocused (true, false, or the AXError) and the app's focused element
+/// (its label, or the AXError). An error says the read failed, not that the keyboard went elsewhere.
+func keyFocusDetail(panel: pid_t) -> String {
+    func read(_ el: AXUIElement, _ name: String) -> (AnyObject?, AXError) {
+        var v: AnyObject?
+        let e = AXUIElementCopyAttributeValue(el, name as CFString, &v)
+        return (v, e)
+    }
+    let app = AXUIElementCreateApplication(panel)
+    let (ws, we) = read(app, kAXWindowsAttribute)
+    let wins = (ws as? [AXUIElement]) ?? []
+    var focused = "no window of its own"
+    if let w = panelWindow(panel) {
+        let (f, fe) = read(w, kAXFocusedAttribute)
+        focused = fe == .success ? String(describing: (f as? Bool) ?? false) : "error \(fe.rawValue)"
+    }
+    let (el, ee) = read(app, kAXFocusedUIElementAttribute)
+    let elDesc = ee == .success ? (axDesc(el as! AXUIElement) ?? "unlabelled") : "error \(ee.rawValue)"
+    return "windows \(we == .success ? String(wins.count) : "error \(we.rawValue)"), window focused \(focused), focused element \(elDesc)"
+}
 /// The guard before every key the panel runs post: the screen unlocked, the test window's app frontmost with the
 /// throwaway focused (the panel never activates its app), and the keyboard focus in the panel's add field. nil: clear.
 func panelKeyRefusal(panel: pid_t, pid: pid_t, title: String) -> String? {
     if let why = guardRefusal(pid: pid, title: title) { return why }
     let k = keyFocus(panel: panel)
-    if k.pid != panel { return "the keyboard focus is not in the key-term panel (it is in process \(k.pid))" }
+    if k.pid != panel { return "the keyboard focus is not in the key-term panel (it is in process \(k.pid); \(keyFocusDetail(panel: panel)))" }
     if k.desc != PANEL_FIELD { return "the key-term panel's focused element is not its add field" }
     return nil
 }
@@ -1028,8 +1059,19 @@ case "panel-keys":
     if !dry, !CGPreflightPostEventAccess() { jsonLine(["posted": 0, "of": keys.count, "refused": "no post-event access"]); exit(3) }
     guard let src = CGEventSource(stateID: .hidSystemState) else { die("no event source", 1) }
     var posted = 0
+    // Every other window the panel's process showed while its keys went in (item 669: an expansion tooltip, listed
+    // before the panel's own window), as "subrole WxH", for the run's line.
+    var others = Set<String>()
+    func noteOthers() {
+        let own = panelWindow(panel)
+        for w in windows(pid: panel) where own.map({ !CFEqual($0, w) }) ?? true {
+            let f = axFrame(w)
+            others.insert("\(axString(w, kAXSubroleAttribute) ?? "no subrole") \(Int(f?.width ?? 0))x\(Int(f?.height ?? 0))")
+        }
+    }
     for k in keys {
-        if let why = panelKeyRefusal(panel: panel, pid: pid, title: title) { jsonLine(["posted": posted, "of": keys.count, "refused": why, "dry_run": dry]); exit(3) }
+        noteOthers()
+        if let why = panelKeyRefusal(panel: panel, pid: pid, title: title) { jsonLine(["posted": posted, "of": keys.count, "refused": why, "other_windows": others.sorted(), "dry_run": dry]); exit(3) }
         if !dry {
             for down in [true, false] {
                 guard let e = CGEvent(keyboardEventSource: src, virtualKey: k.code, keyDown: down) else { continue }
@@ -1043,7 +1085,8 @@ case "panel-keys":
         }
         posted += 1
     }
-    jsonLine(["posted": posted, "of": keys.count, "refused": NSNull(), "dry_run": dry])
+    if !dry { usleep(80_000); noteOthers() }   // and right after the last key (the filtered list's tooltip)
+    jsonLine(["posted": posted, "of": keys.count, "refused": NSNull(), "other_windows": others.sorted(), "dry_run": dry])
 
 case "panel-click":
     // A real click inside the panel's own window: a row (its term in --row-file, 0600) or a button by title; only while
@@ -1077,6 +1120,44 @@ case "panel-click":
     out["clicked"] = realClick(at)
     usleep(300_000)
     finish(nil, 0)
+
+case "panel-hover":
+    // The pointer moved (a real mouse-moved event at the HID point, no button) to the middle of the panel's rows, as a
+    // person's pointer often rests there, only while the throwaway is in front and the panel's window is topmost there.
+    // `from` is where the pointer was, for `pointer-to` at the end of the run.
+    guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
+    let pid = pidArg(), title = need("--title"), dry = flag("--dry-run")
+    let from = CGEvent(source: nil)?.location ?? .zero
+    var out: [String: Any] = ["hovered": false, "from": [from.x, from.y], "dry_run": dry]
+    func finish(_ refused: String?, _ code: Int32) -> Never { out["refused"] = refused ?? NSNull(); jsonLine(out); exit(code) }
+    guard let w = panelWindow(panel), let wf = axFrame(w) else { finish("the key-term panel has no window", 4) }
+    guard let t = panelTable(w), let tf = axFrame(t) else { finish("the panel shows no rows", 4) }
+    // The table's frame is all its rows; what shows is the part inside its scroll area (its parent).
+    let shown = tf.intersection(axAttr(t, kAXParentAttribute).flatMap { axFrame($0 as! AXUIElement) } ?? wf).intersection(wf)
+    if shown.isEmpty { finish("the panel's rows are not on screen", 4) }
+    // Over the term of the longest row in view (the one most likely cut short, so its cell shows an expansion tooltip),
+    // else the middle of the rows. Only its length is used, never its text.
+    let inView = panelRows(w).compactMap { r in axFrame(r.el).map { (f: $0, n: r.term.count) } }.filter { shown.contains(CGPoint(x: $0.f.minX + 24, y: $0.f.midY)) }
+    let long = inView.max { $0.n < $1.n }
+    let at = long.map { CGPoint(x: $0.f.minX + 24, y: $0.f.midY) } ?? CGPoint(x: shown.midX, y: shown.midY)
+    out["longest_in_view"] = long?.n ?? 0
+    out["point"] = [at.x, at.y]
+    if !wf.contains(at) { finish("the point is outside the panel's window", 4) }
+    if let why = guardRefusal(pid: pid, title: title) { finish(why, 3) }
+    if !dry, !CGPreflightPostEventAccess() { finish("no post-event access", 3) }
+    if !topmostAt(at, owner: panel, frame: wf).top { finish("the panel's window is not the topmost one there", 3) }
+    if dry { finish(nil, 0) }
+    guard let src = CGEventSource(stateID: .hidSystemState) else { finish("no event source", 1) }
+    CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+    out["hovered"] = true
+    finish(nil, 0)
+
+case "pointer-to":
+    // The pointer put back where panel-hover found it (a mouse-moved event, no button).
+    let xy = need("--at").split(separator: ",").compactMap { Double($0) }
+    guard xy.count == 2, let src = CGEventSource(stateID: .hidSystemState) else { die("pointer-to --at X,Y", 2) }
+    CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: xy[0], y: xy[1]), mouseButton: .left)?.post(tap: .cghidEventTap)
+    jsonLine(["moved": true])
 
 case "search-plan":
     guard let st = readJSON(need("--rows")), let rows = st["rows"] as? [String] else { die("search-plan --rows F (panel-read's file) --out F", 2) }
