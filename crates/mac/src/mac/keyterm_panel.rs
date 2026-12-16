@@ -132,8 +132,10 @@ pub fn toggle(x: f64, bottom: f64, w: f64) {
         return;
     }
     let Some(exe) = helper_exe() else { return log("[keyterm-panel] no path to this binary") };
-    // Its standard output says when its window is gone: it closes then (hide_before_delivery).
-    let child = Command::new(&exe).arg("--keyterms-panel").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    // Its standard output says when its window is gone: it closes then (hide_before_delivery). Its standard error is the
+    // bridge's, which is the bridge's log, so the panel's own lines ("[keyterm-panel] saved …", the commit's outcome) are
+    // in it: validate-live's panel-term reads the save there (until 6.20.1 they went to /dev/null).
+    let child = Command::new(&exe).arg("--keyterms-panel").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return log(&format!("[keyterm-panel] helper failed to start: {e}")),
