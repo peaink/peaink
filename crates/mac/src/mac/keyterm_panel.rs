@@ -110,6 +110,19 @@ pub fn follow(x: f64, bottom: f64, w: f64) {
     }
 }
 
+/// The binary the helper runs from: this one. A scratch copy (`DICTATION_TEST_TAGGED_TRIGGERS=1`, validate-live's) takes
+/// `DICTATION_KEYTERM_PANEL_EXE` instead, so validate-live's `--panel-app` runs the helper from inside an app bundle laid
+/// out as the cask installs it (item 644: the panel's keyboard checked against the bundled layout, not only a bare binary).
+fn helper_exe() -> Option<std::path::PathBuf> {
+    let env = dictation_core::env::var;
+    if env("DICTATION_TEST_TAGGED_TRIGGERS").as_deref() == Ok("1") {
+        if let Ok(p) = env("DICTATION_KEYTERM_PANEL_EXE") {
+            return Some(p.into());
+        }
+    }
+    std::env::current_exe().ok()
+}
+
 /// A click on the pill: opens the panel under it, or closes it when it is open.
 pub fn toggle(x: f64, bottom: f64, w: f64) {
     if is_open() {
@@ -118,7 +131,7 @@ pub fn toggle(x: f64, bottom: f64, w: f64) {
     if CLOSED_AT.lock().ok().and_then(|g| *g).is_some_and(|t| t.elapsed().as_secs_f64() < REOPEN_GRACE_S) {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return log("[keyterm-panel] no path to this binary") };
+    let Some(exe) = helper_exe() else { return log("[keyterm-panel] no path to this binary") };
     // Its standard output says when its window is gone: it closes then (hide_before_delivery).
     let child = Command::new(&exe).arg("--keyterms-panel").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let mut child = match child {
@@ -170,13 +183,38 @@ define_class!(
     struct KeytermPanel;
 
     impl KeytermPanel {
+        /// Never in the probe: AppKit makes the first window of an app it counts as active the key window even
+        /// when it is only ordered front, and a probe panel run from the app bundle (LSUIElement) took a person's
+        /// typing that way during a gate run (2026-12-16). A probe must never take the keyboard.
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            true
+            !PROBE_PANEL.load(Ordering::Relaxed)
         }
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> bool {
             false
+        }
+        /// Accessibility's "focused" for this window: it is the key window and the keyboard has reached it since it
+        /// opened (a key or a modifier press delivered to it), so a reader outside can tell that the typing goes here
+        /// (item 644). AppKit answers false for a key non-activating panel whose app is not frontmost; its own
+        /// isKeyWindow is true in states where the window server sends the keys elsewhere (a probe panel shown
+        /// beside an app that holds the keyboard); and on macOS 26 the system-wide element no longer names the
+        /// focused element at all (kAXErrorCannotComplete for every app). validate-live's helper presses Shift,
+        /// which types nothing anywhere, and reads this.
+        #[unsafe(method(isAccessibilityFocused))]
+        fn accessibility_focused(&self) -> bool {
+            self.isKeyWindow() && super::panel_keys::keyboard_seen()
+        }
+        /// Every key-down goes through the first-keys gate (item 644, panel_keys.rs): a key typed before the
+        /// helper's text input is live is held and replayed in order once it is.
+        #[unsafe(method(sendEvent:))]
+        fn send_event(&self, event: &NSEvent) {
+            super::panel_keys::note_event(event);
+            let gated = event.r#type() == objc2_app_kit::NSEventType::KeyDown && !super::panel_keys::replaying() && super::panel_keys::window_key(event);
+            if !gated {
+                // SAFETY: NSWindow's own sendEvent:.
+                let _: () = unsafe { msg_send![super(self), sendEvent: event] };
+            }
         }
         /// Esc: a pending drop is cancelled first, then the panel closes.
         #[unsafe(method(cancelOperation:))]
@@ -189,9 +227,13 @@ define_class!(
         /// itself (to the add field or a cell being edited), as the Edit menu would.
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
-            let app = NSApplication::sharedApplication(self.mtm());
-            // SAFETY: a standard editing action, sent to the first responder that takes it.
-            let sent = edit_action(event).is_some_and(|action| unsafe { app.sendAction_to_from(action, None, Some(self)) });
+            // Behind keys held while the text input comes up, a shortcut waits its turn (panel_keys.rs).
+            if !super::panel_keys::replaying() && super::panel_keys::key_equivalent(event) {
+                return true.into();
+            }
+            // SAFETY: a standard editing action, tried along this window's responder chain from its first responder
+            // (the add field's editor or a cell's): this window's own chain, key or not (a probe's never is).
+            let sent = edit_action(event).is_some_and(|action| self.firstResponder().is_some_and(|r| unsafe { r.tryToPerform_with(action, Some(self)) }));
             if sent {
                 touch();
                 true
@@ -272,6 +314,8 @@ thread_local! {
 
 /// Commits in flight (a close waits for them).
 static COMMITS: AtomicUsize = AtomicUsize::new(0);
+/// This helper is the probe (`DICTATION_KEYTERM_PANEL_PROBE=1`): its panel may never become key.
+static PROBE_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 define_class!(
     /// The table's data source and delegate, the buttons' target, the add field's and the panel's delegate.
@@ -679,6 +723,7 @@ pub fn run_helper() -> i32 {
     let (Some(x), Some(bottom)) = (spec["x"].as_f64(), spec["bottom"].as_f64()) else { return 65 };
     let pill_w = spec["w"].as_f64().unwrap_or(MIN_W);
 
+    PROBE_PANEL.store(dictation_core::env::var("DICTATION_KEYTERM_PANEL_PROBE").as_deref() == Ok("1"), Ordering::Relaxed);
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
@@ -823,6 +868,7 @@ pub fn run_helper() -> i32 {
         panel.makeKeyAndOrderFront(None);
         panel.makeFirstResponder(Some(&field));
     }
+    super::panel_keys::arm(&panel, probe);
 
     // A click in another app's window or on the desktop closes the panel, as a drop-down does; a
     // click on the pill reaches the bridge, which sends `close`.
@@ -944,6 +990,9 @@ mod probe {
                 with(|u| u.field.setStringValue(&ns(arg)));
                 field_changed();
             }
+            // keys TEXT: each character as a key-down and key-up event sent to the panel's window, as typing arrives
+            // (through the first-keys gate), into the add field; `keys` right after the open is typing at once.
+            "keys" => keys(arg),
             // pick KIND: the add row's kind menu picked (the table shows that kind; Auto all).
             "pick" => pick(arg),
             // paste TEXT: TEXT on the clipboard and ⌘V pressed in the empty add field, through the panel's own
@@ -957,6 +1006,27 @@ mod probe {
             _ => {}
         }
         dump();
+    }
+
+    fn keys(text: &str) {
+        use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+        let Some((panel, field)) = with(|u| (u.panel.clone(), u.field.clone())) else { return };
+        if panel.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()).is_none() {
+            panel.makeFirstResponder(Some(&field));
+        }
+        let n = panel.windowNumber();
+        for c in text.chars() {
+            let s = ns(&c.to_string());
+            for ty in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                // SAFETY: AppKit's key-event constructor; a nil graphics context is allowed.
+                let ev: Option<Retained<NSEvent>> = unsafe {
+                    msg_send![objc2::class!(NSEvent), keyEventWithType: ty, location: NSPoint::new(0.0, 0.0), modifierFlags: NSEventModifierFlags::empty(), timestamp: 0.0f64, windowNumber: n, context: std::ptr::null_mut::<AnyObject>(), characters: &*s, charactersIgnoringModifiers: &*s, isARepeat: false, keyCode: 0u16]
+                };
+                if let Some(e) = ev {
+                    super::super::panel_keys::synthetic(|| panel.sendEvent(&e));
+                }
+            }
+        }
     }
 
     /// Whether the last `paste` was taken by the panel's ⌘V handling.

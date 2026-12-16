@@ -669,7 +669,8 @@ pub fn click_routes() -> i32 {
     // The speech is finished: the pill closes the panel, and a delivery waits until its window is gone.
     pill::show_transcribing("probe-routes", 5.0, Some("probe"), 1);
     let waited = super::keyterm_panel::hide_before_delivery();
-    println!("the speech is finished: the panel's window gone before the delivery {} ({} ms)", waited.is_some_and(|(gone, _)| gone), waited.map(|w| w.1).unwrap_or(0));
+    // None: the helper had already exited by then (it closes on show_transcribing's `close`), so its window is gone too.
+    println!("the speech is finished: the panel's window gone before the delivery {} ({} ms)", waited.is_none_or(|(gone, _)| gone), waited.map(|w| w.1).unwrap_or(0));
     println!("the speech is finished: panel open {}", wait(false));
     flush();
     0

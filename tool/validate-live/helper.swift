@@ -530,23 +530,27 @@ func panelState(_ w: AXUIElement) -> [String: Any] {
             "cancel_shown": panelButton(w, "Cancel") != nil]
 }
 
-/// Where the keyboard goes: the system-wide focused element's process and its accessibility label (or its parent's:
-/// a field being edited may report its field editor). A non-activating panel that is key takes the typing while the
-/// app the person was in stays frontmost, so this, not the frontmost app, says whether a key reaches the panel.
-func keyFocus() -> (pid: pid_t, desc: String?) {
-    guard let f = axAttr(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return (0, nil) }
+/// Where the keyboard goes, for the key-term panel `panel`: that process and its focused element's accessibility label
+/// (or its parent's: a field being edited may report its field editor) when its window is the key window, else the
+/// frontmost app with no label. Read without the system-wide element: on macOS 26 its focused application and focused
+/// element answer kAXErrorCannotComplete (-25204) for every app (macOS 26.7.3, 2026-12-16; TypeWhisper #2058), which
+/// read every 6.20.0 panel as "did not take the keyboard". The panel's window reports whether it is key as its
+/// AXFocused (keyterm_panel.rs `isAccessibilityFocused`); a non-activating panel that is key takes the typing while
+/// the app the person was in stays frontmost, so this, not the frontmost app, says whether a key reaches the panel.
+func keyFocus(panel: pid_t) -> (pid: pid_t, desc: String?) {
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+    guard let w = panelWindow(panel), (axAttr(w, kAXFocusedAttribute) as? Bool) == true,
+          let f = axAttr(AXUIElementCreateApplication(panel), kAXFocusedUIElementAttribute) else { return (front, nil) }
     let el = f as! AXUIElement
-    var p: pid_t = 0
-    AXUIElementGetPid(el, &p)
     var d = axDesc(el)
     if d != PANEL_FIELD, let parent = axAttr(el, kAXParentAttribute), axDesc(parent as! AXUIElement) == PANEL_FIELD { d = PANEL_FIELD }
-    return (p, d)
+    return (panel, d)
 }
 /// The guard before every key the panel runs post: the screen unlocked, the test window's app frontmost with the
 /// throwaway focused (the panel never activates its app), and the keyboard focus in the panel's add field. nil: clear.
 func panelKeyRefusal(panel: pid_t, pid: pid_t, title: String) -> String? {
     if let why = guardRefusal(pid: pid, title: title) { return why }
-    let k = keyFocus()
+    let k = keyFocus(panel: panel)
     if k.pid != panel { return "the keyboard focus is not in the key-term panel (it is in process \(k.pid))" }
     if k.desc != PANEL_FIELD { return "the key-term panel's focused element is not its add field" }
     return nil
@@ -965,17 +969,27 @@ case "click-pill":
 
 case "panel-wait":
     // Until the panel helper (pid from the bridge's "[keyterm-panel] open (pid N)") shows its window, and with --key
-    // until the keyboard focus is in its add field.
+    // until the keyboard focus is in its add field. The panel reports itself focused only once the keyboard has reached
+    // its window (keyterm_panel.rs `isAccessibilityFocused`), so with --pid and --title, while it is shown but not yet
+    // focused, a Shift press (it types nothing anywhere) is posted every 0.5 s, each one only while the throwaway is
+    // the frontmost app's focused window. `shift_presses` says how many went out.
     guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
     let timeout = Double(opt("--timeout") ?? "3") ?? 3, key = flag("--key"), t0 = Date()
-    var found = false, inField = false
+    let nudgePid = opt("--pid").flatMap { pid_t($0) }, nudgeTitle = opt("--title") ?? ""
+    var found = false, inField = false, shifts = 0, lastShift = Date.distantPast
+    let shift = [KeyEvent(type: .flagsChanged, keycode: 56, flags: NX_NONCOALESCED | CGEventFlags.maskShift.rawValue, down: true, pauseAfterMs: 40),
+                 KeyEvent(type: .flagsChanged, keycode: 56, flags: NX_NONCOALESCED, down: false, pauseAfterMs: 0)]
     while Date().timeIntervalSince(t0) < timeout {
         found = panelWindow(panel) != nil
-        let k = keyFocus(); inField = k.pid == panel && k.desc == PANEL_FIELD
+        let k = keyFocus(panel: panel); inField = k.pid == panel && k.desc == PANEL_FIELD
         if found && (!key || inField) { break }
+        if key, found, let p = nudgePid, Date().timeIntervalSince(lastShift) >= 0.5,
+           post(shift, pid: p, title: nudgeTitle, dryRun: false).refused == nil {
+            shifts += 1; lastShift = Date()
+        }
         usleep(50_000)
     }
-    jsonLine(["found": found, "key_focus_in_field": inField, "waited_ms": Int(Date().timeIntervalSince(t0) * 1000)])
+    jsonLine(["found": found, "key_focus_in_field": inField, "shift_presses": shifts, "waited_ms": Int(Date().timeIntervalSince(t0) * 1000)])
     exit(found && (!key || inField) ? 0 : 4)
 
 case "panel-read":
@@ -988,7 +1002,7 @@ case "panel-read":
     while (panelField(w) == nil || panelTable(w) == nil) && Date().timeIntervalSince(t0) < 3 { usleep(50_000) }
     let st = panelState(w)
     writeJSONPrivate(out, st)
-    let k = keyFocus()
+    let k = keyFocus(panel: panel)
     jsonLine(["found": true, "frame": axFrame(w).map(rectJSON) ?? NSNull(), "rows": (st["rows"] as? [String] ?? []).count,
               "field_chars": (st["field"] as? String ?? "").count, "key_focus_in_panel": k.pid == panel,
               "key_focus_in_field": k.pid == panel && k.desc == PANEL_FIELD])

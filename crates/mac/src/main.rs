@@ -9,6 +9,7 @@
 
 mod config;
 mod cue_settings;
+mod early_keys;
 mod hotkeys;
 mod keyterms;
 mod modes;
