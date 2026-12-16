@@ -733,6 +733,7 @@ pub fn run_helper() -> i32 {
     PROBE_PANEL.store(dictation_core::env::var("DICTATION_KEYTERM_PANEL_PROBE").as_deref() == Ok("1"), Ordering::Relaxed);
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    super::panel_launch::observe(PROBE_PANEL.load(Ordering::Relaxed));
     app.finishLaunching();
 
     let frame = place(x, bottom, pill_w, mtm);
@@ -868,14 +869,21 @@ pub fn run_helper() -> i32 {
     refresh(None);
 
     let probe = dictation_core::env::var("DICTATION_KEYTERM_PANEL_PROBE").as_deref() == Ok("1");
-    if probe {
-        // A test never takes the keyboard from whoever is at the Mac: shown, never key.
-        panel.orderFrontRegardless();
-    } else {
-        panel.makeKeyAndOrderFront(None);
-        panel.makeFirstResponder(Some(&field));
-    }
-    super::panel_keys::arm(&panel, probe);
+    // Nothing saved about this window, so AppKit's launch never has a restoration of it to wait for (item 673).
+    // SAFETY: NSWindow's restorable setter (its typed binding sits behind a feature this crate does not turn on).
+    let _: () = unsafe { msg_send![&*panel, setRestorable: false] };
+    // Shown once AppKit has finished launching this process, never before (item 673, panel_launch.rs).
+    let (p2, f2) = (panel.clone(), field.clone());
+    super::panel_launch::then_show(move || {
+        if probe {
+            // A test never takes the keyboard from whoever is at the Mac: shown, never key.
+            p2.orderFrontRegardless();
+        } else {
+            p2.makeKeyAndOrderFront(None);
+            p2.makeFirstResponder(Some(&f2));
+        }
+        super::panel_keys::arm(&p2, probe);
+    }, probe);
 
     // A click in another app's window or on the desktop closes the panel, as a drop-down does; a
     // click on the pill reaches the bridge, which sends `close`.
@@ -890,7 +898,10 @@ pub fn run_helper() -> i32 {
         let mut line = String::new();
         loop {
             line.clear();
-            match stdin.read_line(&mut line) {
+            let read = stdin.read_line(&mut line);
+            // A line is acted on once the panel is shown (item 673: it waits for AppKit's launch to finish).
+            super::panel_launch::wait_shown();
+            match read {
                 Ok(0) | Err(_) => break super::sys::on_main(finish),
                 Ok(_) => {
                     let l = line.trim_end_matches('\n').to_string();
@@ -1149,7 +1160,7 @@ mod probe {
                 "button": u.remove.title().to_string(), "cancel_shown": !u.cancel.isHidden(), "pending": u.s.pending.as_ref().map(|p| p.0.clone()),
                 "sort": [kp::COLUMNS.iter().find(|(k, _)| SortBy::from_key(k) == Some(u.s.sort)).map(|(k, _)| *k), if u.s.ascending { "asc" } else { "desc" }],
                 "field": u.field.stringValue().to_string(), "add_kind": kp::ADD_KINDS.get(usize::try_from(u.kind.indexOfSelectedItem()).unwrap_or(0)).copied().unwrap_or("Auto"), "frame": [u.panel.frame().origin.x, u.panel.frame().origin.y, u.panel.frame().size.width, u.panel.frame().size.height],
-                "commits_in_flight": COMMITS.load(Ordering::SeqCst), "paste_taken": PASTE_TAKEN.load(Ordering::SeqCst),
+                "commits_in_flight": COMMITS.load(Ordering::SeqCst), "paste_taken": PASTE_TAKEN.load(Ordering::SeqCst), "launch": super::super::panel_launch::state(),
                 "matches": (0..u.s.len()).map(|v| u.s.match_at(v).map(|m| format!("{m:?}"))).collect::<Vec<_>>(),
             })
             .to_string()

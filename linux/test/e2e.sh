@@ -315,7 +315,18 @@ speak
 sleep 2
 key double 56
 check "the end of the speech: the text is still typed into that window" wait_for 15 bash -c "[[ \$(grep -c . $W/pasted.txt) -gt $n_pasted ]]"
-check "  the panel was gone before the delivery" log_has "[keyterm-panel] gone before the delivery"
+# Gone before the delivery: its exit reaped before the paste ("closed", when the end of the speech closed it and it
+# was gone before the transcript came back) or waited for by the delivery ("gone before the delivery"). Until item 669
+# only the second was accepted, and a run where the helper exited first (6.20.3, once) failed with the paste
+# right. Read from the panel's last open line, across a rotation of the log: one of the two lines, and no "pasted" line
+# before it. The paste's own line may not be written yet (it follows the paste the check above saw), so it is not waited for.
+panel_gone_first() {
+  awk '/\[keyterm-panel\] open \(pid/ { gone = 0; early = 0 }
+       !gone && /pasted [0-9]+ chars/ { early = 1 }
+       !gone && !early && /\[keyterm-panel\] (gone before the delivery|closed)/ { gone = 1 }
+       END { exit !(gone && !early) }' $(ls "$HOME/.cache/sample-seat/sample-seat.log.1" 2>/dev/null) "$HOME/.cache/sample-seat/sample-seat.log"
+}
+check "  the panel was gone before the delivery" panel_gone_first
 check "  and is closed" bash -c "! [[ -n \$(xdotool search --classname '^keyterm-panel\$' 2>/dev/null) ]]"
 "$BIN" --quit; wait "$PILL_PID" || true
 
