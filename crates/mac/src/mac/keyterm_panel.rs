@@ -19,7 +19,7 @@
 //! The protocol: the bridge writes one JSON line (`{x, bottom, w}`: the pill's left edge, bottom edge
 //! and width in screen points, AppKit's bottom-left origin), then maybe `frame X BOTTOM W` (the pill
 //! moved) or `close`. With `DICTATION_KEYTERM_PANEL_PROBE=1` the helper also takes test commands
-//! (`add`, `change`, `kind`, `pick`, `type`, `paste`, `remove`, `drop`, `cancel`, `sort`, `dump`, `shot`; [`probe`]) and answers
+//! (`add`, `change`, `kind`, `pick`, `type`, `keys`, `paste`, `cmdv`, `clip-restore`, `remove`, `drop`, `cancel`, `sort`, `dump`, `shot`; [`probe`]) and answers
 //! each with one JSON line on stdout, so the gate drives the real window without posting a key.
 
 use super::counters::log;
@@ -233,6 +233,10 @@ define_class!(
             if !super::panel_keys::replaying() && super::panel_keys::key_equivalent(event) {
                 return true.into();
             }
+            // The probe's seam (item 668): an editing command performed this soon after the open is lost.
+            if edit_action(event).is_some() && super::panel_keys::seam_drops() {
+                return true.into();
+            }
             // SAFETY: a standard editing action, tried along this window's responder chain from its first responder
             // (the add field's editor or a cell's): this window's own chain, key or not (a probe's never is).
             let sent = edit_action(event).is_some_and(|action| self.firstResponder().is_some_and(|r| unsafe { r.tryToPerform_with(action, Some(self)) }));
@@ -248,7 +252,7 @@ define_class!(
 );
 
 /// The editing action a ⌘ key stands for in an Edit menu, or None.
-fn edit_action(event: &NSEvent) -> Option<Sel> {
+pub(super) fn edit_action(event: &NSEvent) -> Option<Sel> {
     use objc2_app_kit::{NSEventModifierFlags, NSEventType};
     if event.r#type() != NSEventType::KeyDown {
         return None;
@@ -652,6 +656,7 @@ fn escape() {
 /// Closes the panel: any edit in a cell is ended (and so saved), the window goes, a commit in flight
 /// is waited for, and the helper exits.
 fn finish() {
+    probe::clip_restore();
     let panel = with(|u| u.panel.clone());
     if let Some(p) = panel {
         p.makeFirstResponder(None);
@@ -1000,6 +1005,12 @@ mod probe {
             // paste TEXT: TEXT on the clipboard and ⌘V pressed in the empty add field, through the panel's own
             // key-equivalent handling (the path a person's ⌘V takes); the clipboard is put back as it was after.
             "paste" => paste(arg),
+            // cmdv TEXT: TEXT on the clipboard (the clipboard as it was kept, once, to put back) and a ⌘V key-down sent
+            // to the panel's window as the window server's arrives (its key-equivalent pass first, then the window),
+            // the field left as it is: `cmdv` right after the open is a paste pressed at once (item 668).
+            "cmdv" => cmdv(arg),
+            // clip-restore: the clipboard put back as `cmdv` found it, while it still holds the test's text.
+            "clip-restore" => clip_restore(),
             "shot" => {
                 if let Some(n) = with(|u| u.panel.windowNumber()) {
                     let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &n.to_string()]).arg(arg).status();
@@ -1027,6 +1038,55 @@ mod probe {
                 if let Some(e) = ev {
                     super::super::panel_keys::synthetic(|| panel.sendEvent(&e));
                 }
+            }
+        }
+    }
+
+    thread_local! {
+        /// The clipboard as the first `cmdv` found it, and the text it put there.
+        static CLIP: RefCell<Option<(super::super::pasteboard::Saved, String)>> = const { RefCell::new(None) };
+    }
+
+    fn cmdv(text: &str) {
+        use super::super::pasteboard;
+        use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+        let general = pasteboard::open(None);
+        let have = CLIP.with(|c| c.borrow().is_some());
+        if !have {
+            let pasteboard::Capture::Saved(saved) = pasteboard::Saved::capture(&general, 64 << 20) else { return };
+            CLIP.with(|c| *c.borrow_mut() = Some((saved, String::new())));
+        }
+        pasteboard::set_string(&general, text);
+        CLIP.with(|c| {
+            if let Some((_, t)) = c.borrow_mut().as_mut() {
+                *t = text.to_string();
+            }
+        });
+        let Some((panel, field)) = with(|u| (u.panel.clone(), u.field.clone())) else { return };
+        if panel.firstResponder().and_then(|r| r.downcast::<NSTextView>().ok()).is_none() {
+            panel.makeFirstResponder(Some(&field));
+        }
+        // SAFETY: AppKit's key-event constructor; a nil graphics context is allowed.
+        let ev: Option<Retained<NSEvent>> = unsafe {
+            msg_send![objc2::class!(NSEvent), keyEventWithType: NSEventType::KeyDown, location: NSPoint::new(0.0, 0.0), modifierFlags: NSEventModifierFlags::Command, timestamp: 0.0f64, windowNumber: panel.windowNumber(), context: std::ptr::null_mut::<AnyObject>(), characters: &*ns("v"), charactersIgnoringModifiers: &*ns("v"), isARepeat: false, keyCode: 9u16]
+        };
+        if let Some(e) = ev {
+            super::super::panel_keys::synthetic(|| {
+                if !panel.performKeyEquivalent(&e) {
+                    panel.sendEvent(&e);
+                }
+            });
+        }
+    }
+
+    /// The clipboard put back as the first `cmdv` found it, only while it still holds the test's text (a newer copy
+    /// wins). Also run when the probe panel closes.
+    pub fn clip_restore() {
+        use super::super::pasteboard;
+        if let Some((saved, text)) = CLIP.with(|c| c.borrow_mut().take()) {
+            let general = pasteboard::open(None);
+            if pasteboard::string(&general).as_deref() == Some(text.as_str()) {
+                saved.restore(&general);
             }
         }
     }
