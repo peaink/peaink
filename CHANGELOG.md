@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.20.1](https://github.com/peaink/peaink/compare/v6.20.0...v6.20.1) - 2026-12-16
+
+### Fixed
+
+- *(keyterm-panel)* keys typed right after the panel opens are kept, in order ([#32](https://github.com/peaink/peaink/pull/32))
+
 ## [6.20.0](https://github.com/peaink/peaink/compare/v6.19.0...v6.20.0) - 2026-12-16
 
 ### Added
