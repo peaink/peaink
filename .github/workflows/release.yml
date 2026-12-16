@@ -466,7 +466,9 @@ jobs:
   verify-mac:
     needs: [plan, sign]
     runs-on: macos-15
-    timeout-minutes: 15
+    # A job's timeout counts the wait for a runner too, so it is set for a busy macos-15 queue (60 min); the work
+    # itself takes under 1 min.
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     permissions:
@@ -742,7 +744,9 @@ jobs:
     needs: [plan, publish-tap]
     if: needs.plan.outputs.dry_run != 'true'
     runs-on: macos-15
-    timeout-minutes: 15
+    # A job's timeout counts the wait for a runner too, so it is set for a busy macos-15 queue (60 min); the work
+    # itself takes under 1 min.
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:

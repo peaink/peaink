@@ -19,12 +19,11 @@
 //! The protocol: the bridge writes one JSON line (`{x, bottom, w}`: the pill's left edge, bottom edge
 //! and width in screen points, AppKit's bottom-left origin), then maybe `frame X BOTTOM W` (the pill
 //! moved) or `close`. With `DICTATION_KEYTERM_PANEL_PROBE=1` the helper also takes test commands
-//! (`add`, `change`, `kind`, `remove`, `drop`, `cancel`, `sort`, `dump`, `shot`; [`probe`]) and answers
+//! (`add`, `change`, `kind`, `pick`, `type`, `paste`, `remove`, `drop`, `cancel`, `sort`, `dump`, `shot`; [`probe`]) and answers
 //! each with one JSON line on stdout, so the gate drives the real window without posting a key.
 
 use super::counters::log;
 use dictation_core::keyterm_panel::{self as kp, Session, SortBy};
-use dictation_core::keyterms::Kind;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
@@ -286,6 +285,10 @@ define_class!(
         fn add_clicked(&self, _s: Option<&AnyObject>) {
             add_from_field();
         }
+        #[unsafe(method(kindPicked:))]
+        fn kind_picked(&self, _s: Option<&AnyObject>) {
+            kind_picked();
+        }
         #[unsafe(method(removeClicked:))]
         fn remove_clicked(&self, _s: Option<&AnyObject>) {
             remove_selected();
@@ -538,13 +541,7 @@ fn git_result(v: &serde_json::Value) -> dictation_core::add::GitResult {
 fn add_from_field() {
     let Some((term, kind)) = with(|u| {
         let t = u.field.stringValue().to_string();
-        let k = match u.kind.indexOfSelectedItem() {
-            1 => Some(Kind::Name),
-            2 => Some(Kind::Term),
-            3 => Some(Kind::Email),
-            _ => None,
-        };
-        (t, k)
+        (t, kp::add_kind(usize::try_from(u.kind.indexOfSelectedItem()).unwrap_or(0)))
     }) else {
         return;
     };
@@ -559,6 +556,16 @@ fn add_from_field() {
             u.field.setStringValue(&ns(""));
         }
     });
+}
+
+/// The kind menu changed: the next term's kind, and the only kind the table shows (Auto: all).
+fn kind_picked() {
+    touch();
+    with(|u| {
+        let i = usize::try_from(u.kind.indexOfSelectedItem()).unwrap_or(0);
+        u.s.set_add_kind(i);
+    });
+    refresh(None);
 }
 
 /// The add field's text changed: the table narrows to the terms it matches (item 644).
@@ -721,6 +728,11 @@ pub fn run_helper() -> i32 {
         kind.addItemWithTitle(&ns(k));
     }
     kind.setAccessibilityLabel(Some(&ns("Kind of the new key term")));
+    // SAFETY: the target lives until the process exits; kindPicked: is Target's.
+    unsafe {
+        kind.setTarget(Some(&target));
+        kind.setAction(Some(sel!(kindPicked:)));
+    }
     content.addSubview(&kind);
     // SAFETY: the target outlives the button; addClicked: is Target's.
     let add = unsafe { NSButton::buttonWithTitle_target_action(&ns("Add"), Some(&target), Some(sel!(addClicked:)), mtm) };
@@ -893,10 +905,8 @@ mod probe {
             // add TERM[\tKIND]: typed into the field, the kind picked, then Add (as Return does).
             "add" => {
                 let (t, k) = arg.split_once('\t').unwrap_or((arg, "Auto"));
-                with(|u| {
-                    u.field.setStringValue(&ns(t));
-                    u.kind.selectItemAtIndex(kp::ADD_KINDS.iter().position(|x| x.eq_ignore_ascii_case(k)).unwrap_or(0) as NSInteger);
-                });
+                with(|u| u.field.setStringValue(&ns(t)));
+                pick(k);
                 add_from_field();
             }
             // change OLD\tNEW: the term cell edited, through the data source's setter.
@@ -934,6 +944,8 @@ mod probe {
                 with(|u| u.field.setStringValue(&ns(arg)));
                 field_changed();
             }
+            // pick KIND: the add row's kind menu picked (the table shows that kind; Auto all).
+            "pick" => pick(arg),
             // paste TEXT: TEXT on the clipboard and ⌘V pressed in the empty add field, through the panel's own
             // key-equivalent handling (the path a person's ⌘V takes); the clipboard is put back as it was after.
             "paste" => paste(arg),
@@ -981,6 +993,19 @@ mod probe {
         }
     }
 
+    /// The add row's kind menu set to KIND (Auto, Name, Term, Email) and its action sent, as a person's
+    /// pick sends it.
+    fn pick(k: &str) {
+        let Some(menu) = with(|u| {
+            u.kind.selectItemAtIndex(kp::ADD_KINDS.iter().position(|x| x.eq_ignore_ascii_case(k)).unwrap_or(0) as NSInteger);
+            u.kind.clone()
+        }) else {
+            return;
+        };
+        // SAFETY: the menu's own action and target (kindPicked: on Target), outside the UI borrow.
+        unsafe { menu.sendAction_to(menu.action(), menu.target().as_deref()) };
+    }
+
     /// The state as the window shows it: header, status, the rows in view order, buttons, the sort.
     fn dump() {
         let line = with(|u| {
@@ -991,7 +1016,7 @@ mod probe {
                 "rows": rows, "table_rows": shown, "selected": selected(u).map(|v| u.s.cell(v, "term")),
                 "button": u.remove.title().to_string(), "cancel_shown": !u.cancel.isHidden(), "pending": u.s.pending.as_ref().map(|p| p.0.clone()),
                 "sort": [kp::COLUMNS.iter().find(|(k, _)| SortBy::from_key(k) == Some(u.s.sort)).map(|(k, _)| *k), if u.s.ascending { "asc" } else { "desc" }],
-                "field": u.field.stringValue().to_string(), "frame": [u.panel.frame().origin.x, u.panel.frame().origin.y, u.panel.frame().size.width, u.panel.frame().size.height],
+                "field": u.field.stringValue().to_string(), "add_kind": kp::ADD_KINDS.get(usize::try_from(u.kind.indexOfSelectedItem()).unwrap_or(0)).copied().unwrap_or("Auto"), "frame": [u.panel.frame().origin.x, u.panel.frame().origin.y, u.panel.frame().size.width, u.panel.frame().size.height],
                 "commits_in_flight": COMMITS.load(Ordering::SeqCst), "paste_taken": PASTE_TAKEN.load(Ordering::SeqCst),
                 "matches": (0..u.s.len()).map(|v| u.s.match_at(v).map(|m| format!("{m:?}"))).collect::<Vec<_>>(),
             })

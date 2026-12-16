@@ -25,6 +25,12 @@
 //! status line names a duplicate or a sound-alike before it is added: sound-alike twins are the
 //! measured risk as the list nears [`MAX_KEYTERMS`].
 //!
+//! THE KIND MENU FILTERS. The add row's kind menu ([`ADD_KINDS`]) sets the
+//! kind of the next term added and also narrows the table to that kind ([`Session::set_add_kind`]):
+//! Name, Term or Email shows only those, Auto shows all. It combines with the live search (both apply);
+//! the header keeps the totals and the status line says how many are shown. A duplicate or sound-alike
+//! of another kind is still named, with where it is.
+//!
 //! A FULL LIST. Adding a name or term when the list holds [`MAX_KEYTERMS`] is refused with
 //! [`Refusal::Full`]; the shell asks which term to drop and sends [`Edit::Replace`], which removes
 //! that one and adds the new one in one save.
@@ -535,6 +541,8 @@ pub struct Session {
     pub status: (String, bool),
     /// The add field's text as typed (item 644): the rows shown are the terms it matches.
     pub query: String,
+    /// The add row's kind choice: the next term's kind, and the only kind shown (None: Auto, all).
+    pub kind: Option<Kind>,
     /// Each row's match (indexes into `panel.rows`), while something is typed.
     matches: Vec<Option<Match>>,
     like: keyterms::Likeness,
@@ -555,10 +563,24 @@ pub const KINDS: [Kind; 3] = [Kind::Name, Kind::Term, Kind::Email];
 /// The add row's kind choices: Auto (guessed), then [`KINDS`].
 pub const ADD_KINDS: [&str; 4] = ["Auto", "Name", "Term", "Email"];
 
+/// The kind the add row's choice `i` ([`ADD_KINDS`]) means: None for Auto (guessed, and no filter).
+pub fn add_kind(i: usize) -> Option<Kind> {
+    i.checked_sub(1).and_then(|k| KINDS.get(k).copied())
+}
+
+/// A kind's plural, for the status line.
+fn kind_plural(k: Kind) -> &'static str {
+    match k {
+        Kind::Name => "names",
+        Kind::Term => "terms",
+        Kind::Email => "email addresses",
+    }
+}
+
 impl Session {
     pub fn new(r: Resolved, uses: Box<dyn Fn(&str) -> u64>) -> Session {
         let panel = Panel::load(r, &*uses);
-        let mut s = Session { panel, sort: SortBy::Term, ascending: true, order: Vec::new(), pending: None, status: (String::new(), false), query: String::new(), matches: Vec::new(), like: keyterms::Likeness::default(), uses };
+        let mut s = Session { panel, sort: SortBy::Term, ascending: true, order: Vec::new(), pending: None, status: (String::new(), false), query: String::new(), kind: None, matches: Vec::new(), like: keyterms::Likeness::default(), uses };
         s.resort();
         s.status = match s.panel.problems.first() {
             Some(p) => (format!("The lists do not load: {p}"), true),
@@ -567,17 +589,33 @@ impl Session {
         s
     }
 
-    /// The rows in view: every row in the chosen sort, narrowed to the matches while something is typed
-    /// (never while a full list waits for the term to drop: every term is a choice then).
+    /// The rows in view: every row in the chosen sort, narrowed to the chosen kind and to the matches
+    /// while something is typed (neither while a full list waits for the term to drop: every term is a
+    /// choice then).
     fn resort(&mut self) {
         let folded = keyterms::fold(&self.query);
         let like = &mut self.like;
         self.matches = if folded.is_empty() { Vec::new() } else { self.panel.rows.iter().map(|r| match_of(&self.query, &folded, &r.term, like)).collect() };
         let mut order = self.panel.order(self.sort, self.ascending);
-        if self.pending.is_none() && !self.matches.is_empty() {
-            order.retain(|i| self.matches[*i].is_some());
+        if self.pending.is_none() {
+            let rows = &self.panel.rows;
+            order.retain(|i| self.kind.is_none_or(|k| rows[*i].kind == k) && (self.matches.is_empty() || self.matches[*i].is_some()));
         }
         self.order = order;
+    }
+
+    /// The add row's kind menu changed: the next term's kind, and the table shows only that
+    /// kind (Auto: all). `i` indexes [`ADD_KINDS`].
+    pub fn set_add_kind(&mut self, i: usize) {
+        let kind = add_kind(i);
+        if self.kind == kind {
+            return;
+        }
+        self.kind = kind;
+        self.resort();
+        if self.pending.is_none() {
+            self.status = self.match_line();
+        }
     }
 
     /// The add field's text changed (every keystroke, a paste): the table narrows to the matching terms
@@ -599,20 +637,33 @@ impl Session {
         self.order.get(v).and_then(|i| self.matches.get(*i).copied().flatten())
     }
 
-    /// The status line for what is typed: the duplicate, the sound-alikes, or how many terms match.
+    /// The status line for what is typed and the kind shown: the duplicate, the sound-alikes (of any
+    /// kind: one the kind menu hides is named with its kind), or how many terms are shown.
     fn match_line(&self) -> (String, bool) {
-        if self.matches.is_empty() {
-            return (String::new(), false);
-        }
         let q = self.query.split_whitespace().collect::<Vec<_>>().join(" ");
-        let with = |m: Match| -> Vec<&Row> { self.order.iter().filter(|i| self.matches[**i] == Some(m)).map(|i| &self.panel.rows[*i]).collect() };
-        let quoted = |rows: &[&Row]| rows.iter().take(3).map(|r| format!("\u{201C}{}\u{201D}", r.term)).collect::<Vec<_>>().join(", ") + if rows.len() > 3 { ", …" } else { "" };
+        if self.matches.is_empty() {
+            return match self.kind {
+                None => (String::new(), false),
+                Some(k) => (format!("{} of {} shown: {}", self.order.len(), self.panel.rows.len(), kind_plural(k)), false),
+            };
+        }
+        // Every listed term in view order, the ones of another kind too: adding a duplicate is refused
+        // whatever the menu shows.
+        let all = self.panel.order(self.sort, self.ascending);
+        let with = |m: Match| -> Vec<&Row> { all.iter().filter(|i| self.matches[**i] == Some(m)).map(|i| &self.panel.rows[*i]).collect() };
+        let hidden = |r: &Row| self.kind.is_some_and(|k| r.kind != k);
+        let name = |r: &Row| if hidden(r) { format!("\u{201C}{}\u{201D} (a {})", r.term, kind_label(r.kind)) } else { format!("\u{201C}{}\u{201D}", r.term) };
+        let quoted = |rows: &[&Row]| rows.iter().take(3).map(|r| name(r)).collect::<Vec<_>>().join(", ") + if rows.len() > 3 { ", …" } else { "" };
         if let Some(r) = with(Match::Same).first() {
-            return (format!("Already listed: \u{201C}{}\u{201D} ({})", r.term, r.source.label()), true);
+            let kind = if hidden(r) { format!(", a {}", kind_label(r.kind)) } else { String::new() };
+            return (format!("Already listed: \u{201C}{}\u{201D} ({}{kind})", r.term, r.source.label()), true);
         }
         let alike = with(Match::SoundsLike);
         if !alike.is_empty() {
             return (format!("\u{201C}{q}\u{201D} sounds like {}: adding it makes a twin", quoted(&alike)), true);
+        }
+        if let Some(k) = self.kind {
+            return (format!("{} of {} shown: {} matching \u{201C}{q}\u{201D}", self.order.len(), self.panel.rows.len(), kind_plural(k)), false);
         }
         match self.order.len() {
             0 => (format!("No listed term matches \u{201C}{q}\u{201D}"), false),
@@ -1044,6 +1095,50 @@ mod tests {
         s.set_query("tailscale");
         assert!(s.add("tailscale", None).is_none());
         assert_eq!(shown(&s), vec!["Tailscale"]);
+    }
+
+    #[test]
+    fn the_kind_menu_filters_the_list_and_combines_with_the_search() {
+        let d = scratch("kindfilter");
+        std::fs::write(d.join("keyterms.toml"), entries(&[("Siobhan Nguyen", "name"), ("ClickHouse", "term"), ("Claire Holt", "name"), ("Tailscale", "term"), ("rowan@example.org", "email")])).unwrap();
+        let mut cfg = FolderConfig::default();
+        cfg.builtin.insert(LKind::Keyterms, false);
+        let mut s = Session::new(resolve(LKind::Keyterms, &d, &d, &cfg, &|_| None), Box::new(|_| 0));
+        let shown = |s: &Session| (0..s.len()).map(|v| s.cell(v, "term")).collect::<Vec<_>>();
+        let header = s.header();
+        assert_eq!((add_kind(0), add_kind(1), add_kind(2), add_kind(3), add_kind(4)), (None, Some(Kind::Name), Some(Kind::Term), Some(Kind::Email), None));
+        // Name, Term, Email: only that kind; the header keeps the totals, the status says how many.
+        s.set_add_kind(1);
+        assert_eq!(shown(&s), vec!["Claire Holt", "Siobhan Nguyen"]);
+        assert_eq!(s.status, ("2 of 5 shown: names".to_string(), false));
+        assert_eq!(s.header(), header);
+        s.set_add_kind(3);
+        assert_eq!(shown(&s), vec!["rowan@example.org"]);
+        assert_eq!(s.status.0, "1 of 5 shown: email addresses");
+        // Both apply: the kind and the typed text.
+        s.set_add_kind(2);
+        s.set_query("cl");
+        assert_eq!(shown(&s), vec!["ClickHouse"], "Claire Holt matches but is a name");
+        assert_eq!(s.status, ("1 of 5 shown: terms matching \u{201C}cl\u{201D}".to_string(), false));
+        // A duplicate the menu hides is still named, with its kind.
+        s.set_query("claire holt");
+        assert!(s.is_empty());
+        assert_eq!(s.status, ("Already listed: \u{201C}Claire Holt\u{201D} (mine, a name)".to_string(), true));
+        s.set_query("Siobhan Nguen");
+        assert!(s.status.0.contains("sounds like \u{201C}Siobhan Nguyen\u{201D} (a name)") && s.status.1, "{:?}", s.status);
+        // Auto shows all again, and the search alone.
+        s.set_add_kind(0);
+        s.set_query("cl");
+        assert_eq!(shown(&s), vec!["Claire Holt", "ClickHouse"]);
+        assert_eq!(s.status.0, "2 listed terms match \u{201C}cl\u{201D}");
+        s.set_query("");
+        assert_eq!((s.len(), s.status.0.as_str()), (5, ""));
+        // An add with Name chosen is a name, shown under the filter that stays on.
+        s.set_add_kind(1);
+        assert!(s.add("Quinn Abara", s.kind).is_some());
+        assert_eq!(s.panel.rows[s.panel.find("Quinn Abara").unwrap()].kind, Kind::Name);
+        assert_eq!(s.kind, Some(Kind::Name));
+        assert_eq!(shown(&s), vec!["Claire Holt", "Quinn Abara", "Siobhan Nguyen"]);
     }
 
     #[test]

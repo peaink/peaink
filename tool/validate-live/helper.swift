@@ -69,6 +69,26 @@
 //                                      line that matched in `not_in_flight`. Then how
 //                                      long until the pill's frame is gone (gone_ms) and the guard again (focus_kept)
 //
+//   the key-term panel runs (validate-live's panel-runs.sh):
+//   pill-free-point --owner P | --frame X,Y,W,H   the pill's free area (12 in from its left edge, its vertical middle)
+//   click-pill --owner P --pid T --title T [--dry-run]   a real click there (opens or closes the panel), only while the
+//                                      throwaway is the frontmost app's focused window and the pill is topmost at the point
+//   panel-wait --panel P [--key] [--timeout S]   until the panel helper P shows its window (and has the keyboard in its field)
+//   panel-read --panel P --out F       the panel's field, count line, status line, rows and buttons into F (0600; the
+//                                      person's terms); stdout: counts and where the keyboard focus is
+//   panel-keys --panel P --pid T --title T (--text S | --paste | --select-all | --return | --escape |
+//              --plan F --which prefix|middle) [--tag] [--dry-run]
+//                                      guarded keys into the panel's add field: before every key-down the screen is
+//                                      unlocked, the throwaway's app frontmost with the throwaway focused, and the
+//                                      system-wide keyboard focus in the panel's "New key term" field (exit 3 otherwise)
+//   panel-click --panel P --pid T --title T (--row-file F | --button TITLE) [--dry-run]
+//                                      a real click on a row (its term in F) or a button inside the panel's own window,
+//                                      only while the throwaway is in front and the panel's window is topmost there
+//   search-plan --rows F --out F2 · search-check --plan F2 --rows F3 --which prefix|middle
+//                                      the search run's fragments from the panel's own rows and the rows each should
+//                                      leave (dictation-core keyterms::fold, ported); counts only on stdout
+//   clip-set-text --text S             the clipboard set to S (the paste run's known string)
+//   screen-size                        the main screen's size in points
 // Exit codes: 0 ok · 2 usage · 3 a guard refused (nothing posted after it) · 4 not found / timed out · 5 not in flight
 // (click-cancel --unless-log) · 1 other.
 
@@ -433,6 +453,160 @@ func topmostAt(_ p: CGPoint, owner: pid_t, frame: CGRect, skipSiblings: Bool = f
 }
 func rectJSON(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height] }
 
+// ── the key-term panel (item 644) ───────────────────────────────────────────
+
+/// pill.rs `press_at`: a press is Cancel (the × at the top right), Rename (the name, from NAME_X 30 with a 4-point slop),
+/// Chip (the idle pill's chips, right of the name) or Free. 12 points in from the pill's left edge, at its vertical
+/// middle, is left of the name's slop in every mode: free on the idle pill and on the recording pill alike.
+let PILL_FREE_X = 12.0
+func pillFreePoint(_ f: CGRect) -> CGPoint { CGPoint(x: f.minX + PILL_FREE_X, y: f.midY) }
+
+/// keyterm_panel.rs's accessibility labels: the add field, the table and the count line.
+let PANEL_FIELD = "New key term", PANEL_TABLE = "Key terms", PANEL_HEADER = "Key terms count"
+/// The search runs type this many folded characters, under dictation-core's SOUND_MIN_CHARS (3), so the panel lists
+/// exactly the terms whose folded form starts with or contains them, never a sound-alike.
+let SEARCH_LEN = 2
+
+/// dictation-core keyterms::fold: NFD, combining marks dropped, a few letters spelled out, lowercase, letters and
+/// digits only. The panel's search matches on it.
+func fold(_ s: String) -> String {
+    var out = ""
+    for u in s.decomposedStringWithCanonicalMapping.unicodeScalars {
+        if (0x300...0x36f).contains(u.value) { continue }
+        switch u {
+        case "ø", "Ø": out += "o"
+        case "ł", "Ł": out += "l"
+        case "ß": out += "ss"
+        case "æ", "Æ": out += "ae"
+        case "œ", "Œ": out += "oe"
+        case "þ", "Þ": out += "th"
+        case "ð", "Ð", "đ", "Đ": out += "d"
+        case "ı": out += "i"
+        default: if u.properties.isAlphabetic || u.properties.numericType != nil { out += String(u).lowercased() }
+        }
+    }
+    return out
+}
+
+func axRole(_ el: AXUIElement) -> String? { axString(el, kAXRoleAttribute) }
+func axDesc(_ el: AXUIElement) -> String? { axString(el, kAXDescriptionAttribute) }
+func axFind(_ el: AXUIElement, depth: Int = 0, _ pred: (AXUIElement) -> Bool) -> AXUIElement? {
+    if pred(el) { return el }
+    guard depth < 6 else { return nil }
+    for c in axChildren(el) { if let f = axFind(c, depth: depth + 1, pred) { return f } }
+    return nil
+}
+/// A table cell's text: its value, or its first child's (a cell-based table nests a text cell in its row).
+func cellText(_ el: AXUIElement, depth: Int = 0) -> String? {
+    if let v = axAttr(el, kAXValueAttribute) as? String { return v }
+    if let t = axString(el, kAXTitleAttribute), !t.isEmpty { return t }
+    guard depth < 2, let c = axChildren(el).first else { return nil }
+    return cellText(c, depth: depth + 1)
+}
+/// The panel helper's window (it has one).
+func panelWindow(_ pid: pid_t) -> AXUIElement? { windows(pid: pid).first }
+func panelTable(_ w: AXUIElement) -> AXUIElement? { axFind(w) { axRole($0) == "AXTable" && axDesc($0) == PANEL_TABLE } }
+func panelField(_ w: AXUIElement) -> AXUIElement? { axFind(w) { axRole($0) == "AXTextField" && axDesc($0) == PANEL_FIELD } }
+func panelRows(_ w: AXUIElement) -> [(el: AXUIElement, term: String)] {
+    guard let t = panelTable(w) else { return [] }
+    return ((axAttr(t, kAXRowsAttribute) as? [AXUIElement]) ?? []).map { r in (r, axChildren(r).first.flatMap { cellText($0) } ?? "") }
+}
+func panelButton(_ w: AXUIElement, _ title: String) -> AXUIElement? {
+    axFind(w) { axRole($0) == "AXButton" && axString($0, kAXTitleAttribute) == title }
+}
+/// The panel's state: the add field, the count line, the status line, every row's term and the bottom buttons. Holds
+/// the person's terms: written to a 0600 file, never printed.
+func panelState(_ w: AXUIElement) -> [String: Any] {
+    let texts = axChildren(w).flatMap { [$0] + axChildren($0) }.filter { axRole($0) == "AXStaticText" }
+    let header = texts.first { axDesc($0) == PANEL_HEADER }.flatMap { axAttr($0, kAXValueAttribute) as? String } ?? ""
+    let status = texts.first { axDesc($0) != PANEL_HEADER }.flatMap { axAttr($0, kAXValueAttribute) as? String } ?? ""
+    let rm = axFind(w) { el in
+        let t = axString(el, kAXTitleAttribute) ?? ""
+        return axRole(el) == "AXButton" && (t == "Remove" || t.hasPrefix("Drop and add"))
+    }
+    return ["field": panelField(w).flatMap { axAttr($0, kAXValueAttribute) as? String } ?? "", "header": header, "status": status,
+            "rows": panelRows(w).map { $0.term },
+            "remove": ["title": rm.flatMap { axString($0, kAXTitleAttribute) } ?? "", "enabled": rm.flatMap { axAttr($0, kAXEnabledAttribute) as? Bool } ?? false],
+            "cancel_shown": panelButton(w, "Cancel") != nil]
+}
+
+/// Where the keyboard goes: the system-wide focused element's process and its accessibility label (or its parent's:
+/// a field being edited may report its field editor). A non-activating panel that is key takes the typing while the
+/// app the person was in stays frontmost, so this, not the frontmost app, says whether a key reaches the panel.
+func keyFocus() -> (pid: pid_t, desc: String?) {
+    guard let f = axAttr(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return (0, nil) }
+    let el = f as! AXUIElement
+    var p: pid_t = 0
+    AXUIElementGetPid(el, &p)
+    var d = axDesc(el)
+    if d != PANEL_FIELD, let parent = axAttr(el, kAXParentAttribute), axDesc(parent as! AXUIElement) == PANEL_FIELD { d = PANEL_FIELD }
+    return (p, d)
+}
+/// The guard before every key the panel runs post: the screen unlocked, the test window's app frontmost with the
+/// throwaway focused (the panel never activates its app), and the keyboard focus in the panel's add field. nil: clear.
+func panelKeyRefusal(panel: pid_t, pid: pid_t, title: String) -> String? {
+    if let why = guardRefusal(pid: pid, title: title) { return why }
+    let k = keyFocus()
+    if k.pid != panel { return "the keyboard focus is not in the key-term panel (it is in process \(k.pid))" }
+    if k.desc != PANEL_FIELD { return "the key-term panel's focused element is not its add field" }
+    return nil
+}
+
+/// The keys the panel runs type: each character (a key event carrying it), ⌘V, ⌘A, Return, Esc.
+let KC_A: CGKeyCode = 0, KC_V: CGKeyCode = 9, KC_RETURN: CGKeyCode = 36, KC_ESCAPE: CGKeyCode = 53
+func panelKeys() -> [(code: CGKeyCode, cmd: Bool, text: String)] {
+    if let t = opt("--text") { return t.map { (KC_A, false, String($0)) } }
+    if flag("--paste") { return [(KC_V, true, "v")] }
+    if flag("--select-all") { return [(KC_A, true, "a")] }
+    if flag("--return") { return [(KC_RETURN, false, "\r")] }
+    if flag("--escape") { return [(KC_ESCAPE, false, "\u{1b}")] }
+    die("panel-keys wants --text S, --paste, --select-all, --return or --escape", 2)
+}
+
+/// A real left click at `p` at the HID point, the pointer put back after.
+func realClick(_ p: CGPoint) -> Bool {
+    guard let src = CGEventSource(stateID: .hidSystemState) else { return false }
+    let back = CGEvent(source: nil)?.location ?? p
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(type == .leftMouseDown ? 60_000 : 40_000)
+    }
+    CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: back, mouseButton: .left)?.post(tap: .cghidEventTap)
+    return true
+}
+
+/// The search runs' fragments from the panel's own rows: a prefix (the first SEARCH_LEN folded characters of a term)
+/// and a middle fragment (SEARCH_LEN folded characters from inside a term that does not start with them), each the one
+/// that narrows the list most while matching something; and the rows each should leave (every term whose folded form
+/// contains it). Letters and digits a key can type only.
+func searchPlan(_ rows: [String]) -> [String: Any]? {
+    let f = rows.map(fold)
+    func expected(_ q: String) -> [String] { zip(rows, f).filter { $0.1.contains(q) }.map { $0.0 } }
+    func typable(_ q: String) -> Bool { q.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil) } }
+    var prefix: (String, [String])? = nil, middle: (String, [String])? = nil
+    for t in Set(f).sorted() where t.count > SEARCH_LEN {
+        let p = String(t.prefix(SEARCH_LEN))
+        if typable(p) { let e = expected(p); if e.count < rows.count, prefix == nil || e.count < prefix!.1.count { prefix = (p, e) } }
+        let cs = Array(t)
+        for i in 1...(cs.count - SEARCH_LEN) {
+            let q = String(cs[i..<(i + SEARCH_LEN)])
+            guard typable(q), !t.hasPrefix(q) else { continue }
+            let e = expected(q)
+            if e.count < rows.count, middle == nil || e.count < middle!.1.count { middle = (q, e) }
+        }
+    }
+    guard let p = prefix, let m = middle else { return nil }
+    return ["prefix": p.0, "expect_prefix": p.1, "middle": m.0, "expect_middle": m.1]
+}
+func readJSON(_ path: String) -> [String: Any]? {
+    guard let d = FileManager.default.contents(atPath: path) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+}
+func writeJSONPrivate(_ path: String, _ obj: [String: Any]) {
+    let d = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
+    FileManager.default.createFile(atPath: path, contents: d, attributes: [.posixPermissions: 0o600])
+}
+
 // ── dispatch ────────────────────────────────────────────────────────────────
 
 switch cmd {
@@ -741,6 +915,162 @@ case "click-cancel":
     out["focus_kept"] = after == nil
     if let a = after { out["focus_after"] = a }
     finish(nil, 0)
+
+case "screen-size":
+    // The main screen's size in points (a scratch pill's resting spot).
+    let f = NSScreen.main?.frame ?? .zero
+    jsonLine(["width": f.width, "height": f.height])
+
+case "clip-set-text":
+    // The paste run's known string (the person's clipboard is saved byte for byte before and put back after).
+    let pb = clipBoard()
+    pb.clearContents()
+    pb.setString(need("--text"), forType: .string)
+    jsonLine(clipState(pb))
+
+case "pill-free-point":
+    if let f = opt("--frame") {
+        let v = f.split(separator: ",").compactMap { Double($0) }
+        guard v.count == 4 else { die("--frame wants X,Y,W,H", 2) }
+        let c = pillFreePoint(CGRect(x: v[0], y: v[1], width: v[2], height: v[3]))
+        jsonLine(["point": [c.x, c.y]]); exit(0)
+    }
+    guard let o = pid_t(need("--owner")) else { die("--owner wants a pid", 2) }
+    guard let p = pill(owner: o) else { jsonLine(["found": false]); exit(4) }
+    let c = pillFreePoint(p.frame), t = topmostAt(c, owner: o, frame: p.frame)
+    jsonLine(["found": true, "frame": rectJSON(p.frame), "cancellable": p.cancellable, "point": [c.x, c.y], "topmost": t.top, "topmost_window": t.at])
+
+case "click-pill":
+    guard let o = pid_t(need("--owner")) else { die("--owner wants a pid", 2) }
+    let pid = pidArg(), title = need("--title"), dry = flag("--dry-run")
+    var out: [String: Any] = ["clicked": false, "how": "real-click", "dry_run": dry]
+    func finish(_ refused: String?, _ code: Int32) -> Never { out["refused"] = refused ?? NSNull(); jsonLine(out); exit(code) }
+    if let why = guardRefusal(pid: pid, title: title) { finish(why, 3) }
+    if !dry, !CGPreflightPostEventAccess() { finish("no post-event access", 3) }
+    guard let p = pill(owner: o) else { finish("the bridge has no pill window (placement tray, or presence only while dictating)", 4) }
+    let c = pillFreePoint(p.frame)
+    out["frame"] = rectJSON(p.frame); out["point"] = [c.x, c.y]; out["recording_pill"] = p.cancellable
+    let t = topmostAt(c, owner: o, frame: p.frame)
+    out["topmost"] = t.top; out["topmost_window"] = t.at
+    if !t.top { finish("the pill's window is not the topmost one at its free area: a click there could land elsewhere", 3) }
+    out["front_pid_before"] = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+    if dry { finish(nil, 0) }
+    out["clicked"] = realClick(c)
+    usleep(400_000)
+    let after = guardRefusal(pid: pid, title: title)
+    out["front_pid_after"] = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+    out["focus_kept"] = after == nil
+    if let a = after { out["focus_after"] = a }
+    finish(nil, 0)
+
+case "panel-wait":
+    // Until the panel helper (pid from the bridge's "[keyterm-panel] open (pid N)") shows its window, and with --key
+    // until the keyboard focus is in its add field.
+    guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
+    let timeout = Double(opt("--timeout") ?? "3") ?? 3, key = flag("--key"), t0 = Date()
+    var found = false, inField = false
+    while Date().timeIntervalSince(t0) < timeout {
+        found = panelWindow(panel) != nil
+        let k = keyFocus(); inField = k.pid == panel && k.desc == PANEL_FIELD
+        if found && (!key || inField) { break }
+        usleep(50_000)
+    }
+    jsonLine(["found": found, "key_focus_in_field": inField, "waited_ms": Int(Date().timeIntervalSince(t0) * 1000)])
+    exit(found && (!key || inField) ? 0 : 4)
+
+case "panel-read":
+    guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
+    let out = need("--out")
+    guard let w = panelWindow(panel) else { jsonLine(["found": false]); exit(4) }
+    // Under load the panel's accessibility tree can answer empty for a moment (its main thread busy): up to 3 s for the
+    // field and the table to be there before reading.
+    let t0 = Date()
+    while (panelField(w) == nil || panelTable(w) == nil) && Date().timeIntervalSince(t0) < 3 { usleep(50_000) }
+    let st = panelState(w)
+    writeJSONPrivate(out, st)
+    let k = keyFocus()
+    jsonLine(["found": true, "frame": axFrame(w).map(rectJSON) ?? NSNull(), "rows": (st["rows"] as? [String] ?? []).count,
+              "field_chars": (st["field"] as? String ?? "").count, "key_focus_in_panel": k.pid == panel,
+              "key_focus_in_field": k.pid == panel && k.desc == PANEL_FIELD])
+
+case "panel-keys":
+    // Guarded keys into the panel's add field: panelKeyRefusal before every key-down; a refusal stops (exit 3).
+    guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
+    let pid = pidArg(), title = need("--title"), dry = flag("--dry-run")
+    if flag("--tag") { postTag = DICTATION_EVENT_TAG }
+    var keys = panelKeys()
+    if let planFile = opt("--plan") {   // a search fragment from search-plan's 0600 file: never on the command line
+        guard let plan = readJSON(planFile), let q = plan[need("--which")] as? String else { die("--plan F --which prefix|middle", 2) }
+        keys = q.map { (KC_A, false, String($0)) }
+    }
+    if !dry, !CGPreflightPostEventAccess() { jsonLine(["posted": 0, "of": keys.count, "refused": "no post-event access"]); exit(3) }
+    guard let src = CGEventSource(stateID: .hidSystemState) else { die("no event source", 1) }
+    var posted = 0
+    for k in keys {
+        if let why = panelKeyRefusal(panel: panel, pid: pid, title: title) { jsonLine(["posted": posted, "of": keys.count, "refused": why, "dry_run": dry]); exit(3) }
+        if !dry {
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: src, virtualKey: k.code, keyDown: down) else { continue }
+                e.flags = CGEventFlags(rawValue: NX_NONCOALESCED | (k.cmd ? CGEventFlags.maskCommand.rawValue : 0))
+                let u = Array(k.text.utf16)
+                e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u)
+                if let t = postTag { e.setIntegerValueField(.eventSourceUserData, value: t) }
+                e.post(tap: .cghidEventTap)
+                usleep(down ? 30_000 : 50_000)
+            }
+        }
+        posted += 1
+    }
+    jsonLine(["posted": posted, "of": keys.count, "refused": NSNull(), "dry_run": dry])
+
+case "panel-click":
+    // A real click inside the panel's own window: a row (its term in --row-file, 0600) or a button by title; only while
+    // the throwaway is the frontmost app's focused window and the panel's window is the topmost one at that point.
+    guard let panel = pid_t(need("--panel")) else { die("--panel wants a pid", 2) }
+    let pid = pidArg(), title = need("--title"), dry = flag("--dry-run")
+    var out: [String: Any] = ["clicked": false, "how": "real-click", "dry_run": dry]
+    func finish(_ refused: String?, _ code: Int32) -> Never { out["refused"] = refused ?? NSNull(); jsonLine(out); exit(code) }
+    guard let w = panelWindow(panel), let wf = axFrame(w) else { finish("the key-term panel has no window", 4) }
+    let t0 = Date()   // as panel-read: a tree that answers empty under load gets up to 3 s
+    while panelTable(w) == nil && Date().timeIntervalSince(t0) < 3 { usleep(50_000) }
+    var at: CGPoint
+    if let rf = opt("--row-file") {
+        let term = ((try? String(contentsOfFile: rf, encoding: .utf8)) ?? "").trimmingCharacters(in: .newlines)
+        guard !term.isEmpty, let row = panelRows(w).first(where: { $0.term == term }), let f = axFrame(row.el) else { finish("no row of that term in the panel", 4) }
+        at = CGPoint(x: f.minX + 24, y: f.midY); out["target"] = "row"
+    } else {
+        let b = need("--button")
+        guard let el = panelButton(w, b), let f = axFrame(el) else { finish("the panel shows no \(b) button", 4) }
+        if (axAttr(el, kAXEnabledAttribute) as? Bool) == false { finish("the panel's \(b) button is disabled", 4) }
+        at = CGPoint(x: f.midX, y: f.midY); out["target"] = b
+    }
+    out["point"] = [at.x, at.y]
+    if !wf.contains(at) { finish("the point is outside the panel's window", 4) }
+    if let why = guardRefusal(pid: pid, title: title) { finish(why, 3) }
+    if !dry, !CGPreflightPostEventAccess() { finish("no post-event access", 3) }
+    let t = topmostAt(at, owner: panel, frame: wf)
+    out["topmost"] = t.top
+    if !t.top { finish("the panel's window is not the topmost one there: a click could land elsewhere", 3) }
+    if dry { finish(nil, 0) }
+    out["clicked"] = realClick(at)
+    usleep(300_000)
+    finish(nil, 0)
+
+case "search-plan":
+    guard let st = readJSON(need("--rows")), let rows = st["rows"] as? [String] else { die("search-plan --rows F (panel-read's file) --out F", 2) }
+    guard let plan = searchPlan(rows) else { jsonLine(["found": false, "whole": rows.count]); exit(4) }
+    writeJSONPrivate(need("--out"), plan)
+    jsonLine(["found": true, "whole": rows.count, "prefix_expected": (plan["expect_prefix"] as! [String]).count,
+              "middle_expected": (plan["expect_middle"] as! [String]).count])
+
+case "search-check":
+    // The rows the panel shows against the plan's expected ones, as sorted lists (counts only on stdout).
+    guard let plan = readJSON(need("--plan")), let st = readJSON(need("--rows")) else { die("search-check --plan F --rows F --which prefix|middle", 2) }
+    let which = need("--which")
+    let want = ((plan["expect_\(which)"] as? [String]) ?? []).sorted(), got = ((st["rows"] as? [String]) ?? []).sorted()
+    let missing = want.filter { !got.contains($0) }.count, extra = got.filter { !want.contains($0) }.count
+    jsonLine(["match": want == got, "expected": want.count, "shown": got.count, "missing": missing, "extra": extra,
+              "field_is_fragment": (st["field"] as? String) == (plan[which] as? String)])
 
 default:
     die("unknown subcommand \(cmd) (see the header)", 2)

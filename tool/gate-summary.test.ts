@@ -77,7 +77,8 @@ describe("run", () => {
     expect(r.out).toBe("");
     expect(r.err).not.toContain("out-line-1\n");
     expect(r.err).toContain("t: FAIL (exit 3)");
-    expect(r.err).toContain("  | out-line-300");
+    // stdout and stderr are pumped at once, so either stream's last line may end the log (under load, stderr's did).
+    expect(r.err).toMatch(/  \| (out|err)-line-300\n/);
     expect(r.err.length).toBeLessThan(1200);
     const logs = readdirSync(join(r.dir, "logs"));
     expect(logs.length).toBe(1);

@@ -19,6 +19,12 @@
 #   3. Live search and paste (item 644): each keystroke narrows the table to the terms the typed text starts or is
 #      inside, any case, Chinese as written, and names a duplicate or a sound-alike twin; ⌘V pastes into the add
 #      field through the panel's own key-equivalent handling (the helper has no Edit menu), the clipboard put back.
+#   5. Read from outside (item 644): validate-live's helper reads a probe panel as its panel runs read the person's: the
+#      rows, the field and the narrowed rows through Accessibility, Remove disabled then enabled, a row found by its
+#      term; every click it is asked for refused by its guard. Skipped without Accessibility.
+#   6. The kind menu filters: Name, Term or Email shows only that kind, Auto all, with the typed text
+#      applying too; the header keeps the totals and the status line says how many are shown; a term added with
+#      Name chosen is a name and the filter stays on.
 # Run: bash tool/test-keyterm-panel.sh
 set -euo pipefail
 
@@ -170,6 +176,58 @@ check "$(j search "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == 
 check "$(j search "L[7]['paste_taken'] and L[7]['field'] == 'Tailsc' and [r[0] for r in L[7]['rows']] == ['Tailscale']")" "⌘V pastes into the add field, and the paste searches" "$(j search "[L[7]['field'], L[7]['paste_taken']]")"
 check "$(j search "L[8]['field'] == 'Siobhan Wynne' and 'Siobhan Nguyen' in [r[0] for r in L[8]['rows']]")" "a pasted name shows its sound-alike" "$(j search "[L[8]['field'], L[8]['rows'], L[8]['status']]")"
 check "$([ "$(pbpaste | shasum)" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the paste test"
+
+echo "== 5. read from outside, as validate-live's panel runs read the person's panel (item 644)"
+# validate-live's helper (read only here: every click it is asked for is refused by its guard, pid 1 is never in front)
+# on a probe panel: its rows, its field after a keystroke, the narrowed rows, Remove disabled then enabled, a row by term.
+. "$ROOT/tool/lib/live-keys-gate.sh"
+if ! lkg_helper_resolve "$ROOT" >/dev/null 2>&1; then echo "  SKIP  the helper (tool/validate-live/helper.swift) did not build"
+elif [ "$("$HELPER" preflight | jq -r .ax_trusted)" != true ]; then echo "  SKIP  this process may not read windows (Accessibility), which is how validate-live reads the panel"
+else
+  setup "$W/d"; envs "$W/d"; mkfifo "$W/d/in"
+  env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel < "$W/d/in" > "$W/d/out.jsonl" 2> "$W/d/err" &
+  KPID=$!
+  trap '' PIPE   # a panel that died fails the checks below instead of killing this script on a write to its input
+  exec 7> "$W/d/in"
+  echo '{"x": 24, "bottom": 430, "w": 420}' >&7
+  "$HELPER" panel-wait --panel "$KPID" --timeout 5 >/dev/null || true; sleep 0.5
+  r0="$("$HELPER" panel-read --panel "$KPID" --out "$W/d/r0.json" || echo '{}')"
+  all='["ClickHouse","Inkwire","Odalys Fairweather","Tailscale","o.fairweather@example.com"]'
+  check "$([ "$(jq -c '.rows | sort' "$W/d/r0.json" 2>/dev/null)" = "$all" ] && ! grep -qE 'Click|Inkwire|Tail|Odalys' <<< "$r0" && echo true || echo false)" "panel-read: every row through Accessibility, into its 0600 file, counts only on stdout" "$r0 $(jq -c .rows "$W/d/r0.json" 2>/dev/null) $(head -c 200 "$W/d/err")"
+  check "$(jq -r '.key_focus_in_field == false' <<< "$r0" 2>/dev/null || echo false)" "a panel that is not key is never read as having the keyboard (validate-live's key guard would refuse)" "$r0"
+  printf 'type cl\n' >&7; sleep 0.8
+  # Until the read shows the typed text (up to 5 s: the probe's command and the table's reload under a loaded gate).
+  for _ in $(seq 1 10); do "$HELPER" panel-read --panel "$KPID" --out "$W/d/r1.json" >/dev/null || true; [ "$(jq -r .field "$W/d/r1.json" 2>/dev/null)" = cl ] && break; sleep 0.5; done
+  check "$([ "$(jq -r .field "$W/d/r1.json" 2>/dev/null)" = cl ] && [ "$(jq -c '.rows | sort' "$W/d/r1.json" 2>/dev/null)" = '["ClickHouse"]' ] && echo true || echo false)" "after 'cl' the field and the narrowed rows read from outside" "$(jq -c '{field, rows}' "$W/d/r1.json" 2>/dev/null)"
+  printf '{"prefix":"cl","middle":"ai","expect_prefix":["ClickHouse"],"expect_middle":["Tailscale"]}' > "$W/d/plan.json"
+  check "$("$HELPER" search-check --plan "$W/d/plan.json" --rows "$W/d/r1.json" --which prefix | jq -r '.match and .field_is_fragment')" "search-check on the panel's own narrowed rows"
+  rc=0; out="$("$HELPER" panel-click --panel "$KPID" --pid 1 --title nothing --button Remove)" || rc=$?
+  check "$([ "$rc" = 4 ] && [[ "$(jq -r .refused <<< "$out")" == *disabled* ]] && echo true || echo false)" "panel-click finds Remove, disabled with nothing selected (nothing clicked)" "rc $rc $out"
+  printf 'type \n' >&7; printf 'add Brotli\n' >&7; sleep 1.2
+  printf 'Brotli\n' > "$W/d/term.txt"
+  rc=0; out="$("$HELPER" panel-click --panel "$KPID" --pid 1 --title nothing --row-file "$W/d/term.txt")" || rc=$?
+  check "$([ "$rc" = 3 ] && [ "$(jq -r .target <<< "$out")" = row ] && echo true || echo false)" "panel-click finds the added term's row by its text, then its guard refuses (nothing clicked)" "rc $rc $out"
+  rc=0; out="$("$HELPER" panel-click --panel "$KPID" --pid 1 --title nothing --button Remove)" || rc=$?
+  check "$([ "$rc" = 3 ] && [ "$(jq -r .target <<< "$out")" = Remove ] && echo true || echo false)" "with the added term selected, Remove is enabled: found, then refused by the guard" "rc $rc $out"
+  echo close >&7; exec 7>&-
+  wait "$KPID" 2>/dev/null || true
+  trap - PIPE
+fi
+echo "== 6. the kind menu filters the list"
+setup "$W/k" # a fixture of its own: the search fixture's second schema line makes keyterms.toml refuse a save
+printf '[[keyterm]]\nterm = "Siobhan Nguyen"\nkind = "name"\n' >> "$W/k/cfg/keyterms.toml"
+G -C "$W/k/cfg" commit -qam "kind fixture"
+run_kinds() { envs "$W/k"; script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel > "$W/kinds.jsonl" 2> "$W/kinds.err" || true; }
+run_kinds 'sort term asc' 'pick Name' 'pick Email' 'pick Term' 'type c' 'pick Auto' 'type ' 'pick Name' $'add Quinn Abara\tName'
+# kinds(i): the kinds of line i's rows; all(k): the terms of that kind in the whole list (line 0).
+K="kinds=lambda i: {r[1] for r in L[i]['rows']}; every=lambda k: [r[0] for r in L[0]['rows'] if r[1]==k]"
+check "$(j kinds "exec(\"$K\") or (kinds(1) == {'name'} and [r[0] for r in L[1]['rows']] == every('name') and L[1]['status'] == f\"{len(every('name'))} of {len(L[0]['rows'])} shown: names\" and L[1]['add_kind'] == 'Name' and L[1]['header'] == L[0]['header'])")" "Name shows only the names; the header keeps the totals, the status says how many" "$(j kinds "[L[1]['rows'], L[1]['status'], L[1]['header']]")"
+check "$(j kinds "exec(\"$K\") or (kinds(2) == {'email'} and len(L[2]['rows']) == len(every('email')) and L[2]['status'].endswith('shown: email addresses'))")" "Email shows only the addresses" "$(j kinds "[L[2]['rows'], L[2]['status']]")"
+check "$(j kinds "exec(\"$K\") or (kinds(3) == {'term'} and len(L[3]['rows']) == len(every('term')))")" "Term shows only the terms" "$(j kinds "L[3]['rows']")"
+check "$(j kinds "[r[0] for r in L[4]['rows']] == ['ClickHouse','Tailscale'] and L[4]['status'] == f\"2 of {len(L[0]['rows'])} shown: terms matching “c”\"")" "the kind and the typed text both apply" "$(j kinds "[L[4]['rows'], L[4]['status']]")"
+check "$(j kinds "[r[0] for r in L[5]['rows']] == [r[0] for r in L[0]['rows'] if 'c' in r[0].lower()] and len({r[1] for r in L[5]['rows']}) > 1 and L[5]['add_kind'] == 'Auto'")" "Auto shows every kind again, the search still on" "$(j kinds "L[5]['rows']")"
+check "$(j kinds "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "Auto and an empty field: the whole list"
+check "$(j kinds "['Quinn Abara','name'] in [r[:2] for r in L[8]['rows']] and {r[1] for r in L[8]['rows']} == {'name'} and L[8]['add_kind'] == 'Name'")" "a term added with Name chosen is a name, shown under the filter that stays on" "$(j kinds "[L[8]['rows'], L[8]['status']]")"
 
 echo
 echo "test-keyterm-panel: $PASS passed, $FAIL failed"
