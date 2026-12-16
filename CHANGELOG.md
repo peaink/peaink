@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.20.4](https://github.com/peaink/peaink/compare/v6.20.3...v6.20.4) - 2026-12-16
+
+### Fixed
+
+- *(keyterm-panel)* the Mac panel never makes its helper the front process ([#38](https://github.com/peaink/peaink/pull/38))
+
 ## [6.20.3](https://github.com/peaink/peaink/compare/v6.20.2...v6.20.3) - 2026-12-16
 
 ### Fixed
