@@ -38,7 +38,10 @@ pub struct Seat {
 }
 
 /// config.toml's `[seat]` table, beside `[builtin]` and `[files]` (dictation-core layers).
-pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known { scalars: &[], tables: &[("seat", &["name", "guide"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS)] };
+pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known {
+    scalars: &[],
+    tables: &[("seat", &["name", "guide"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS), (dictation_core::chatgpt::proxy::TABLE, dictation_core::chatgpt::proxy::FIELDS)],
+};
 
 impl Seat {
     /// From `dir/config.toml` (a missing or broken file: the defaults; the problem is returned).

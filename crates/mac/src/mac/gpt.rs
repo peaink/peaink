@@ -15,6 +15,7 @@ use super::run::run_process;
 use dictation_core::chatgpt::browser::{BrowserPorts, DevUrandom, OpenUrl, StdLoopback};
 use dictation_core::chatgpt::signin::{Failure, Next};
 use dictation_core::chatgpt::store::{FileStore, Item, SecretStore, StoreError};
+use dictation_core::chatgpt::proxy::{NoStore, Proxy};
 use dictation_core::chatgpt::{jwt_claims, ChatGpt, Endpoints};
 use dictation_core::transcriber::{Error, ErrorKind};
 use serde_json::{json, Value};
@@ -42,7 +43,15 @@ pub fn endpoints() -> Endpoints {
         transcribe_url: env("DICTATION_GPT_TRANSCRIBE_URL").unwrap_or(d.transcribe_url),
         refresh_url: env("DICTATION_GPT_REFRESH_URL").unwrap_or(d.refresh_url),
         auth_issuer: env("DICTATION_GPT_AUTH_ISSUER").unwrap_or(d.auth_issuer),
+        proxy: proxy(),
     }
+}
+
+/// Proxy mode (dictation-core's `chatgpt::proxy`): `DICTATION_GPT_PROXY_URL` and `DICTATION_GPT_PROXY_KEY_FILE`, else
+/// config.toml's `[gpt_proxy]` (read through the kept settings, so no file is read per call unless one changed).
+pub fn proxy() -> Proxy {
+    let home = std::path::PathBuf::from(dictation_core::env::var("HOME").unwrap_or_default());
+    Proxy::resolve(&|k| dictation_core::env::var(k).ok(), &crate::config::folder().extra, &crate::config::get().config_dir, &home)
 }
 
 /// A FileStore that never writes and never locks (`DICTATION_GPT_READ_ONLY=1`).
@@ -70,15 +79,19 @@ pub fn read_only() -> bool {
     dictation_core::env::var("DICTATION_GPT_READ_ONLY").as_deref() == Ok("1")
 }
 
-fn store() -> Box<dyn SecretStore> {
+fn store(e: &Endpoints) -> Box<dyn SecretStore> {
+    // Proxy mode opens no sign-in at all.
+    if e.proxy.asked() {
+        return Box::new(NoStore);
+    }
     let fs = FileStore::new(codex_home());
     if read_only() { Box::new(ReadOnly(fs)) } else { Box::new(fs) }
 }
 
-/// Runs `f` with this Mac's ChatGPT account.
+/// Runs `f` with this Mac's ChatGPT account (in proxy mode, the proxy and no sign-in).
 pub fn with_gpt<T>(f: impl FnOnce(&ChatGpt, &dyn SecretStore) -> T) -> T {
     let e = endpoints();
-    let st = store();
+    let st = store(&e);
     let hint = format!("run: {} login", cli());
     let logf = |s: &str| log(s);
     let g = ChatGpt { endpoints: &e, http: &Ureq, store: &*st, clock: &dictation_core::time::SystemClock, user_agent: USER_AGENT, login_hint: &hint, log: &logf };
@@ -216,8 +229,10 @@ pub fn sorted(v: &Value) -> String {
 }
 
 pub fn status_json(s: &Summary, mode: &str, source: &str, mic: &str) -> Value {
+    let e = endpoints();
     let mut o = json!({"mode": mode, "mode_source": source, "codex_home": codex_home().display().to_string(), "signed_in": s.present,
-        "microphone_for_this_process": mic, "transcribe_url": endpoints().transcribe_url});
+        "microphone_for_this_process": mic, "transcribe_url": e.transcribe_url, "proxy": e.proxy.status(),
+        "proxy_env": [dictation_core::chatgpt::proxy::ENV_URL, dictation_core::chatgpt::proxy::ENV_KEY_FILE]});
     if let Some(p) = &s.plan {
         o["plan"] = p.clone().into();
     }

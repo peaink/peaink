@@ -253,6 +253,7 @@ impl ChatGpt<'_> {
     /// save under the lock. `show` receives the URL so the person can open it by hand (in a
     /// particular browser profile, say). JSON {ok, email, plan, replaced}.
     pub fn signin_browser(&self, ports: &BrowserPorts, expect_email: Option<&str>, wait: Duration, show: &dyn Fn(&str)) -> Result<Value, Failure> {
+        self.no_sign_in_in_proxy_mode().map_err(|e| fail(Next::StartAgain, e.message))?;
         // 1. Bind first, before anything opens.
         let mut bound = None;
         for port in PORTS {

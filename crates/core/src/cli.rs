@@ -786,9 +786,19 @@ pub fn config(args: &[String], h: &ConfigHost) -> Output {
                     json!({"ok": false, "problem": layers::problem_at_table_key(&file, &text, crate::placement::TABLE, crate::placement::KEY, e).to_string()})
                 }
             };
+            // `[gpt_proxy]`: as the file sets it (the environment pair, when set, replaces it at run time). Half set, a
+            // URL without a scheme or a key file others may read fails the check.
+            let gpt_proxy = {
+                let p = crate::chatgpt::proxy::Proxy::resolve(&|_| None, &h.folder.extra, &h.dir, &h.home);
+                let mut v = p.status();
+                let problem = p.ready().err();
+                ok &= problem.is_none();
+                v["ok"] = problem.is_none().into();
+                v
+            };
             // Sync-conflict copies and cloud placeholders are reported, never failed on: the person decides.
             let sync = crate::folders::sync_warnings(&h.dir, &h.computer);
-            Output::json(if ok { 0 } else { 2 }, json!({"ok": ok, "dir": h.dir.display().to_string(), "dir_exists": h.dir.is_dir(), "config": cfg, "pill": pill, "customizations": m, "sync": sync}))
+            Output::json(if ok { 0 } else { 2 }, json!({"ok": ok, "dir": h.dir.display().to_string(), "dir_exists": h.dir.is_dir(), "config": cfg, "pill": pill, "gpt_proxy": gpt_proxy, "customizations": m, "sync": sync}))
         }
         Some("effective") => {
             let (mut out, mut code) = (String::new(), 0);
@@ -967,6 +977,35 @@ mod config_set_tests {
         assert_eq!((c.extra["seat"]["name"].as_str(), c.extra["seat"]["guide"].as_str()), (Some("other"), Some("~/g.html")));
         assert_eq!(run(&["set", "builtin.keyterms=maybe"]).code, 64);
         assert_eq!(run(&["set", "nodot=1"]).code, 64);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn config_check_reports_the_transcription_proxy_and_fails_a_half_set_one() {
+        let d = std::env::temp_dir().join(format!("cli-config-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let empty = crate::layers::FolderConfig::default();
+        let none = |k: crate::layers::Kind| crate::layers::resolve(k, &d, &d, &empty, &|_| None);
+        let known = crate::layers::Known { scalars: &[], tables: &[(crate::chatgpt::proxy::TABLE, crate::chatgpt::proxy::FIELDS)] };
+        let check = |text: &str| {
+            std::fs::write(d.join("config.toml"), text).unwrap();
+            let folder = crate::layers::FolderConfig::load_for(&d, known, "box").unwrap();
+            assert!(folder.warnings.is_empty(), "{:?}", folder.warnings);
+            let host = ConfigHost { dir: d.clone(), source: crate::folders::Source::Default, state: d.join("state"), home: d.clone(), computer: "box".into(), state_files: &[], kinds: &[], resolve: &none, typed: &|_, _| None, config: Ok(Vec::new()), folder, now: "t".into() };
+            let o = config(&["check".to_string()], &host);
+            (o.code, serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["gpt_proxy"].clone())
+        };
+        let (code, p) = check("version = 1\n");
+        assert_eq!((code, p["mode"].as_str()), (0, Some("off")));
+        let (code, p) = check("version = 1\n[gpt_proxy]\nurl = \"https://proxy.test/t\"\n");
+        assert_eq!((code, p["mode"].as_str(), p["ok"].as_bool()), (2, Some("misconfigured"), Some(false)));
+        std::fs::write(d.join("proxy-key"), "k-1\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(d.join("proxy-key"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let (code, p) = check("version = 1\n[gpt_proxy]\nurl = \"https://proxy.test/t\"\nkey_file = \"proxy-key\"\n");
+        assert_eq!((code, p["mode"].as_str(), p["key_ok"].as_bool()), (0, Some("on"), Some(true)), "{p}");
+        assert!(!p.to_string().contains("k-1"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -18,6 +18,16 @@
 # Measured 2026-12-05 (sccache's own stats, two rounds): a new worktree's fast build of
 # the Mac shell hit 69 of 77 crates on 0.20.1 and 77 of 77 on 0.21.0, 12.1-12.6 s against 11.2-11.6 s wall.
 #
+# Proc-macro crates are cached too (SCCACHE_CACHE_PROC_MACROS=1, sccache 0.22.0 or later; an older sccache ignores it):
+# "With `SCCACHE_CACHE_PROC_MACROS=1` in the environment of the compile, `proc-macro` crates are cached too. The
+# contents of the linker ... are part of the key, but not what it links from the system, such as the C library"
+# (sccache's docs/Rust.md at v0.22.0). Each host keeps its own cache, so the system toolchain is always the host's own,
+# and a proc-macro links the C library dynamically. Measured 2026-12-20 (efficiency run 14), every run in a new tree with
+# the shared cache filled: in the scratch Linux machine vm.sh build's three builds took 105.6-106.1 s with it off and
+# 97.0-98.6 s with it on (three interleaved pairs; CPU 275 against 253 s; 13 proc-macros now hits; target/fast/dictation
+# the same SHA-256 in all six). On the Mac the 12 proc-macros cost about 1 s of CPU and no wall time that stood out of
+# the noise. A caller's own value wins (SCCACHE_CACHE_PROC_MACROS=0 turns it off for one command).
+#
 # DICTATION_SCCACHE=0 bypasses sccache for one command. POSIX sh, no subshell on the hot path: cargo runs this for every
 # crate it compiles.
 #
@@ -39,7 +49,8 @@ if [ "${DICTATION_SCCACHE:-1}" != 0 ]; then
       [ -n "$ws" ] || ws=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
       ws=${ws%/.}; ws=${ws%/}
       SCCACHE_BASEDIRS=$ws SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
-      export SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS
+      SCCACHE_CACHE_PROC_MACROS=${SCCACHE_CACHE_PROC_MACROS:-1}
+      export SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS SCCACHE_CACHE_PROC_MACROS
       exec "$s" "$@"
     fi
   done

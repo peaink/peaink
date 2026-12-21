@@ -38,6 +38,18 @@ devices = true   # the device profiles' catalog (devices.toml turns a profile of
 # [pill]
 # placement = "front"
 
+# Proxy mode, the same keys on every computer: the ChatGPT engine sends each recording to your own
+# transcription proxy instead of ChatGPT's own server, as the same upload (multipart field "file") with
+# "Authorization: Bearer <the key in key_file>", and reads the answer's "text". No ChatGPT sign-in is
+# read, refreshed or needed; polish is off (the transcript is delivered as spoken). Set both or
+# neither: one alone is an error and nothing is sent. The environment pair DICTATION_GPT_PROXY_URL and
+# DICTATION_GPT_PROXY_KEY_FILE, when either is set, replaces this table. The key file holds one key on
+# one line; on macOS and Linux it must be readable by you only (chmod 600), and on Windows keep it in
+# your own profile folder. A relative key_file is relative to this folder; ~/ is your home folder.
+# [gpt_proxy]
+# url = "https://transcribe.example.com/v1/transcribe"
+# key_file = "~/.config/dictation/proxy-key"
+
 # The Mac only: where a dictation or a snippet goes when it leaves this Mac. Nothing is set by
 # default, and a tier with no host is skipped (the text stays on the Mac).
 # [delivery]

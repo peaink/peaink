@@ -164,7 +164,8 @@ fn spec() -> serde_json::Value {
             {"name": "display-name", "args": ["[get | set <name> | reset | check <name>]"], "about": concat!("the name the pill, the idle strip and the menu show (default ", dictation_core::brand_display_name!(), "; the file display-name in the settings folder): print it, set it, reset it, or check a name without saving; at most 32 visible characters, no control characters. The running resident shows a new name at once. Exit 2 when refused, 64 usage")}
         ],
         "exit_codes": {"0": "ok", "1": "network or server, or this PC's sign-in store or its lock: retry", "2": "sign-in needed", "3": "nothing heard", "64": "usage", "70": "internal", "75": "already running"},
-        "env": ["DICTATION_STATE_DIR", "DICTATION_QUEUE_DIR", "DICTATION_CUSTOM_SPELLING_FILE", "DICTATION_KEYTERMS_FILE", "DICTATION_POLISH_FILE", "DICTATION_TRANSCRIBE_URL", "DICTATION_REFRESH_URL", "DICTATION_AUTH_ISSUER"],
+        "env": ["DICTATION_STATE_DIR", "DICTATION_QUEUE_DIR", "DICTATION_CUSTOM_SPELLING_FILE", "DICTATION_KEYTERMS_FILE", "DICTATION_POLISH_FILE", "DICTATION_TRANSCRIBE_URL", "DICTATION_REFRESH_URL", "DICTATION_AUTH_ISSUER", "DICTATION_GPT_PROXY_URL", "DICTATION_GPT_PROXY_KEY_FILE"],
+        "gpt_proxy": "proxy mode: DICTATION_GPT_PROXY_URL and DICTATION_GPT_PROXY_KEY_FILE together (either set makes the pair the whole setting), else config.toml [gpt_proxy] url and key_file in the settings folder (key_file: ~/ is the profile folder, a relative path the settings folder). Each transcription goes to that URL as the same multipart upload with Authorization: Bearer <the key file's key>; no ChatGPT sign-in is read, refreshed or locked, a 401 is a plain error, polish is off (the transcript is delivered as spoken). Keep the key file in your own profile (its ACL is the folder's). Half set is a configuration error; status shows it under proxy",
         "test_env": {"DICTATION_TEST_TAGGED_TRIGGERS": "1: a scratch resident under validate-live; only keys tagged as inkwire's count; needs its own DICTATION_STATE_DIR; the live sign-in read only, no receiver, no sounds", "DICTATION_TEST_INPUT_WAV": "with DICTATION_TEST_TAGGED_TRIGGERS=1 only: record from this 16 kHz mono 16-bit WAV instead of the microphone"},
         "windows_note": "dictation.exe is a GUI-subsystem program (no console window when it runs at sign-in), so PowerShell does not wait for it unless its output is piped: `dictation status | Out-String`"
     })
@@ -365,7 +366,8 @@ fn real_main() -> i32 {
                 "signed_in": t.present, "access_expires_unix": t.expires_unix, "last_refresh": t.last_refresh,
                 "queue_dir": cfg.queue_dir, "queue_dir_exists": cfg.queue_dir.is_dir(),
                 "custom_spelling_terms": d.len(), "keyterms": kept_keyterms(&cfg).map_or(0, |k| k.len()), "hotkey": cfg.settings.hotkey, "receiver": cfg.settings.receiver,
-                "state_dir": cfg.state_dir, "settings_dir": cfg.settings_dir, "settings_source": cfg.settings_source
+                "state_dir": cfg.state_dir, "settings_dir": cfg.settings_dir, "settings_source": cfg.settings_source,
+                "proxy": cfg.endpoints.proxy.status()
             }));
             0
         }

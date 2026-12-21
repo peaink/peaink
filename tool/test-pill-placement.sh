@@ -237,8 +237,14 @@ while :; do
             axcheck '[[ "$axd" == *": Recording" ]]' "tray recording: Accessibility reads Recording ($axd)"
             r=$(cut -d'|' -f2 <<<"$ax")
             if [ -n "$r" ]; then
-              /usr/sbin/screencapture -x -R "$r" "$SHOTS/tray-item-recording.png" 2>/dev/null || true
-              shotcheck '[ -s "$SHOTS/tray-item-recording.png" ]' "tray: a screenshot of the menu-bar item ($SHOTS/tray-item-recording.png)"
+              shot_err=$(/usr/sbin/screencapture -x -R "$r" "$SHOTS/tray-item-recording.png" 2>&1 >/dev/null || true)
+              # A full menu bar (the notch, many items) puts the item outside every display, where screencapture refuses
+              # the rectangle: the item is there (the Accessibility checks above read it), it cannot be photographed.
+              if [[ "$shot_err" == *"does not intersect any displays"* ]]; then
+                echo "  SKIP  tray: a screenshot of the menu-bar item: macOS placed it outside every display ($r; a full menu bar)"
+              else
+                shotcheck '[ -s "$SHOTS/tray-item-recording.png" ]' "tray: a screenshot of the menu-bar item ($SHOTS/tray-item-recording.png)"
+              fi
             fi ;;
         esac
         if [ "$step" = idle ]; then

@@ -80,8 +80,12 @@ impl Config {
 
 /// The Mac's own keys in config.toml, beside `[builtin]` and `[files]` (dictation-core layers):
 /// `[delivery]`, where a dictation or a snippet goes when it leaves this Mac (2026-12-01: the hosts
-/// came out of the code; none is set by default, and a tier with no host is skipped).
-pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known { scalars: &[], tables: &[("delivery", &["sway_host", "windows_target", "windows_queue"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS)] };
+/// came out of the code; none is set by default, and a tier with no host is skipped); `[pill]`; and
+/// `[gpt_proxy]`, the transcription proxy (dictation-core's `chatgpt::proxy`).
+pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known {
+    scalars: &[],
+    tables: &[("delivery", &["sway_host", "windows_target", "windows_queue"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS), (dictation_core::chatgpt::proxy::TABLE, dictation_core::chatgpt::proxy::FIELDS)],
+};
 
 /// The Windows receiver's queue folder, the same default as the Windows binary's (config.rs there).
 pub const WINDOWS_QUEUE_DEFAULT: &str = "C:/ProgramData/dictation/queue";

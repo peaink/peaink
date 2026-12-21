@@ -22,9 +22,11 @@ case "${1:-}" in
 esac
 # 0.21.0 (2026-12-04): each compile's own SCCACHE_BASEDIRS overrides the server's ("so each checkout can set its own
 # root", #3065), which tool/rustc-wrapper relies on wherever one server outlives a tree, and a long-lived server no
-# longer leaks jobserver tokens until no compile can start (#3047). The SHA-256 is GitHub's digest for the asset.
-SCCACHE_VERSION=0.21.0
-SCCACHE_SHA256_X86_64_LINUX_MUSL=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
+# longer leaks jobserver tokens until no compile can start (#3047). 0.22.0 (2026-12-19): proc-macro crates can be cached
+# (SCCACHE_CACHE_PROC_MACROS=1, #3135), which tool/rustc-wrapper sets: the scratch Linux machine's e2e build of a new
+# tree 8 s (7.7 %) faster, measured 2026-12-20. The SHA-256 is GitHub's digest for the asset.
+SCCACHE_VERSION=0.22.0
+SCCACHE_SHA256_X86_64_LINUX_MUSL=4b3f16ecc0fb2062961848ec79443fe1a925be80b9d1f9a6985a4fbd839e357c
 MOLD_VERSION=3.0.0
 MOLD_SHA256_X86_64_LINUX=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
 

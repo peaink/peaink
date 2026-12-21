@@ -93,9 +93,10 @@ fn spec() -> serde_json::Value {
             {"name": "display-name get|set|reset|check", "args": ["[NAME]"], "about": concat!("the name every surface shows (default ", dictation_core::brand_display_name!(), "), in display-name in the same folder; the running pill shows a change at once")}
         ],
         "control_socket": ["toggle", "start", "stop [polished|raw]", "tap [polished|raw]", "cancel", "status", "reprocess <t>", "retry", "template <t>", "file <path> [polished|raw]", "reload", "rename", "quit"],
-        "env": ["DICTATION_GPT_DICTATE", "DICTATION_ORCA_SPEECH_PORT", "DICTATION_ORCA_SPEECH_KEY_FILE", "DICTATION_GPT_RECORDINGS_DIR", "DICTATION_GPT_CODEX_HOME", "DICTATION_POLISH_MODELS_FILE", "DICTATION_STT_CONF", "DICTATION_TARGET", "DICTATION_CAPTURE_SINK", "DICTATION_QUIET", "DICTATION_NO_SOUND", "DICTATION_LAUNCHER", "DICTATION_FONT", "DICTATION_TRANSCRIBE_URL", "DICTATION_REFRESH_URL", "DICTATION_AUTH_ISSUER"],
+        "env": ["DICTATION_GPT_DICTATE", "DICTATION_ORCA_SPEECH_PORT", "DICTATION_ORCA_SPEECH_KEY_FILE", "DICTATION_GPT_RECORDINGS_DIR", "DICTATION_GPT_CODEX_HOME", "DICTATION_POLISH_MODELS_FILE", "DICTATION_STT_CONF", "DICTATION_TARGET", "DICTATION_CAPTURE_SINK", "DICTATION_QUIET", "DICTATION_NO_SOUND", "DICTATION_LAUNCHER", "DICTATION_FONT", "DICTATION_TRANSCRIBE_URL", "DICTATION_REFRESH_URL", "DICTATION_AUTH_ISSUER", "DICTATION_GPT_PROXY_URL", "DICTATION_GPT_PROXY_KEY_FILE"],
+        "gpt_proxy": "proxy mode: DICTATION_GPT_PROXY_URL and DICTATION_GPT_PROXY_KEY_FILE together (either set makes the pair the whole setting), else config.toml [gpt_proxy] url and key_file in ~/.config/dictation (key_file: ~/ is home, a relative path the settings folder). Each ChatGPT transcription goes to that URL as the same multipart upload with Authorization: Bearer <the key file's key>; no ChatGPT sign-in is read, refreshed or locked, a 401 is a plain error, polish is off. The key file must be 0600 (owner only). Half set is a configuration error (exit 78 from gpt-dictate status and version)",
         "seat": "config.toml [seat] in ~/.config/dictation: name (the command, process and window name and the folder name under ~/.cache, ~/.local/state and $XDG_RUNTIME_DIR; default dictation; install.sh writes the name it installs under) and guide (the page the pill's 使用说明 item opens; none by default)",
-        "exit_codes": {"0": "ok", "1": "not running, busy, network or server", "2": "sign-in needed, or the server is too old", "3": "nothing heard", "64": "usage", "70": "internal"}
+        "exit_codes": {"0": "ok", "1": "not running, busy, network or server", "2": "sign-in needed, or the server is too old", "3": "nothing heard", "64": "usage", "70": "internal", "78": "proxy mode misconfigured (half set, or its key file unreadable or not 0600)"}
     })
 }
 
@@ -418,6 +419,13 @@ fn cmd_signin_status(p: &Paths) -> i32 {
         engine::EngineKind::ChatGpt => "chatgpt",
         engine::EngineKind::Endpoint => "endpoint",
     };
+    // Proxy mode: no sign-in is opened or read; the status says where transcriptions go (never the key).
+    let proxy = engine::proxy(p);
+    if proxy.asked() {
+        let ready = proxy.ready();
+        println!("{}", json!({"signed_in": false, "engine": engine, "proxy": proxy.status()}));
+        return if ready.is_ok() { 0 } else { 78 };
+    }
     let store = engine::token_store(p);
     let auth = store.read(Item::Auth).ok().flatten().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     let t = engine::with_chatgpt(p, |g| g.token_status());
@@ -465,6 +473,19 @@ fn cmd_version(p: &Paths) -> i32 {
     println!("{} {} ({} for Linux)", paths::seat_name(), crate::VERSION, dictation_core::brand::DISPLAY_NAME); // the seat's command (config.toml [seat] name)
     let cfg = Client::load(p);
     if engine::EngineKind::choose(&cfg, p) == engine::EngineKind::ChatGpt {
+        let proxy = engine::proxy(p);
+        if let Some(target) = proxy.target() {
+            return match target.and_then(|(url, _)| proxy.ready().map(|_| url.to_string())) {
+                Ok(url) => {
+                    println!("engine: transcription proxy {} (polish off)", dictation_core::chatgpt::proxy::shown_url(&url));
+                    0
+                }
+                Err(e) => {
+                    println!("engine: transcription proxy, misconfigured: {}", e.message);
+                    78
+                }
+            };
+        }
         let t = engine::with_chatgpt(p, |g| g.token_status());
         println!("engine: ChatGPT account, {}", if t.present { "signed in".to_string() } else { format!("not signed in ({} gpt-dictate login)", paths::seat_name()) });
         return if t.present { 0 } else { 2 };

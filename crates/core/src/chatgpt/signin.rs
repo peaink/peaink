@@ -65,6 +65,7 @@ impl ChatGpt<'_> {
 
     /// Begin a sign-in: JSON {verification_url, user_code, expires_unix, next}.
     pub fn signin_start(&self) -> Result<Value, Failure> {
+        self.no_sign_in_in_proxy_mode().map_err(|e| fail(Next::StartAgain, e.message))?;
         let issuer = &self.endpoints.auth_issuer;
         let url = format!("{issuer}/api/accounts/deviceauth/usercode");
         let body = json!({"client_id": CODEX_OAUTH_CLIENT_ID}).to_string();
@@ -93,6 +94,7 @@ impl ChatGpt<'_> {
     /// be approved, then save the tokens: JSON {ok, email, plan, replaced}. A blocking driver
     /// over [`SignInFlow`], for the CLI; a first-run window drives the flow itself.
     pub fn signin_finish(&self, expect_email: Option<&str>, wait: Duration) -> Result<Value, Failure> {
+        self.no_sign_in_in_proxy_mode().map_err(|e| fail(Next::StartAgain, e.message))?;
         let no_pending = || fail(Next::StartAgain, "no sign-in is pending: run `dictation signin start` first");
         let pending: Value = self.store.read(Item::PendingSignIn).ok().flatten().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(no_pending)?;
         let mut flow = SignInFlow::new(&pending, &self.endpoints.auth_issuer, expect_email, wait, self.clock.monotonic());

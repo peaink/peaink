@@ -198,14 +198,18 @@ fn env(name: &str) -> Option<String> {
 }
 
 /// ChatGPT's servers, each replaced by `DICTATION_TRANSCRIBE_URL`, `DICTATION_REFRESH_URL` or
-/// `DICTATION_AUTH_ISSUER` when set (the black-box tests' fake ChatGPT). The core reads no
-/// environment; this CLI does.
-fn endpoints_from_env() -> Endpoints {
+/// `DICTATION_AUTH_ISSUER` when set (the black-box tests' fake ChatGPT), and proxy mode: the
+/// `DICTATION_GPT_PROXY_URL` and `DICTATION_GPT_PROXY_KEY_FILE` pair, else config.toml's
+/// `[gpt_proxy]` (dictation-core's `chatgpt::proxy`; on Windows the key file keeps its folder's ACL,
+/// so it belongs in the person's own profile, as the sign-in does). The core reads no environment;
+/// this CLI does.
+fn endpoints_for(proxy: dictation_core::chatgpt::proxy::Proxy) -> Endpoints {
     let d = Endpoints::default();
     Endpoints {
         transcribe_url: env("DICTATION_TRANSCRIBE_URL").unwrap_or(d.transcribe_url),
         refresh_url: env("DICTATION_REFRESH_URL").unwrap_or(d.refresh_url),
         auth_issuer: env("DICTATION_AUTH_ISSUER").unwrap_or(d.auth_issuer),
+        proxy,
     }
 }
 
@@ -241,8 +245,10 @@ impl Config {
     /// `problems` (the resident logs them).
     pub fn load_from(state_dir: PathBuf) -> Result<Config, String> {
         let chosen = dictation_core::folders::resolve(env(dictation_core::folders::ENV).map(PathBuf::from), &state_dir, state_dir.clone(), &Self::home_or(&state_dir));
-        let (settings, folder, mut problems) = Self::settings_from(&chosen.dir);
+        let (settings, folder, mut problems, loaded) = Self::settings_from(&chosen.dir);
         problems.extend(chosen.problem);
+        let home = Self::home_or(&state_dir);
+        let proxy = dictation_core::chatgpt::proxy::Proxy::resolve_loaded(&env, loaded.map(|()| &folder.extra), &chosen.dir, &home);
         let hotkey = parse_hotkey(&settings.hotkey)?;
         Ok(Config {
             hotkey,
@@ -252,7 +258,7 @@ impl Config {
             queue_dir: env("DICTATION_QUEUE_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(concat!(r"C:\ProgramData\", dictation_core::identity_name!(), r"\queue"))),
-            endpoints: endpoints_from_env(),
+            endpoints: endpoints_for(proxy),
             settings,
             folder,
             problems,
@@ -277,12 +283,13 @@ impl Config {
 
     /// config.toml read key by key: each setting checked on its own, so one wrong value costs only
     /// that setting.
-    fn settings_from(state_dir: &std::path::Path) -> (Settings, dictation_core::layers::FolderConfig, Vec<String>) {
+    fn settings_from(state_dir: &std::path::Path) -> (Settings, dictation_core::layers::FolderConfig, Vec<String>, Result<(), String>) {
         use dictation_core::layers::{problem_at_key, FolderConfig, Known};
+        use dictation_core::chatgpt::proxy;
         // config.toml with this PC's overlays (hosts\<computer>.toml, its drop-ins, config.local.toml).
-        let folder = match FolderConfig::load_for(state_dir, Known { scalars: SETTING_KEYS, tables: &[] }, &Self::computer()) {
+        let folder = match FolderConfig::load_for(state_dir, Known { scalars: SETTING_KEYS, tables: &[(proxy::TABLE, proxy::FIELDS)] }, &Self::computer()) {
             Ok(f) => f,
-            Err(p) => return (Settings::default(), FolderConfig::default(), vec![format!("{p} (all settings at their defaults)")]),
+            Err(p) => return (Settings::default(), FolderConfig::default(), vec![format!("{p} (all settings at their defaults)")], Err(p.to_string())),
         };
         // A wrong value is placed at its line in the file it came from.
         let config_file = state_dir.join(dictation_core::layers::CONFIG_FILE).display().to_string();
@@ -305,7 +312,8 @@ impl Config {
             }
         }
         for (k, v) in &folder.extra {
-            if k == dictation_core::placement::TABLE && v.is_table() {
+            // `[gpt_proxy]` is dictation-core's (chatgpt::proxy), read with the endpoints.
+            if (k == dictation_core::placement::TABLE && v.is_table()) || k == proxy::TABLE {
                 continue;
             }
             let one: toml::Table = [(k.clone(), v.clone())].into_iter().collect();
@@ -331,7 +339,7 @@ impl Config {
             problems.push(problem_at_key(&file, &text, "hotkey", format!("{e} (the default \"{}\" applies)", d.hotkey)).to_string());
             settings.hotkey = d.hotkey;
         }
-        (settings, folder, problems)
+        (settings, folder, problems, Ok(()))
     }
 
     /// Where `kind` comes from on this PC: an environment override (the exact file), else
@@ -348,6 +356,10 @@ impl Config {
     ///
     /// Under the test hook: the live folder's sign-in, read only (module header).
     pub fn token_store(&self) -> Box<dyn SecretStore> {
+        // Proxy mode opens no sign-in at all (dictation-core's chatgpt::proxy).
+        if self.endpoints.proxy.asked() {
+            return Box::new(dictation_core::chatgpt::proxy::NoStore);
+        }
         if self.test.tagged_triggers {
             return Box::new(ReadOnly(Self::store_at(Self::live_state_dir().join("chatgpt"))));
         }

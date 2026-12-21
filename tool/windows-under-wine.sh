@@ -89,6 +89,14 @@ gt_emit "wine:conformance" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
 wineserver -k 2>/dev/null || true
 [ "$rc" = 0 ] || exit "$rc"
 
+# Proxy mode (the chatgpt module's proxy.rs): transcribe through a transcription proxy with its key, no sign-in;
+# tool/test-gpt-proxy-windows.sh says what it checks. In the headless prefix, against the bun fake.
+gt_start
+rc=0; bash tool/test-gpt-proxy-windows.sh "$EXE" || rc=$?
+wineserver -k 2>/dev/null || true
+gt_emit "wine:gpt-proxy" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
+[ "$rc" = 0 ] || exit "$rc"
+
 # The key-term panel (item 571): the pill's click routing and the ComCtl32 panel itself, on a virtual X display of the
 # run's own (Xvfb through xvfb-run), in a prefix of its own (a display driver, unlike the headless prefix above);
 # tool/test-keyterm-panel-windows.sh says what it checks. Skipped, and said so, on a host without xvfb-run.

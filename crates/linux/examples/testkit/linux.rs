@@ -272,6 +272,14 @@ fn serve(port: u16, log: PathBuf) {
                         _ => (200, tokens("refresh-2"), vec![]),
                     }
                 }
+                // A transcription proxy (proxy mode): the same upload, only with the proxy's own key.
+                ("POST", "/proxy/transcribe") => {
+                    if auth == "Bearer proxy-key-0123456789abcdef" && body_text.contains("name=\"file\"") && !req.headers.contains_key("chatgpt-account-id") {
+                        (200, br#"{"text":"hello from the proxy"}"#.to_vec(), vec![])
+                    } else {
+                        (401, br#"{"detail":"bad key"}"#.to_vec(), vec![])
+                    }
+                }
                 ("POST", "/backend-api/transcribe") => {
                     if auth.starts_with("Bearer ") && body_text.contains("name=\"file\"") {
                         (200, serde_json::json!({"text": read_opt(&dir, "text").unwrap_or("hello from the fake ChatGPT".into())}).to_string().into_bytes(), vec![])

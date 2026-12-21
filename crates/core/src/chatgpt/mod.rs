@@ -25,9 +25,13 @@
 //!   chatgpt.com's dictation button uses; a 401 refreshes once and retries. The answer's
 //!   `text` field is the transcript. Call it through [`crate::transcriber::transcribe`], which
 //!   applies the silence gate and the rules every backend shares.
+//! - **Proxy mode** ([`proxy`]): with a transcription URL and a key file both set, the same
+//!   upload goes to that URL with the key as its Bearer, and the sign-in is never read,
+//!   refreshed or locked; polish is off.
 
 pub mod browser;
 pub mod polish;
+pub mod proxy;
 pub mod signin;
 pub mod store;
 #[cfg(test)]
@@ -73,14 +77,16 @@ pub trait Http {
 /// The start of an [`Http`] error that means the request timed out.
 pub const TIMED_OUT: &str = "timed out";
 
-/// The three servers. Shells may override them for tests (a fake ChatGPT); the core reads
-/// no environment.
+/// The three servers, and proxy mode. Shells may override the servers for tests (a fake
+/// ChatGPT) and set proxy mode from their settings; the core reads no environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoints {
     pub transcribe_url: String,
     pub refresh_url: String,
     /// OpenAI's sign-in server, for [`signin`].
     pub auth_issuer: String,
+    /// Transcription through a proxy of the person's own with a static key ([`proxy`]).
+    pub proxy: proxy::Proxy,
 }
 
 impl Default for Endpoints {
@@ -89,6 +95,7 @@ impl Default for Endpoints {
             transcribe_url: "https://chatgpt.com/backend-api/transcribe".into(),
             refresh_url: "https://auth.openai.com/oauth/token".into(),
             auth_issuer: "https://auth.openai.com".into(),
+            proxy: proxy::Proxy::Off,
         }
     }
 }
@@ -132,7 +139,16 @@ impl ChatGpt<'_> {
         self.clock.now_unix_ms() / 1000
     }
 
+    /// In proxy mode, the error every sign-in operation answers (nothing is read or sent).
+    pub(crate) fn no_sign_in_in_proxy_mode(&self) -> Result<(), Error> {
+        if self.endpoints.proxy.asked() {
+            return Err(Error::new(ErrorKind::Provider, proxy::NO_SIGN_IN).with_cause(crate::transcriber::Cause::Settings));
+        }
+        Ok(())
+    }
+
     fn read_auth(&self) -> Result<Value, Error> {
+        self.no_sign_in_in_proxy_mode()?;
         let at = self.store.location(Item::Auth);
         let bytes = match self.store.read(Item::Auth) {
             Ok(Some(b)) => b,
@@ -156,6 +172,7 @@ impl ChatGpt<'_> {
     /// A valid access token, refreshed when less than 24 h is left (or when `force`), and
     /// never refreshed without the store's lock.
     pub fn token(&self, force: bool) -> Result<String, Error> {
+        self.no_sign_in_in_proxy_mode()?;
         match locked(self.store, || self.token_locked(force)) {
             Ok(result) => result,
             Err(lock) => {
@@ -230,11 +247,45 @@ impl ChatGpt<'_> {
     }
 }
 
+impl ChatGpt<'_> {
+    /// Proxy mode's transcription: the key read now, the same multipart POST with it as the
+    /// Bearer, one attempt. No sign-in is read and nothing is refreshed.
+    fn transcribe_via_proxy(&self, upload: &Upload, url: &str, key_file: &Path, boundary: &str, header: &str, trailer: &str) -> Result<String, Error> {
+        let key = proxy::read_key(key_file)?;
+        let shown = proxy::shown_url(url);
+        let headers = [
+            ("Authorization", format!("Bearer {key}")),
+            ("Content-Type", format!("multipart/form-data; boundary={boundary}")),
+            ("User-Agent", self.user_agent.to_string()),
+        ];
+        let timeout = 30 + upload.bytes / 140_000;
+        let body = Body::Stream { header: header.as_bytes(), file: upload.file, trailer: trailer.as_bytes() };
+        let (status, resp) = self.http.post(url, &headers, body, timeout).map_err(|e| {
+            let cause = if e.starts_with(TIMED_OUT) { crate::transcriber::Cause::Timeout } else { crate::transcriber::Cause::Unreachable };
+            Error::new(ErrorKind::Provider, format!("no answer from the transcription proxy {shown}: {}", e.replace(&key, "[key]"))).with_cause(cause)
+        })?;
+        if status != 200 {
+            // The answer may echo what it was sent: never the key.
+            let snippet: String = String::from_utf8_lossy(&resp[..resp.len().min(160)]).replace('\n', " ").replace(&key, "[key]");
+            let why = if status == 401 { " (the key was refused; nothing is refreshed in proxy mode)" } else { "" };
+            return Err(Error::new(ErrorKind::Provider, format!("the transcription proxy {shown} answered HTTP {status}{why}: {snippet}")).with_cause(crate::transcriber::Cause::Http(status)));
+        }
+        serde_json::from_slice::<Value>(&resp)
+            .ok()
+            .and_then(|v| v.get("text").and_then(Value::as_str).map(str::to_string))
+            .ok_or_else(|| Error::new(ErrorKind::Provider, format!("the transcription proxy {shown}'s answer had no text field")))
+    }
+}
+
 impl Transcriber for ChatGpt<'_> {
     fn transcribe(&self, upload: &Upload) -> Result<String, Error> {
         let boundary = format!("inkwire-{:x}{:x}", self.clock.now_unix_ms(), std::process::id());
         let (name, mime) = upload_type(upload.file);
         let (header, trailer) = multipart_parts(&boundary, &name, mime);
+        if let Some(target) = self.endpoints.proxy.target() {
+            let (url, key_file) = target?;
+            return self.transcribe_via_proxy(upload, url, key_file, &boundary, &header, &trailer);
+        }
         let mut force = false;
         for attempt in 1..=2 {
             let tok = self.token(force)?;

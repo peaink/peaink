@@ -49,6 +49,7 @@ LINUX=0; [ "$(uname -s)" = Linux ] && LINUX=1
 mode_of() { if [ "$LINUX" = 1 ]; then stat -c %a "$1"; else stat -f %Lp "$1"; fi; }
 free_port() { /usr/bin/python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
 
+PROXY_ENV=() # proxy mode's pair, for the proxy section
 start() { # SCENARIO [GPT_DICTATE_MODE]
   stop "$SERVE_PID" "$FAKE_PID"; SERVE_PID=""; FAKE_PID=""
   : > "$WORK/requests.jsonl"
@@ -69,7 +70,7 @@ start() { # SCENARIO [GPT_DICTATE_MODE]
   DICTATION_GPT_POLISH_URL="http://127.0.0.1:$FPORT/backend-api/codex/responses" \
   DICTATION_POLISH_FILE="$WORK/polish.toml" DICTATION_CUSTOM_SPELLING_FILE="$WORK/none.toml" \
   DICTATION_ORCA_SPEECH_KEY_FILE="$WORK/key" \
-    "$BIN" orca-speech serve --port "$PORT" > "$WORK/serve.out" 2>&1 &
+    env "${PROXY_ENV[@]}" "$BIN" orca-speech serve --port "$PORT" > "$WORK/serve.out" 2>&1 &
   SERVE_PID=$!
   for i in $(seq 1 50); do grep -q 'listening on' "$WORK/serve.out" 2>/dev/null && break; sleep 0.1; done
   grep -q 'listening on' "$WORK/serve.out" || { echo "listener did not start: $(cat "$WORK/serve.out")" >&2; exit 1; }
@@ -199,6 +200,35 @@ stop "$SAMPLER"
 check '[ "$code" = 200 ] && [ "$(jqr .text)" = "hello from the fake [polished]" ]' "an 11.4 MB upload is answered"
 check '[ -n "$p0" ] && [ -n "$p1" ] && [ $((p1 - p0)) -lt "${ORCA_BIG_PEAK_KIB:-6144}" ]' "its peak footprint rose under ${ORCA_BIG_PEAK_KIB:-6144} KiB (rose $((${p1:-0} - ${p0:-0})) KiB; read whole: about 12,800)"
 rm -f "$long"
+
+echo "=== proxy mode: transcribed by the proxy with its key, no sign-in, polish off ==="
+# The sign-in is replaced by one that cannot work (an expired non-JWT, no refresh token): proxy mode never reads it.
+printf '  proxy-key-0123456789abcdef\n' > "$WORK/proxy-key"; chmod 600 "$WORK/proxy-key"
+start refresh-ok # the fake; its listener is replaced by one in proxy mode below
+stop "$SERVE_PID"; SERVE_PID=""
+printf '{"tokens":{"access_token":"not-a-jwt","refresh_token":""}}\n' > "$WORK/codex-home/auth.json"; chmod 600 "$WORK/codex-home/auth.json"
+rm -f "$WORK/codex-home/auth.json.lock"
+auth_sum="$(cksum < "$WORK/codex-home/auth.json")"
+PROXY_ENV=(DICTATION_GPT_PROXY_URL="http://127.0.0.1:$FPORT/proxy/transcribe" DICTATION_GPT_PROXY_KEY_FILE="$WORK/proxy-key")
+PORT="$(free_port)"
+DICTATION_GPT_CODEX_HOME="$WORK/codex-home" DICTATION_GPT_DICTATE=live \
+DICTATION_GPT_TRANSCRIBE_URL="http://127.0.0.1:$FPORT/backend-api/transcribe" DICTATION_GPT_REFRESH_URL="http://127.0.0.1:$FPORT/oauth/token" \
+DICTATION_GPT_POLISH_URL="http://127.0.0.1:$FPORT/backend-api/codex/responses" \
+DICTATION_POLISH_FILE="$WORK/polish.toml" DICTATION_CUSTOM_SPELLING_FILE="$WORK/none.toml" DICTATION_ORCA_SPEECH_KEY_FILE="$WORK/key" \
+  env "${PROXY_ENV[@]}" "$BIN" orca-speech serve --port "$PORT" > "$WORK/serve.out" 2>&1 &
+SERVE_PID=$!
+for i in $(seq 1 50); do grep -q 'listening on' "$WORK/serve.out" 2>/dev/null && break; sleep 0.1; done
+URL="http://127.0.0.1:$PORT/v1/audio/transcriptions"
+: > "$WORK/requests.jsonl"
+dictate
+check '[ "$code" = 200 ] && [ "$(jqr .text)" = "hello from the proxy" ]' "the proxy's transcript, unpolished (polish is off in proxy mode)"
+check '[ "$(grep -c /proxy/transcribe "$WORK/requests.jsonl")" = 1 ] && grep -q "\"bearerIsProxyKey\":true" "$WORK/requests.jsonl"' "one request to the proxy, with the key as its Bearer"
+check '! grep -q "backend-api\|oauth/token" "$WORK/requests.jsonl"' "no polish, no model list, no refresh, nothing to ChatGPT"
+check 'grep -q "proxy mode: transcriptions go to http://127.0.0.1:$FPORT/proxy/transcribe" "$WORK/serve.out" && grep -q "polish is off in proxy mode" "$WORK/serve.out"' "the log says proxy mode and why polish is off"
+check '! grep -q "proxy-key-0123456789abcdef" "$WORK/serve.out"' "the log never carries the key"
+check '[ "$auth_sum" = "$(cksum < "$WORK/codex-home/auth.json")" ] && [ ! -e "$WORK/codex-home/auth.json.lock" ]' "the sign-in is never read for a token, written or locked"
+stop "$SERVE_PID"; SERVE_PID=""
+PROXY_ENV=()
 
 echo
 echo "orca-speech: $PASS passed, $FAIL failed"

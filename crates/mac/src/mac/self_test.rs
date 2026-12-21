@@ -561,7 +561,7 @@ pub fn run(args: &[String]) -> i32 {
     if !sys::ax_trusted() || !sys::preflight().1 {
         skips.push(format!("{} has no Accessibility on this Mac (its person grants it; never from here)", dictation_core::brand::identity::NAME));
     }
-    if !super::gpt::summary().present {
+    if super::gpt::proxy().ready() != Ok(true) && !super::gpt::summary().present {
         skips.push(format!("{} is not signed in to ChatGPT on this Mac", dictation_core::brand::identity::NAME));
     }
     if crate::modes::GPT_DICTATE.read().0 != crate::modes::Mode::Live {

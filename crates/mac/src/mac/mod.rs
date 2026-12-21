@@ -215,7 +215,13 @@ fn gpt_dictate(args: &[String]) -> i32 {
             let (mode, src) = crate::modes::GPT_DICTATE.read();
             let v = gpt::status_json(&s, mode.word(), &src, sys::microphone_status());
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-            if s.present { 0 } else { 2 }
+            // Proxy mode needs no sign-in: 0 when its key reads, 78 (configuration) when it is half set or the key does not.
+            match gpt::proxy().ready() {
+                Ok(true) => 0,
+                Err(_) => 78,
+                Ok(false) if s.present => 0,
+                Ok(false) => 2,
+            }
         }
         Some("login") => {
             let rest = &args[1..];

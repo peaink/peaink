@@ -48,6 +48,10 @@
 //   models-retired  the list marks gpt-6.1-terra as retiring (upgrade -> gpt-7-terra).
 //   models-newer-refused  as models-newer, but the polish refuses gpt-6.2-terra (400
 //                   model_not_found), so the configured gpt-6.1-terra must answer.
+//   proxy           in every scenario, POST /proxy/transcribe stands for a transcription proxy (proxy mode, the
+//                   chatgpt module's proxy.rs): the same multipart upload, accepted only with
+//                   `Authorization: Bearer proxy-key-0123456789abcdef`, answers " hello from the proxy "; any other
+//                   bearer is a 401. Logged as {path, bearerIsProxyKey, headers (their names), name, size}.
 // GET /health answers "snippets-editor", as the Snippets editor's server does.
 // Prints `PORT <n>` then `NEW_ACCESS <jwt>` on stdout; every request is appended to
 // the log file named by argv[3] as one JSON line (no audio bytes).
@@ -141,6 +145,16 @@ const server = Bun.serve({
       rt1Spent = true;
       if (scenario === "slow-refresh") await Bun.sleep(800);
       return Response.json({ access_token: NEW_ACCESS, refresh_token: "rt-2", id_token: jwt({ email: "x@example.com" }) });
+    }
+    if (url.pathname === "/proxy/transcribe") {
+      const form = await req.formData().catch(() => null);
+      const file = form?.get("file");
+      const ok = auth === "Bearer proxy-key-0123456789abcdef";
+      const headers = [...req.headers.keys()].sort();
+      appendFileSync(logPath, JSON.stringify({ path: url.pathname, bearerIsProxyKey: ok, headers, name: file instanceof File ? file.name : null, size: file instanceof File ? file.size : 0 }) + "\n");
+      if (!ok) return Response.json({ detail: "Unauthorized - invalid key" }, { status: 401 });
+      if (!(file instanceof File) || file.size === 0) return Response.json({ error: "no file" }, { status: 400 });
+      return Response.json({ text: " hello from the proxy " });
     }
     if (url.pathname === "/backend-api/transcribe") {
       const form = await req.formData().catch(() => null);

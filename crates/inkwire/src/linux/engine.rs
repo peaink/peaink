@@ -4,6 +4,7 @@
 //! inkwire-linux's store), then the person's custom spelling and keyterms.
 
 use super::paths::{log, Client, Paths};
+use dictation_core::chatgpt::proxy::{NoStore, Proxy};
 use dictation_core::chatgpt::{store::SecretStore, ChatGpt, Endpoints};
 use dictation_core::speech_endpoint::SpeechEndpoint;
 use dictation_core::transcriber::{self, Cause, Error, ErrorKind, Upload};
@@ -40,11 +41,19 @@ fn env(k: &str) -> Option<String> {
 }
 
 /// The servers: `DICTATION_GPT_<X>` (the Mac's names, which the shared suites set), else `DICTATION_<X>`, else
-/// OpenAI's.
-pub fn endpoints() -> Endpoints {
+/// OpenAI's; and proxy mode ([`proxy`]).
+pub fn endpoints(p: &Paths) -> Endpoints {
     let d = Endpoints::default();
     let pick = |x: &str| env(&format!("DICTATION_GPT_{x}")).or_else(|| env(&format!("DICTATION_{x}")));
-    Endpoints { transcribe_url: pick("TRANSCRIBE_URL").unwrap_or(d.transcribe_url), refresh_url: pick("REFRESH_URL").unwrap_or(d.refresh_url), auth_issuer: pick("AUTH_ISSUER").unwrap_or(d.auth_issuer) }
+    Endpoints { transcribe_url: pick("TRANSCRIBE_URL").unwrap_or(d.transcribe_url), refresh_url: pick("REFRESH_URL").unwrap_or(d.refresh_url), auth_issuer: pick("AUTH_ISSUER").unwrap_or(d.auth_issuer), proxy: proxy(p) }
+}
+
+/// Proxy mode (dictation-core's `chatgpt::proxy`): `DICTATION_GPT_PROXY_URL` and `DICTATION_GPT_PROXY_KEY_FILE`, else
+/// config.toml's `[gpt_proxy]` in the settings folder. The same on the seat and in `orca-speech serve`.
+pub fn proxy(p: &Paths) -> Proxy {
+    let home = PathBuf::from(dictation_core::env::var("HOME").unwrap_or_default());
+    let cfg = dictation_core::layers::FolderConfig::load_for(&p.inkwire_conf, super::paths::KNOWN, &super::paths::computer());
+    Proxy::resolve_loaded(&|k| dictation_core::env::var(k).ok(), cfg.as_ref().map(|c| &c.extra).map_err(|e| e.to_string()), &p.inkwire_conf, &home)
 }
 
 static AUTH_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -80,8 +89,9 @@ pub fn token_store(p: &Paths) -> Box<dyn SecretStore + Send + Sync> {
 
 pub fn with_chatgpt<T>(p: &Paths, f: impl FnOnce(&ChatGpt) -> T) -> T {
     let http = dictation_linux::http::Ureq;
-    let store = token_store(p);
-    let ep = endpoints();
+    let ep = endpoints(p);
+    // Proxy mode opens no sign-in (no Secret Service, no file).
+    let store: Box<dyn SecretStore + Send + Sync> = if ep.proxy.asked() { Box::new(NoStore) } else { token_store(p) };
     let hint = login_hint();
     f(&ChatGpt { endpoints: &ep, http: &http, store: &*store, clock: &dictation_core::time::SystemClock, user_agent: USER_AGENT, login_hint: &hint, log: &log })
 }

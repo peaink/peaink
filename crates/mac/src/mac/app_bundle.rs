@@ -1252,7 +1252,7 @@ pub fn setup() -> i32 {
     accessibility_step();
     automation_step();
     let agent = agent_step();
-    let signed_in = super::gpt::codex_home().join("auth.json").exists();
+    let signed_in = super::gpt::codex_home().join("auth.json").exists() || super::gpt::proxy().asked();
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     let mut text = format!(
         "Microphone: {}\nAccessibility: {}\nAutomation (System Events): {}\n{agent}",
