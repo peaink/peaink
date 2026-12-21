@@ -158,7 +158,12 @@ fn begin(side: Side) {
     if !super::tap::GPT_LIVE.load(Ordering::Relaxed) || with(|e| e.asking_mic).unwrap_or(false) {
         return;
     }
-    if !gpt::summary().present {
+    // Proxy mode needs no sign-in, but a half-set proxy or an unreadable key stops here, never falling back to ChatGPT.
+    let proxy = gpt::proxy().ready();
+    if let Err(e) = &proxy {
+        return fail_early(&e.message, &format!("proxy mode: {}", e.message));
+    }
+    if proxy == Ok(false) && !gpt::summary().present {
         return fail_early(&format!("Not signed in to ChatGPT. In a terminal: {} login", gpt::cli()), &format!("no sign-in at {}", gpt::codex_home().join("auth.json").display()));
     }
     match sys::microphone_status() {

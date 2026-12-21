@@ -6,6 +6,7 @@
 //! | What | Where (environment override first) |
 //! | --- | --- |
 //! | The ChatGPT sign-in | `--auth FILE` (0600; `gpt-dictate login --device --auth FILE` writes it), else `DICTATION_GPT_CODEX_HOME/auth.json`, else the seat's store (Secret Service, else `~/.local/share/dictation/chatgpt/auth.json`) |
+//! | Proxy mode (transcription through a proxy with a static key; no sign-in; polish off) | `DICTATION_GPT_PROXY_URL` and `DICTATION_GPT_PROXY_KEY_FILE`, else config.toml's `[gpt_proxy]` `url` and `key_file` in the settings folder (dictation-core's `chatgpt::proxy`) |
 //! | The API key | `DICTATION_ORCA_SPEECH_KEY_FILE`, else `~/.local/state/dictation/orca-speech-key` (0600, made on first start) |
 //! | The `gpt-dictate` switch (`live` to serve) | `DICTATION_GPT_DICTATE`, else the first word of `gpt-dictate` in the settings folder |
 //! | polish.toml, custom-spelling.toml, keyterms.toml | the settings folder's layers (`DICTATION_CONFIG_DIR`, else `~/.config/dictation`), each file's own override (`DICTATION_POLISH_FILE`, `DICTATION_CUSTOM_SPELLING_FILE`, `DICTATION_KEYTERMS_FILE`) |
@@ -42,9 +43,11 @@ impl dictation_core::gpt_chain::Shell for Linux {
     }
     fn with_chatgpt(&self, f: &mut dyn FnMut(&ChatGpt)) {
         let http = dictation_linux::http::Ureq;
-        let ep = engine::endpoints();
+        let ep = engine::endpoints(&self.p);
         let hint = engine::login_hint();
-        f(&ChatGpt { endpoints: &ep, http: &http, store: self.store(), clock: &dictation_core::time::SystemClock, user_agent: engine::USER_AGENT, login_hint: &hint, log: &log })
+        // Proxy mode opens no sign-in store at all.
+        let store: &(dyn SecretStore + Send + Sync) = if ep.proxy.asked() { &dictation_core::chatgpt::proxy::NoStore } else { self.store() };
+        f(&ChatGpt { endpoints: &ep, http: &http, store, clock: &dictation_core::time::SystemClock, user_agent: engine::USER_AGENT, login_hint: &hint, log: &log })
     }
     fn recordings_dir(&self) -> PathBuf {
         dictation_core::env::var_os("DICTATION_GPT_RECORDINGS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| self.p.cache.join("orca-speech"))
@@ -103,7 +106,8 @@ impl Host for Linux {
         "\n--auth FILE: the ChatGPT sign-in file (`gpt-dictate login --device --auth FILE` writes it); without it the seat's own sign-in.\nIt serves only while the gpt-dictate switch is live (DICTATION_GPT_DICTATE=live, or `live` in gpt-dictate in the settings folder).".into()
     }
     fn serve_note(&self) -> Option<String> {
-        Some(format!("ChatGPT sign-in: {}; settings folder {}; gpt-dictate {}", self.store().location(dictation_core::chatgpt::store::Item::Auth), self.p.inkwire_conf.display(), dictation_core::switches::GPT_DICTATE.read_in(&self.p.inkwire_conf).1))
+        let sign_in = if engine::proxy(&self.p).asked() { "none (proxy mode)".to_string() } else { self.store().location(dictation_core::chatgpt::store::Item::Auth) };
+        Some(format!("ChatGPT sign-in: {sign_in}; settings folder {}; gpt-dictate {}", self.p.inkwire_conf.display(), dictation_core::switches::GPT_DICTATE.read_in(&self.p.inkwire_conf).1))
     }
 }
 

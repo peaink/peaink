@@ -296,6 +296,23 @@ printf 'engine = "chatgpt"\n' >>"$HOME/.config/dictation-stt/client.toml"
 check "gpt-dictate login (browser, PKCE) signs in" bash -c "$BIN gpt-dictate login --expect-email sam@example.com --wait-seconds 20 | jq -e '.ok and .email == \"sam@example.com\"'"
 check "the sign-in is in the Secret Service, not a file" bash -c "secret-tool lookup application com.vanjobber.dictation item auth | jq -e .tokens.refresh_token && ! test -e $HOME/.local/share/dictation/chatgpt/auth.json"
 check "transcribe uses the account" bash -c "$BIN transcribe $W/speech.wav | jq -e '.text == \"hello from the fake ChatGPT\"'"
+echo "== ChatGPT engine in proxy mode: the proxy's key, no sign-in, never a fall back"
+printf '  proxy-key-0123456789abcdef\n' >"$W/proxy-key"; chmod 600 "$W/proxy-key"
+PX="DICTATION_GPT_PROXY_URL=http://127.0.0.1:$PORT/proxy/transcribe DICTATION_GPT_PROXY_KEY_FILE=$W/proxy-key"
+proxied() { grep -c '"path":"/proxy/transcribe"' "$W/srv/requests.jsonl" || true; }
+n_px=$(proxied); n_tok=$(grep -c '"path":"/oauth/token"' "$W/srv/requests.jsonl" || true)
+check "transcribe goes to the proxy with its key" bash -c "env $PX $BIN transcribe $W/speech.wav | jq -e '.text == \"hello from the proxy\"'"
+check "  one request to the proxy, no refresh" bash -c "[[ \$(grep -c '\"path\":\"/proxy/transcribe\"' $W/srv/requests.jsonl) == $((n_px + 1)) && \$(grep -c '\"path\":\"/oauth/token\"' $W/srv/requests.jsonl || true) == $n_tok ]]"
+check "  gpt-dictate status: proxy on, no sign-in read" bash -c "env $PX $BIN gpt-dictate status | jq -e '.proxy.mode == \"on\" and .proxy.key_ok and .signed_in == false'"
+check "  the version line names the proxy" bash -c "env $PX $BIN --version | grep -q 'engine: transcription proxy http://127.0.0.1:$PORT/proxy/transcribe'"
+printf 'wrong\n' >"$W/wrong-key"; chmod 600 "$W/wrong-key"
+check "  a refused key is a plain error naming the proxy" bash -c "! env DICTATION_GPT_PROXY_URL=http://127.0.0.1:$PORT/proxy/transcribe DICTATION_GPT_PROXY_KEY_FILE=$W/wrong-key $BIN transcribe $W/speech.wav 2>&1 | grep -q 'hello' && env DICTATION_GPT_PROXY_URL=http://127.0.0.1:$PORT/proxy/transcribe DICTATION_GPT_PROXY_KEY_FILE=$W/wrong-key $BIN transcribe $W/speech.wav 2>&1 | grep -q 'proxy/transcribe answered HTTP 401'"
+n_px=$(proxied)
+check "  only the URL set: a configuration error, nothing sent, not the account" bash -c "! env DICTATION_GPT_PROXY_URL=http://127.0.0.1:$PORT/proxy/transcribe $BIN transcribe $W/speech.wav >$W/half.out 2>&1; ! grep -q 'hello from the fake ChatGPT' $W/half.out && grep -q DICTATION_GPT_PROXY_KEY_FILE $W/half.out && [[ \$(grep -c '\"path\":\"/proxy/transcribe\"' $W/srv/requests.jsonl) == $n_px ]]"
+check "  gpt-dictate status exits 78 when half set" bash -c "env DICTATION_GPT_PROXY_URL=http://127.0.0.1:$PORT/proxy/transcribe $BIN gpt-dictate status >/dev/null; [[ \$? == 78 ]]"
+chmod 644 "$W/proxy-key"
+check "  a key file others may read is refused" bash -c "env $PX $BIN transcribe $W/speech.wav 2>&1 | grep -q 'mode 0644'"
+chmod 600 "$W/proxy-key"
 start_pill
 target mousepad
 dictate 56 56

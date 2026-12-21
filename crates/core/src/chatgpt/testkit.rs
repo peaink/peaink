@@ -111,7 +111,7 @@ pub fn auth_doc(access_exp: i64, refresh: &str) -> Value {
 }
 
 pub fn endpoints() -> Endpoints {
-    Endpoints { transcribe_url: "https://t/transcribe".into(), refresh_url: "https://a/oauth/token".into(), auth_issuer: "https://a".into() }
+    Endpoints { transcribe_url: "https://t/transcribe".into(), refresh_url: "https://a/oauth/token".into(), auth_issuer: "https://a".into(), proxy: super::proxy::Proxy::Off }
 }
 
 /// One device's account in a test: an in-memory store, the test endpoints, a log that

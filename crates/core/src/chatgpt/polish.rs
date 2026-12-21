@@ -26,6 +26,14 @@ fn remember_refused(account: &str, model: &str) {
 }
 
 impl ChatGpt<'_> {
+    /// Proxy mode switches the polish off (the proxy carries transcription only): nothing is sent.
+    fn polish_allowed(&self) -> Result<(), Error> {
+        if self.endpoints.proxy.asked() {
+            return Err(Error::new(ErrorKind::Provider, super::proxy::POLISH_OFF).with_cause(crate::transcriber::Cause::Settings));
+        }
+        Ok(())
+    }
+
     fn account_id(&self) -> Result<String, Error> {
         let v = self.read_auth()?;
         v["tokens"]["account_id"].as_str().filter(|a| !a.is_empty()).map(str::to_string).ok_or_else(|| Error::new(ErrorKind::SignIn, format!("no ChatGPT account id in the sign-in; {}", self.login_hint)))
@@ -34,6 +42,7 @@ impl ChatGpt<'_> {
     /// One polish with one model: the polished text, or why not. Blocking. `keyterms` go to the
     /// model with the transcript (polish::input).
     pub fn polish_once(&self, url: &str, text: &str, instructions: &str, model: &Model, keyterms: &[String], timeout_s: f64) -> Result<String, Error> {
+        self.polish_allowed()?;
         let n = text.chars().count();
         if n > polish::MAX_CHARS {
             return Err(Error::new(ErrorKind::Provider, format!("{n} characters is past the {}-character polish limit", polish::MAX_CHARS)));
@@ -82,6 +91,9 @@ impl ChatGpt<'_> {
     /// model that answered (or failed last) comes back with the result, its `model` the one sent.
     #[allow(clippy::too_many_arguments)] // one call per dictation from each shell; a struct of borrowed pieces would only rename them
     pub fn polish_any(&self, url: &str, text: &str, settings: &Settings, template: &Template, preferred: &Model, keyterms: &[String], picker: &polish_models::Picker) -> (Result<String, Error>, Model) {
+        if let Err(e) = self.polish_allowed() {
+            return (Err(e), preferred.clone());
+        }
         let instructions = settings.instructions(template);
         let account = self.account_and_plan().0.unwrap_or_default();
         let mut last = None;

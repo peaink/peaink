@@ -522,6 +522,13 @@ pub fn start(h: &'static dyn Host, port: u16, key: String, exit_on_failure: bool
         }
     };
     h.log(&format!("[orca-speech] listening on http://127.0.0.1:{port}/v1 (template {TEMPLATE})"));
+    // Proxy mode: say where transcriptions go and that polish is off (never the key).
+    let proxy = gpt_chain::gpt(h, |g| g.endpoints.proxy.clone());
+    match proxy.target() {
+        Some(Ok((url, key_file))) => h.log(&format!("[orca-speech] proxy mode: transcriptions go to {} with the key in {}; polish is off (raw text is returned)", crate::chatgpt::proxy::shown_url(url), key_file.display())),
+        Some(Err(e)) => h.log(&format!("[orca-speech] *** proxy mode is misconfigured: {} (every transcription fails until it is fixed)", e.message)),
+        None => {}
+    }
     let _ = std::thread::Builder::new().name("inkwire-orca-speech".into()).spawn(move || {
         for c in l.incoming().flatten() {
             let k = key.clone();

@@ -175,6 +175,62 @@ check '[ "$rc" = 2 ]'                                                 "no auth.j
 run_cli transcribe
 check '[ "$rc" = 64 ]'                                                "a missing file argument exits 64"
 
+echo "=== proxy mode: a transcription proxy with a static key, no ChatGPT sign-in ==="
+# DICTATION_GPT_PROXY_URL and DICTATION_GPT_PROXY_KEY_FILE (dictation-core chatgpt::proxy). The sign-in folder holds an
+# auth.json whose token has expired and has no refresh token: proxy mode must never read it (it would fail with "the
+# token expired and there is no refresh token"), refresh it or take its lock.
+start_fake refresh-ok
+mkdir -p "$WORK/codex-home"; chmod 700 "$WORK/codex-home"
+printf '{"tokens": {"access_token": "not-a-jwt", "refresh_token": ""}}' > "$WORK/codex-home/auth.json"; chmod 600 "$WORK/codex-home/auth.json"
+rm -f "$WORK/codex-home/auth.json.lock"
+auth_sum="$(shasum "$WORK/codex-home/auth.json")"
+printf '  proxy-key-0123456789abcdef\n' > "$WORK/proxy-key"; chmod 600 "$WORK/proxy-key"
+PURL="http://127.0.0.1:$PORT/proxy/transcribe"
+run_proxy() { # URL KEYFILE ARGS... (either may be empty: unset)
+  local u="$1" k="$2"; shift 2
+  local e=(DICTATION_GPT_CODEX_HOME="$WORK/codex-home" DICTATION_GPT_TRANSCRIBE_URL="http://127.0.0.1:$PORT/backend-api/transcribe" DICTATION_GPT_REFRESH_URL="http://127.0.0.1:$PORT/oauth/token")
+  [ -n "$u" ] && e+=(DICTATION_GPT_PROXY_URL="$u")
+  [ -n "$k" ] && e+=(DICTATION_GPT_PROXY_KEY_FILE="$k")
+  rc=0; out="$(env "${e[@]}" "$BIN" gpt-dictate "$@" 2>"$WORK/stderr")" || rc=$?
+}
+: > "$WORK/requests.jsonl"
+run_proxy "$PURL" "$WORK/proxy-key" transcribe "$audio"
+check '[ "$rc" = 0 ] && [ "$out" = "hello from the proxy" ]'          "the proxy's text, trimmed, exit 0"
+check '[ "$(wc -l < "$WORK/requests.jsonl" | tr -d " ")" = 1 ] && grep -q "\"path\":\"/proxy/transcribe\",\"bearerIsProxyKey\":true" "$WORK/requests.jsonl"' "one request, to the proxy, with the key file's key (trimmed) as the Bearer"
+check '! grep -q "chatgpt-account-id\|oauth/token\|backend-api" "$WORK/requests.jsonl"' "no account header, no refresh, nothing to ChatGPT"
+check 'grep -q "\"name\":\"audio.wav\"" "$WORK/requests.jsonl"'      "the same multipart file field"
+check '[ "$auth_sum" = "$(shasum "$WORK/codex-home/auth.json")" ] && [ ! -e "$WORK/codex-home/auth.json.lock" ]' "auth.json untouched and its lock never taken"
+check '! grep -q "proxy-key-0123456789abcdef" "$WORK/stderr"'         "the key is never printed"
+run_proxy "$PURL" "$WORK/proxy-key" status
+check '[ "$rc" = 0 ] && /usr/bin/jq -e ".proxy.mode == \"on\" and .proxy.key_ok == true and .proxy.polish == \"off\"" >/dev/null <<<"$out"' "status: proxy on, key readable, polish off (exit 0, no sign-in needed)"
+check '! grep -q "proxy-key-0123456789abcdef" <<<"$out"'              "status never shows the key"
+printf 'wrong-key\n' > "$WORK/wrong-key"; chmod 600 "$WORK/wrong-key"
+: > "$WORK/requests.jsonl"
+run_proxy "$PURL" "$WORK/wrong-key" transcribe "$audio"
+check '[ "$rc" = 1 ] && grep -q "transcription proxy http://127.0.0.1:$PORT/proxy/transcribe answered HTTP 401" "$WORK/stderr"' "a 401 is a plain error naming the proxy (exit 1, not a sign-in)"
+check '[ "$(wc -l < "$WORK/requests.jsonl" | tr -d " ")" = 1 ] && ! grep -q "wrong-key" "$WORK/stderr"' "one request, no refresh, no retry, the key not printed"
+chmod 644 "$WORK/proxy-key"
+: > "$WORK/requests.jsonl"
+run_proxy "$PURL" "$WORK/proxy-key" transcribe "$audio"
+check '[ "$rc" = 1 ] && grep -q "mode 0644" "$WORK/stderr" && [ ! -s "$WORK/requests.jsonl" ]' "a key file others may read is refused, nothing sent"
+chmod 600 "$WORK/proxy-key"
+run_proxy "$PURL" "" transcribe "$audio"
+check '[ "$rc" = 1 ] && grep -q "DICTATION_GPT_PROXY_KEY_FILE" "$WORK/stderr" && [ ! -s "$WORK/requests.jsonl" ]' "only the URL set: a configuration error, nothing sent (never ChatGPT)"
+run_proxy "" "$WORK/proxy-key" transcribe "$audio"
+check '[ "$rc" = 1 ] && grep -q "DICTATION_GPT_PROXY_URL" "$WORK/stderr" && [ ! -s "$WORK/requests.jsonl" ]' "only the key file set: a configuration error, nothing sent"
+run_proxy "$PURL" "" status
+check '[ "$rc" = 78 ] && /usr/bin/jq -e ".proxy.mode == \"misconfigured\"" >/dev/null <<<"$out"' "status: misconfigured, exit 78"
+check '[ "$auth_sum" = "$(shasum "$WORK/codex-home/auth.json")" ] && [ ! -e "$WORK/codex-home/auth.json.lock" ]' "auth.json still untouched"
+# The same through the settings folder's config.toml ([gpt_proxy], a relative key file under the folder).
+cp "$WORK/proxy-key" "$DICTATION_CONFIG_DIR/proxy-key"; chmod 600 "$DICTATION_CONFIG_DIR/proxy-key"
+[ -e "$DICTATION_CONFIG_DIR/config.toml" ] && cp "$DICTATION_CONFIG_DIR/config.toml" "$WORK/config.toml.saved"
+printf '[gpt_proxy]\nurl = "%s"\nkey_file = "proxy-key"\n' "$PURL" >> "$DICTATION_CONFIG_DIR/config.toml"
+: > "$WORK/requests.jsonl"
+run_proxy "" "" transcribe "$audio"
+check '[ "$rc" = 0 ] && [ "$out" = "hello from the proxy" ] && grep -q "\"bearerIsProxyKey\":true" "$WORK/requests.jsonl"' "config.toml [gpt_proxy] turns proxy mode on the same way"
+if [ -e "$WORK/config.toml.saved" ]; then mv "$WORK/config.toml.saved" "$DICTATION_CONFIG_DIR/config.toml"; else rm -f "$DICTATION_CONFIG_DIR/config.toml"; fi
+rm -f "$DICTATION_CONFIG_DIR/proxy-key"
+
 echo "=== sign-in through inkwire-core: browser (loopback with PKCE) by default, device code with --device ==="
 # The browser is a stand-in that approves at once: DICTATION_GPT_BROWSER runs it with the URL,
 # and it follows the fake's /oauth/authorize redirect to the core's listener on 127.0.0.1.

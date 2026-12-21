@@ -69,6 +69,12 @@
 //                                      line that matched in `not_in_flight`. Then how
 //                                      long until the pill's frame is gone (gone_ms) and the guard again (focus_kept)
 //
+//   click-cancel --owner P --rescue [--wait-gone MS] [--dry-run]
+//                                      item 684: the same click for a run refused after its dictation started (the
+//                                      throwaway lost the front, so its guard is not asked): only while the screen is
+//                                      unlocked, the control shows and the pill's window is topmost there; the pointer
+//                                      is put back; one attempt (validate-live's rescue_cancel retries, bounded)
+//
 //   the key-term panel runs (validate-live's panel-runs.sh):
 //   pill-free-point --owner P | --frame X,Y,W,H   the pill's free area (12 in from its left edge, its vertical middle)
 //   click-pill --owner P --pid T --title T [--dry-run]   a real click there (opens or closes the panel), only while the
@@ -876,12 +882,16 @@ case "cancel-point":
 
 case "click-cancel":
     guard let o = pid_t(need("--owner")) else { die("--owner wants a pid", 2) }
-    let pid = pidArg(), title = need("--title"), dry = flag("--dry-run")
+    // --rescue (item 684): a run refused after its dictation started (the throwaway lost the front) cancels that
+    // recording through the ×, so the throwaway's guard is not asked (that is what failed); the screen unlocked, the
+    // control showing and the pill's window topmost at the point still are. No --pid/--title, no --when-log.
+    let rescue = flag("--rescue")
+    let pid: pid_t = rescue ? 0 : pidArg(), title = rescue ? "" : need("--title"), dry = flag("--dry-run")
     let waitGone = Int(opt("--wait-gone") ?? "2000") ?? 2000
-    var out: [String: Any] = ["clicked": false, "how": "real-click", "dry_run": dry]
+    var out: [String: Any] = ["clicked": false, "how": "real-click", "dry_run": dry, "rescue": rescue]
     func finish(_ refused: String?, _ code: Int32) -> Never { out["refused"] = refused ?? NSNull(); jsonLine(out); exit(code) }
     // --when-log: the click as soon as the log line comes (a request in flight is answered in a second or two).
-    if let logPath = opt("--when-log") {
+    if let logPath = opt("--when-log"), !rescue {
         let from = UInt64(opt("--from") ?? "0") ?? 0, pattern = need("--pattern"), timeout = Double(opt("--timeout") ?? "10") ?? 10
         guard let re = try? NSRegularExpression(pattern: pattern) else { die("--pattern is not a regular expression", 2) }
         let until = Date().addingTimeInterval(timeout)
@@ -918,7 +928,11 @@ case "click-cancel":
             }
         }
     }
-    if let why = guardRefusal(pid: pid, title: title) { finish(why, 3) }
+    if rescue {
+        if screenLocked() { finish("the screen is locked", 3) }
+        let f = NSWorkspace.shared.frontmostApplication   // the app in front: its bundle id, else its name and pid
+        out["front_before"] = f.map { $0.bundleIdentifier ?? "\($0.localizedName ?? "?") (pid \($0.processIdentifier))" } ?? NSNull()
+    } else if let why = guardRefusal(pid: pid, title: title) { finish(why, 3) }
     if !dry, !CGPreflightPostEventAccess() { finish("no post-event access", 3) }
     // The log's length now and at the click: a line before it was written before the pill was read (or clicked), so the
     // caller tells a request that ended first (no × left to click, or a click after the end) from a pill without one.
@@ -957,6 +971,7 @@ case "click-cancel":
         else { usleep(20_000) }
     }
     out["gone_ms"] = gone ?? NSNull()
+    if rescue { out["front_pid_after"] = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0); finish(nil, 0) }
     let after = guardRefusal(pid: pid, title: title)
     out["front_pid_after"] = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
     out["focus_kept"] = after == nil
