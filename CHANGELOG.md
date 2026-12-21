@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.21.0](https://github.com/peaink/peaink/compare/v6.20.4...v6.21.0) - 2026-12-21
+
+### Added
+
+- proxy mode for the ChatGPT engine, a static key and no sign-in ([#40](https://github.com/peaink/peaink/pull/40))
+
 ## [6.20.4](https://github.com/peaink/peaink/compare/v6.20.3...v6.20.4) - 2026-12-16
 
 ### Fixed
