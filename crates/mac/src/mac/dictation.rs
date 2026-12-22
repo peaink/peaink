@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// A microphone refusal sooner than this after asking came with no question on screen (item 805: 0 s on the family Mac).
+const MIC_QUICK_REFUSAL: Duration = Duration::from_millis(1500);
 const CUE_START: &str = "Pop";
 const CUE_STOP: &str = "Bottle";
 const CUE_ERROR: &str = "Basso";
@@ -175,17 +177,33 @@ fn begin(side: Side) {
         "not-determined" => {
             with(|e| e.asking_mic = true);
             log("[gpt-dictate] asking macOS for the microphone (first use)");
+            let asked = Instant::now();
             sys::request_microphone(move |granted| {
                 with(|e| e.asking_mic = false);
                 log(&format!("[gpt-dictate] microphone {}", if granted { "granted" } else { "DENIED" }));
                 if granted {
                     toggle(side);
                 } else {
-                    fail_early(&format!("Microphone access was refused. System Settings > Privacy & Security > Microphone > {}", dictation_core::brand::identity::NAME), "microphone denied");
+                    // Item 805: an answer faster than anyone can click means macOS showed no question; the usual cause
+                    // is this program's own code signature, which the message then names in plain words.
+                    let quick = asked.elapsed() < MIC_QUICK_REFUSAL;
+                    let v = super::signature::known();
+                    let words = super::signature::refusal_words(v, quick, dictation_core::brand::identity::NAME);
+                    let line = match (v.and_then(|v| v.problem.as_ref()), quick) {
+                        (Some(_), _) => format!("microphone denied without a question: the code signature of {} does not hold", v.map(|v| v.path.as_str()).unwrap_or("this program")),
+                        (None, true) => format!("microphone denied without a question ({} ms after asking)", asked.elapsed().as_millis()),
+                        (None, false) => "microphone denied".to_string(),
+                    };
+                    fail_early(&words, &line);
                 }
             });
         }
-        _ => fail_early(&format!("Microphone access is off for {}. System Settings > Privacy & Security > Microphone", dictation_core::brand::identity::NAME), "microphone not authorized"),
+        _ => {
+            match super::signature::known().filter(|v| v.problem.is_some()) {
+                Some(v) => fail_early(v.problem.as_deref().unwrap_or_default(), &format!("microphone not authorized: the code signature of {} does not hold", v.path)),
+                None => fail_early(&format!("Microphone access is off for {}. System Settings > Privacy & Security > Microphone", dictation_core::brand::identity::NAME), "microphone not authorized"),
+            }
+        }
     }
 }
 

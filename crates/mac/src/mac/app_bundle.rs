@@ -683,6 +683,42 @@ fn handover_running() -> bool {
     }
 }
 
+/// The `DICTATION_*` variables a bare install's LaunchAgent plist sets (`EnvironmentVariables`), read through plutil.
+pub fn plist_env(plist: &Path) -> Result<Vec<(String, String)>, String> {
+    let r = run_process("/usr/bin/plutil", &["-convert", "json", "-o", "-", &plist.display().to_string()], None, Duration::from_secs(5), None);
+    if !r.ok() {
+        return Err(format!("could not read {}: {}", plist.display(), r.stderr_text()));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&r.stdout).map_err(|e| format!("could not read {}: {e}", plist.display()))?;
+    Ok(v.get("EnvironmentVariables").and_then(|e| e.as_object()).map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default())
+}
+
+/// Carries the bare install's settings into the settings folder before its agent is replaced (item 805): the app's
+/// agent starts from the bundle's own plist and never sees the bare plist's `DICTATION_*` variables, so a family Mac
+/// moving to the app lost its snippets and key terms (they lived in files those variables named) and its speech
+/// listener came back on. The variables become config.toml (`dictation config adopt`'s record, `[files]` pointing at
+/// the same files, `[orca_speech] port`) through dictation-core's `AdoptPlan::from_env`. The sign-in needs nothing:
+/// both installs keep it in the same state folder. `Err` (a variable it cannot carry, a file that is gone, a
+/// config.toml the person wrote) means the move must stop before the switch; nothing has been changed then.
+pub fn carry_bare_settings(plist: &Path, apply: bool) -> Result<String, String> {
+    if !plist.exists() {
+        return Ok(format!("no bare install plist at {}: nothing to carry", plist.display()));
+    }
+    let env = plist_env(plist)?;
+    let cfg = crate::config::get();
+    let Some(mut plan) = dictation_core::layers::AdoptPlan::from_env(&cfg.config_dir, &cfg.state_dir, &env)? else {
+        return Ok(format!("{} sets nothing of the app's: nothing to carry", plist.display()));
+    };
+    plan.from = plist.to_path_buf(); // adopt's record names where the settings came from
+    let now = dictation_core::time::rfc3339_utc(dictation_core::time::Clock::now_unix_ms(&dictation_core::time::SystemClock));
+    let r = dictation_core::layers::adopt(&plan, apply, &now);
+    let actions = r.actions.join("; ");
+    if !r.ok {
+        return Err(format!("the bare install's settings cannot be carried into {}: {} (nothing changed{})", cfg.config_dir.display(), r.refused.join("; "), if actions.is_empty() { String::new() } else { format!("; it would: {actions}") }));
+    }
+    Ok(format!("{} the bare install's settings from {} into {}: {actions}", if apply { "carried" } else { "would carry" }, plist.display(), cfg.config_dir.display()))
+}
+
 /// Move the dictation onto an agent of this version, make before break, and never leave the Mac with neither:
 /// 1. the agent is registered on the slot nobody holds (`handover_plan`) while whoever held the dictation keeps
 ///    running (the bare install, a 6.13.x agent, or this app's agent in the other slot, still running the old code
@@ -702,6 +738,13 @@ pub fn hand_over(budget: Duration) -> Result<String, String> {
     let [a, b] = agent_labels();
     let slots = [(a.clone(), job_of(&a)), (b.clone(), job_of(&b))];
     let (target, earlier) = handover_plan(&slots, &job_of(&bare_label()));
+    // From the bare install (its plist still in place): its settings first, or no switch at all (item 805).
+    if earlier == Earlier::Bare || (earlier == Earlier::None && legacy_plist().exists()) {
+        match carry_bare_settings(&legacy_plist(), true) {
+            Ok(m) => append_log(&format!("[app] {m}")),
+            Err(e) => return Err(say_log(format!("{e}; the bare install keeps running, nothing was switched"))),
+        }
+    }
     append_log(&format!("[app] handover to {}: {} keeps running until the agent is seen running", target_of(&target), earlier_name(&earlier)));
     let (pid, n) = match start_agent(&target, budget, started) {
         Ok(v) => v,
@@ -1065,6 +1108,51 @@ pub fn permissions_line() -> String {
     )
 }
 
+/// What the agent running as `pid` said about its own grants since it started, from its log (item 805: run over
+/// ssh or from a terminal, `app status` asks macOS about the calling process, which is not the agent: on a family Mac
+/// it said accessibility false while the agent's tap was armed). The start line (`pid=N host=…`), then the agent's
+/// `[app] bundle …` line (accessibility, microphone, automation as the agent saw them), the tap's verdict, the
+/// microphone's last answer and a broken signature. None when the log has no start of that pid.
+pub fn agent_state_from_log(log: &str, pid: i32) -> Option<serde_json::Value> {
+    let start = format!("pid={pid} host=");
+    let lines: Vec<&str> = log.lines().collect();
+    let from = lines.iter().rposition(|l| l.contains(&start))?;
+    let mut o = serde_json::json!({"pid": pid, "started": lines[from].get(..19).unwrap_or("")});
+    let field = |l: &str, k: &str| l.split_whitespace().find_map(|w| w.strip_prefix(k)).map(str::to_string);
+    for l in &lines[from + 1..] {
+        if l.contains("=== inkwire starting ===") {
+            break; // a later start of another process: what follows is not this agent's
+        }
+        if l.contains("[app] bundle ") && o.get("accessibility").is_none() {
+            for k in ["accessibility", "microphone", "automation"] {
+                if let Some(v) = field(l, &format!("{k}=")) {
+                    o[k] = v.into();
+                }
+            }
+        } else if l.contains("[firewall] armed") {
+            o["tap"] = "armed".into();
+        } else if l.contains("[firewall] not creating a tap") || l.contains("Accessibility permission required") {
+            o["tap"] = "refused: no Accessibility".into();
+        } else if let Some(i) = l.find("[gpt-dictate] microphone ") {
+            o["microphone_last_answer"] = l[i + "[gpt-dictate] ".len()..].to_string().into();
+        } else if let Some(i) = l.find("[signature] ") {
+            o["code_signature"] = l[i + "[signature] ".len()..].trim_matches(|c| c == '*' || c == ' ').to_string().into();
+        }
+    }
+    Some(o)
+}
+
+/// The agent's state from the end of the log (the last 4 MB).
+fn agent_reported(pid: Option<i32>) -> Option<serde_json::Value> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(log_file()).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(4 << 20))).ok()?;
+    let mut b = Vec::new();
+    f.read_to_end(&mut b).ok()?;
+    agent_state_from_log(&String::from_utf8_lossy(&b), pid?)
+}
+
 /// `app status --json`. `agent_label`, `agent_pid` and `agent_slots` are what a tool reads to find the agent that
 /// serves, so a slot added here needs no label list in any tool: `agent_label` is the serving slot (`serving_label`),
 /// null when neither slot is loaded; `agent_pid` its process, null when it is not running; `agent_slots` both labels.
@@ -1081,6 +1169,8 @@ fn report_json() -> serde_json::Value {
         "accessibility": super::sys::ax_trusted(),
         "microphone": super::sys::microphone_status(),
         "automation": automation_status(false),
+        "permissions_of": "the calling process (over ssh or from a terminal that is not the agent: TCC answers for the process asking); the agent's own are agent_reported",
+        "agent_reported": agent_reported(serving.as_deref().and_then(pid_of)),
     })
 }
 
@@ -1269,7 +1359,7 @@ pub fn setup() -> i32 {
     0
 }
 
-const USAGE: &str = "usage: dictation app status [--json] | register [--budget-seconds N] | unregister | register-now | register-slot:LABEL | unregister-slot:LABEL | unregister-retired | restart [--wait-seconds N] | rollback";
+const USAGE: &str = "usage: dictation app status [--json] | register [--budget-seconds N] | unregister | register-now | register-slot:LABEL | unregister-slot:LABEL | unregister-retired | restart [--wait-seconds N] | rollback | carry [--plist FILE] (--dry-run | --apply)";
 
 /// `dictation app <verb>`: the setup's steps from a shell (Homebrew's postflight runs `restart`).
 pub fn cli(args: &[String]) -> i32 {
@@ -1283,14 +1373,40 @@ pub fn cli(args: &[String]) -> i32 {
             1
         }
     };
-    if bundle_root().is_none() && args.first().map(String::as_str) != Some("status") {
+    if bundle_root().is_none() && !matches!(args.first().map(String::as_str), Some("status" | "carry")) {
         eprintln!("dictation app: this binary is not inside an app bundle");
         return 2;
     }
     match args.first().map(String::as_str) {
         Some("status") if args.len() == 1 => {
-            println!("{}", permissions_line());
+            println!("{}   (these grants are the calling process's)", permissions_line());
+            let pid = serving_label().as_deref().and_then(pid_of);
+            match agent_reported(pid) {
+                Some(a) => println!("[app] the running agent (pid {}), from its own log since {}: tap={} accessibility={} microphone={}{}", a["pid"], a["started"].as_str().unwrap_or("?"),
+                    a["tap"].as_str().unwrap_or("not logged"), a["accessibility"].as_str().unwrap_or("not logged"), a["microphone"].as_str().unwrap_or("not logged"),
+                    a["code_signature"].as_str().map(|c| format!(" signature: {c}")).unwrap_or_default()),
+                None => println!("[app] the running agent: {}", pid.map(|p| format!("pid {p}, no start of it in {}", log_file().display())).unwrap_or_else(|| "none running".into())),
+            }
             0
+        }
+        // The bare install's settings into the settings folder (what a handover does first; item 805).
+        Some("carry") => {
+            let rest = &args[1..];
+            let plist = rest.iter().position(|a| a == "--plist").and_then(|i| rest.get(i + 1)).map(PathBuf::from).unwrap_or_else(legacy_plist);
+            let (dry, apply) = (rest.iter().any(|a| a == "--dry-run"), rest.iter().any(|a| a == "--apply"));
+            if dry == apply {
+                return super::usage(USAGE);
+            }
+            match carry_bare_settings(&plist, apply) {
+                Ok(m) => {
+                    println!("{m}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("dictation app carry: {e}");
+                    2
+                }
+            }
         }
         Some("status") if args.len() == 2 && args[1] == "--json" => {
             println!("{}", report_json());
@@ -1460,5 +1576,22 @@ mod tests {
         assert_eq!(retired_agent_plist_name(), format!("{}.plist", identity::RDNS));
         // retired_plist() itself names the live LaunchAgents folder, which the test tripwire refuses.
         assert_eq!(retired_of(Path::new("/x/LaunchAgents/a.plist")), PathBuf::from("/x/LaunchAgents/a.plist.retired-by-app"));
+    }
+
+    #[test]
+    fn the_agents_own_state_comes_from_its_log() {
+        let log = "2026-12-21 16:00:00  === inkwire starting ===\n2026-12-21 16:00:00  pid=41 host=a shell=rust\n2026-12-21 16:00:00  [firewall] not creating a tap: accessibility=false\n\
+2026-12-21 16:57:00  === inkwire starting ===\n2026-12-21 16:57:00  version=6.21.0\n2026-12-21 16:57:00  pid=962 host=a shell=rust\n\
+2026-12-21 16:57:00  [app] bundle /Applications/X.app agent=enabled accessibility=granted microphone=not-determined automation=granted\n\
+2026-12-21 16:57:01  [firewall] armed at HID point, head of chain\n2026-12-21 16:57:06  [gpt-dictate] microphone DENIED\n";
+        let a = agent_state_from_log(log, 962).expect("pid 962 started");
+        assert_eq!(a["started"], "2026-12-21 16:57:00");
+        assert_eq!(a["accessibility"], "granted");
+        assert_eq!(a["tap"], "armed");
+        assert_eq!(a["microphone"], "not-determined");
+        assert_eq!(a["microphone_last_answer"], "microphone DENIED");
+        // The earlier process's refusal is not this one's, and a pid with no start is None.
+        assert_eq!(agent_state_from_log(log, 41).unwrap()["tap"], "refused: no Accessibility");
+        assert!(agent_state_from_log(log, 7).is_none());
     }
 }

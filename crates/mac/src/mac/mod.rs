@@ -38,6 +38,7 @@ mod self_test;
 mod snippets_cli;
 mod snippets_live;
 mod secure_input;
+mod signature;
 mod sys;
 mod tap;
 mod tray;
@@ -213,7 +214,9 @@ fn gpt_dictate(args: &[String]) -> i32 {
         Some("status") => {
             let s = gpt::summary();
             let (mode, src) = crate::modes::GPT_DICTATE.read();
-            let v = gpt::status_json(&s, mode.word(), &src, sys::microphone_status());
+            let mut v = gpt::status_json(&s, mode.word(), &src, sys::microphone_status());
+            // Item 805: a program whose signature does not hold is refused the microphone without a question.
+            v["code_signature"] = signature::status_json(signature::check());
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             // Proxy mode needs no sign-in: 0 when its key reads, 78 (configuration) when it is half set or the key does not.
             match gpt::proxy().ready() {

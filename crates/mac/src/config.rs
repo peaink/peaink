@@ -84,8 +84,46 @@ impl Config {
 /// `[gpt_proxy]`, the transcription proxy (dictation-core's `chatgpt::proxy`).
 pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known {
     scalars: &[],
-    tables: &[("delivery", &["sway_host", "windows_target", "windows_queue"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS), (dictation_core::chatgpt::proxy::TABLE, dictation_core::chatgpt::proxy::FIELDS)],
+    tables: &[("delivery", &["sway_host", "windows_target", "windows_queue"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS), (dictation_core::chatgpt::proxy::TABLE, dictation_core::chatgpt::proxy::FIELDS), (dictation_core::layers::ORCA_SPEECH_TABLE, &["port"])],
 };
+
+/// The speech endpoint's port: `DICTATION_ORCA_SPEECH_PORT`, else config.toml's `[orca_speech] port` (an integer or a
+/// string; 0 is off; item 805: an app's agent never sees a bare install's plist, so the off switch lives here), else
+/// the default. `Err` names a value that is not a port (the daemon then stays off rather than guess).
+pub fn orca_speech_port() -> Result<Option<u16>, String> {
+    if dictation_core::env::var_os("DICTATION_ORCA_SPEECH_PORT").is_some() {
+        return Ok(dictation_core::speech_server::port());
+    }
+    let f = folder();
+    port_setting(f.extra.get(dictation_core::layers::ORCA_SPEECH_TABLE).and_then(|t| t.get("port")))
+}
+
+/// `[orca_speech] port`'s value read: absent is the default port, 0 off.
+fn port_setting(v: Option<&toml::Value>) -> Result<Option<u16>, String> {
+    let Some(v) = v else { return Ok(Some(dictation_core::speech_server::DEFAULT_PORT)) };
+    let n = v.as_integer().or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()));
+    match n.and_then(|n| u16::try_from(n).ok()) {
+        Some(0) => Ok(None),
+        Some(p) => Ok(Some(p)),
+        None => Err(format!("[orca_speech] port = {v} is not a port number (0 to 65535)")),
+    }
+}
+
+#[cfg(test)]
+mod orca_speech_port_tests {
+    use super::port_setting;
+
+    #[test]
+    fn the_port_setting_reads_integers_and_strings_and_zero_is_off() {
+        let v = |t: &str| toml::from_str::<toml::Table>(&format!("port = {t}")).unwrap()["port"].clone();
+        assert_eq!(port_setting(None), Ok(Some(dictation_core::speech_server::DEFAULT_PORT)));
+        assert_eq!(port_setting(Some(&v("0"))), Ok(None));
+        assert_eq!(port_setting(Some(&v("\"0\""))), Ok(None), "adopt writes it as a string");
+        assert_eq!(port_setting(Some(&v("47700"))), Ok(Some(47700)));
+        assert!(port_setting(Some(&v("70000"))).is_err());
+        assert!(port_setting(Some(&v("\"off\""))).is_err());
+    }
+}
 
 /// The Windows receiver's queue folder, the same default as the Windows binary's (config.rs there).
 pub const WINDOWS_QUEUE_DEFAULT: &str = "C:/ProgramData/dictation/queue";

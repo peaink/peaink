@@ -56,7 +56,7 @@ impl Host for MacHost {
         format!("{} transcribe", gpt::cli())
     }
     fn usage_note(&self) -> String {
-        format!("\nThe daemon runs the same listener on DICTATION_ORCA_SPEECH_PORT (default {}; 0 = off).", server::DEFAULT_PORT)
+        format!("\nThe daemon runs the same listener on DICTATION_ORCA_SPEECH_PORT, else config.toml [orca_speech] port (default {}; 0 = off).", server::DEFAULT_PORT)
     }
 }
 
@@ -66,7 +66,11 @@ pub fn start_in_daemon() {
     if super::cues::scratch() && dictation_core::env::var_os("DICTATION_ORCA_SPEECH_PORT").is_none() {
         return log("[orca-speech] off in a scratch copy (the live bridge holds the default port; set DICTATION_ORCA_SPEECH_PORT)");
     }
-    let Some(p) = server::port() else { return log("[orca-speech] off (DICTATION_ORCA_SPEECH_PORT=0)") };
+    let p = match crate::config::orca_speech_port() {
+        Ok(Some(p)) => p,
+        Ok(None) => return log("[orca-speech] off (DICTATION_ORCA_SPEECH_PORT=0 or config.toml [orca_speech] port = 0)"),
+        Err(e) => return log(&format!("[orca-speech] *** off: {e} ***")),
+    };
     let Some(k) = server::key(&HOST, true) else { return log(&format!("[orca-speech] *** cannot read or create {}; not listening", HOST.key_file().display())) };
     server::start(&HOST, p, k, false);
 }

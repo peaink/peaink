@@ -58,6 +58,12 @@ devices = true   # the device profiles' catalog (devices.toml turns a profile of
 # windows_target = "alex@example.com"      # ssh target of the Windows typing receiver (TigerVNC in front)
 # windows_queue = "C:/Queue"               # its queue folder; default: the Windows receiver's own
 
+# The Mac only: the local speech endpoint (Orca IDE's microphone), on 127.0.0.1 and answering only a
+# request with its key (the state folder's orca-speech-key, readable by you only). Default port 47622;
+# 0 turns it off. DICTATION_ORCA_SPEECH_PORT, when set, replaces this.
+# [orca_speech]
+# port = 0
+
 # Linux only: the seat's names. Nothing is set by default (the command and folders are `dictation`,
 # and the pill's guide item is hidden).
 # [seat]
