@@ -1186,6 +1186,10 @@ pub struct AdoptRecord {
 pub const ADOPT_RECORD: &str = crate::folders::ADOPT_RECORD;
 
 /// The files `adopt` takes from a folder: name there → `[files]` key.
+/// config.toml's table for the speech endpoint the Mac serves (`[orca_speech] port`; 0 is off), the persistent
+/// form of `DICTATION_ORCA_SPEECH_PORT` (item 805: a bare install turned it off in its plist).
+pub const ORCA_SPEECH_TABLE: &str = "orca_speech";
+
 pub const ADOPT_FILES: [(&str, &str); 5] = [
     ("snippets.toml", "snippets"),
     ("custom-spelling.toml", "custom_spelling"),
@@ -1249,6 +1253,59 @@ impl AdoptPlan {
             }
         }
         s
+    }
+
+    /// The plan that carries a bare install's LaunchAgent environment into the settings folder (item 805, 2026-12-22):
+    /// an app bundle's agent is started from the bundle's own plist and never sees the `DICTATION_*` variables the
+    /// bare install's plist set, so a family Mac moving to the app lost its snippets, key terms and the speech
+    /// listener's off switch. Each variable becomes what the settings folder says for it: a customization's file a
+    /// `[files]` entry (pointed at, never copied; the built-in entries off, as an environment override's whole list
+    /// had them), the hotkeys file the folder's hotkeys.toml when it has none, `DICTATION_ORCA_SPEECH_PORT`
+    /// `[orca_speech] port`. Any era's name is read (`VANSPEAK_`, `INKWIRE_`); variables without one of the prefixes
+    /// (PATH) are not the app's and are skipped. `Ok(None)`: nothing to carry. `Err`: a variable this cannot carry,
+    /// named, so the move stops before the switch instead of dropping it.
+    pub fn from_env(dir: &Path, state: &Path, env: &[(String, String)]) -> Result<Option<AdoptPlan>, String> {
+        let mut plan = AdoptPlan { dir: dir.to_path_buf(), state: state.to_path_buf(), copy: false, from: PathBuf::new(), files: Vec::new(), hotkeys: None, builtin_off: Vec::new(), extra: Vec::new() };
+        let mut unknown = Vec::new();
+        for (name, value) in env {
+            let Some(rest) = crate::env::PREFIXES.iter().find_map(|p| name.strip_prefix(p)) else { continue };
+            let file = |key: &str| (key.to_string(), PathBuf::from(value));
+            match rest {
+                "SNIPPETS_FILE" => plan.files.push(file("snippets")),
+                "CUSTOM_SPELLING_FILE" => plan.files.push(file("custom_spelling")),
+                "POLISH_FILE" => plan.files.push(file("polish")),
+                "KEYTERMS_FILE" => plan.files.push(file("keyterms")),
+                "KEYTERMS_COMMON_FILE" => plan.files.push(file("keyterms_common")),
+                "KEYTERMS_CONTACTS_FILE" => plan.files.push(file("keyterms_contacts")),
+                "DEVICES_FILE" => plan.files.push(file("devices")),
+                "HOTKEYS_FILE" => plan.hotkeys = Some(PathBuf::from(value)),
+                "ORCA_SPEECH_PORT" => {
+                    if value.trim().parse::<u16>().is_err() {
+                        unknown.push(format!("{name}={value} (not a port number)"));
+                    }
+                    plan.extra.push((ORCA_SPEECH_TABLE.to_string(), "port".to_string(), value.trim().to_string()));
+                }
+                _ => unknown.push(name.clone()),
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(format!("the bare install's LaunchAgent sets {}, which the app cannot carry into its settings folder", unknown.join(", ")));
+        }
+        // Newest era wins when two names of one variable are set, as at run time: keep the last of each key.
+        let mut seen = BTreeSet::new();
+        plan.files.reverse();
+        plan.files.retain(|(k, _)| seen.insert(k.clone()));
+        plan.files.reverse();
+        if let Some((n, p)) = plan.files.iter().find(|(_, p)| !p.is_file()) {
+            return Err(format!("the bare install's LaunchAgent names {} for {n}, which is not a file", p.display()));
+        }
+        if plan.files.is_empty() && plan.hotkeys.is_none() && plan.extra.is_empty() {
+            return Ok(None);
+        }
+        if !plan.files.is_empty() {
+            plan.builtin_off = Kind::ALL.into_iter().filter(|k| *k != Kind::Devices).collect();
+        }
+        Ok(Some(plan))
     }
 
     /// `table.key=value` (an adopt `--set`), checked: both names plain words.
@@ -1733,5 +1790,46 @@ mod tests {
         assert!(dir.join("snippets.toml").exists() && !dir.join("polish.toml").exists(), "{r:?}");
         assert_eq!(r.refused.len(), 1);
         let _ = (std::fs::remove_dir_all(&from), std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_bare_plists_environment_is_carried_into_the_settings_folder() {
+        let d = std::env::temp_dir().join(format!("carry-{}", std::process::id()));
+        let (dir, state, data) = (d.join("cfg"), d.join("state"), d.join("data"));
+        std::fs::create_dir_all(&data).unwrap();
+        for f in ["s.toml", "k.toml", "kc.toml", "h.toml"] {
+            std::fs::write(data.join(f), "schema = 1\n").unwrap();
+        }
+        let e = |pairs: &[(&str, String)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<Vec<_>>();
+        let p = |f: &str| data.join(f).display().to_string();
+        // A family Mac's plist: PATH skipped, the files pointed at, the hotkeys seeded, the listener off.
+        let env = e(&[("PATH", "/opt/homebrew/bin:/usr/bin".into()), ("DICTATION_SNIPPETS_FILE", p("s.toml")), ("DICTATION_KEYTERMS_FILE", p("k.toml")),
+            ("INKWIRE_KEYTERMS_COMMON_FILE", p("kc.toml")), ("DICTATION_HOTKEYS_FILE", p("h.toml")), ("DICTATION_ORCA_SPEECH_PORT", "0".into())]);
+        let plan = AdoptPlan::from_env(&dir, &state, &env).unwrap().expect("something to carry");
+        assert_eq!(plan.files, vec![("snippets".into(), data.join("s.toml")), ("keyterms".into(), data.join("k.toml")), ("keyterms_common".into(), data.join("kc.toml"))]);
+        assert_eq!(plan.hotkeys, Some(data.join("h.toml")));
+        assert!(!plan.copy && plan.builtin_off.contains(&Kind::Snippets) && !plan.builtin_off.contains(&Kind::Devices), "the whole list, as the override had it");
+        let text = plan.config_text();
+        assert!(text.contains("[orca_speech]\nport = \"0\""), "{text}");
+        let r = adopt(&plan, true, "2026-12-22T00:00:00Z");
+        assert!(r.ok, "{r:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("hotkeys.toml")).unwrap(), "schema = 1\n", "hotkeys seeded");
+        let cfg = FolderConfig::load_for(&dir, Known { scalars: &[], tables: &[(ORCA_SPEECH_TABLE, &["port"])] }, "box").unwrap();
+        assert_eq!(cfg.file("snippets", &dir, &d), Some(data.join("s.toml")));
+        assert_eq!(cfg.extra[ORCA_SPEECH_TABLE]["port"].as_str(), Some("0"));
+        // Run again (the setup opened twice): unchanged.
+        assert!(adopt(&AdoptPlan::from_env(&dir, &state, &env).unwrap().unwrap(), true, "2026-12-22T00:01:00Z").ok);
+        // A config.toml the person wrote is never overwritten: the move must stop.
+        std::fs::write(dir.join("config.toml"), "version = 1\n[pill]\nplacement = \"tray\"\n").unwrap();
+        assert!(!adopt(&AdoptPlan::from_env(&dir, &state, &env).unwrap().unwrap(), true, "2026-12-22T00:02:00Z").ok);
+        // Nothing of the app's: nothing to carry.
+        assert_eq!(AdoptPlan::from_env(&dir, &state, &e(&[("PATH", "/usr/bin".into())])).unwrap(), None);
+        // A variable it cannot carry, or a file that is not there, stops it, named.
+        let err = AdoptPlan::from_env(&dir, &state, &e(&[("DICTATION_SWAY_HOST", "h".into())])).unwrap_err();
+        assert!(err.contains("DICTATION_SWAY_HOST"), "{err}");
+        let err = AdoptPlan::from_env(&dir, &state, &e(&[("DICTATION_POLISH_FILE", p("missing.toml"))])).unwrap_err();
+        assert!(err.contains("missing.toml") && err.contains("not a file"), "{err}");
+        assert!(AdoptPlan::from_env(&dir, &state, &e(&[("DICTATION_ORCA_SPEECH_PORT", "off".into())])).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

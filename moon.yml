@@ -417,6 +417,14 @@ tasks:
     deps: ['~:build']
     options:
       cache: false
+  # A bare install's settings carried into the settings folder before the app replaces it (item 805): the shipped
+  # binary's `app carry` on a plist like a bare install's; the app then reads byte for byte what the bare install read,
+  # keeps the speech listener's off switch, and stops (nothing written) on what it cannot carry.
+  test-app-carry:
+    script: 'bash tool/test-app-carry.sh'
+    deps: ['~:build']
+    options:
+      cache: false
 
   test-env-alias:
     script: 'bash tool/lib/test-env.sh && bun test tool/lib/env.test.ts'
@@ -467,6 +475,7 @@ tasks:
       - '~:release-check'
       - '~:privacy-test'
       - '~:test-app-bundle'
+      - '~:test-app-carry'
       - '~:test-pointer-grammar'
       - '~:compile-tools'
       - '~:test-snippets-reconcile'

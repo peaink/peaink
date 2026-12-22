@@ -313,6 +313,8 @@ pub fn run() -> i32 {
     if super::app_bundle::is_agent() {
         log(&super::app_bundle::permissions_line());
     }
+    // Off the main thread (codesign in a child process): a signature that does not hold costs the microphone (item 805).
+    super::signature::check_at_start();
     let cfg = crate::config::get();
     // The app's own files out of the settings folder (2026-12-02), after the rename's migration above.
     let moved = dictation_core::folders::move_state(&cfg.config_dir, &cfg.state_dir, &crate::config::STATE_FILES, true, false);
