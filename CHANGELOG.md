@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.22.0](https://github.com/peaink/peaink/compare/v6.21.1...v6.22.0) - 2026-12-22
+
+### Added
+
+- *(dictation)* read and write only the app's own names ([#44](https://github.com/peaink/peaink/pull/44))
+
 ## [6.21.1](https://github.com/peaink/peaink/compare/v6.21.0...v6.21.1) - 2026-12-22
 
 ### Fixed
