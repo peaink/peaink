@@ -568,9 +568,8 @@ pub fn run(args: &[String]) -> i32 {
         skips.push("gpt-dictate is not live".into());
     }
     let resident = |name: &str| super::proc::processes(name).iter().any(|p| p.pid != sys::getpid());
-    // The installed bridge is `inkwire` until rename PR 6; a scratch copy is the Cargo build,
-    // `dictation-mac` since PR 5 (`inkwire-mac` before).
-    if !resident("inkwire") && !(scratch_hook() && (resident("dictation-mac") || resident("inkwire-mac"))) {
+    // The installed bridge is `dictation`; a scratch copy is the Cargo build, `dictation-mac`.
+    if !resident(dictation_core::brand::identity::NAME) && !(scratch_hook() && resident("dictation-mac")) {
         skips.push("the resident bridge is not running".into());
     }
     // The input-override form: the resident records from the loopback by itself.

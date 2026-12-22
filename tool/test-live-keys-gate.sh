@@ -30,10 +30,9 @@ fail() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; }
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/inkwire-lkg.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-# The variables this test depends on, under every era's name, cleared before anything sources env.sh: a caller's exported
-# INKWIRE_TEST_SCREEN_LOCKED=1 (or VANSPEAK_ or DICTATION_) turned every skip-path run into "live keys off" until 2026-11-30.
-# env.sh copies an exported old name into the new one, so unsetting only one name never reached the suite.
-for v in TEST_SCREEN_LOCKED TEST_LIVE_KEYS TEST_IDLE_MIN IDLE_STATE LIVE_KEYS_LOCK; do unset "DICTATION_$v" "VANSPEAK_$v" "INKWIRE_$v"; done
+# The variables this test depends on, cleared first: a caller's exported DICTATION_TEST_SCREEN_LOCKED=1 turned every
+# skip-path run into "live keys off" until 2026-11-30.
+for v in TEST_SCREEN_LOCKED TEST_LIVE_KEYS TEST_IDLE_MIN IDLE_STATE LIVE_KEYS_LOCK; do unset "DICTATION_$v"; done
 export DICTATION_IDLE_STATE="$WORK/idle-state"
 export DICTATION_LIVE_KEYS_LOCK="$WORK/live-keys.lock"   # never the Mac's real lock
 # shellcheck source=lib/live-keys-gate.sh
@@ -144,7 +143,7 @@ echo "=== test-hotkeys.sh's skip path (posts nothing) ==="
 . "$ROOT/tool/lib/inkwire-bin.sh"
 . "$ROOT/tool/lib/test-scratch.sh" # the binary writes only into this run's scratch folders, never the live bridge's
 if inkwire_bin_resolve "$ROOT"; then
-  run_suite() { env -u DICTATION_TEST_SCREEN_LOCKED -u VANSPEAK_TEST_SCREEN_LOCKED -u INKWIRE_TEST_SCREEN_LOCKED -u DICTATION_TEST_LIVE_KEYS -u VANSPEAK_TEST_LIVE_KEYS -u INKWIRE_TEST_LIVE_KEYS DICTATION_IDLE_STATE="$WORK/suite-idle" "$@" bash "$ROOT/tool/test-hotkeys.sh" > "$WORK/suite.out" 2>&1; }
+  run_suite() { env -u DICTATION_TEST_SCREEN_LOCKED -u DICTATION_TEST_LIVE_KEYS DICTATION_IDLE_STATE="$WORK/suite-idle" "$@" bash "$ROOT/tool/test-hotkeys.sh" > "$WORK/suite.out" 2>&1; }
   rc=0; run_suite DICTATION_TEST_IDLE_MIN=99999999 || rc=$?
   # While this Mac's screen is really locked (a gate run at night), the suite skips for that reason first; it is the
   # same skip path, so either reason passes (found 2026-12-08: the check failed every locked-screen gate run).

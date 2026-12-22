@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, HashMap};
 pub const SCHEMA: i64 = 1;
 
 /// The Mac's CustomSpellingSource.defaultPreamble, byte for byte.
-pub const DEFAULT_PREAMBLE: &str = "# custom-spelling.toml -- phrases a speech engine mishears, and what to write instead.\n# SSoT for the inkwire bridge's custom spelling table (CustomSpelling.swift),\n# applied to every ChatGPT dictation. Edit in Snippets.app (Custom spelling view) or by\n# hand; `dictation custom-spelling lint` checks it. Matching is case-insensitive, whole\n# words, one pass, longest phrase first. Spoke:\n# ../chatgpt-dictation-double-tap-left-option-transcribed-by-chatgpt-backend-api-transcribe/CLAUDE.md\n\nschema = 1\n";
+pub const DEFAULT_PREAMBLE: &str = "# custom-spelling.toml -- phrases a speech engine mishears, and what to write instead.\n# Applied to every dictation. Edit it in the Snippets app (Custom spelling view) or by\n# hand; `dictation custom-spelling lint` checks it. Matching is case-insensitive, whole\n# words, one pass, longest phrase first.\n\nschema = 1\n";
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Term {

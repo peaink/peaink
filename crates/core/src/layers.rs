@@ -1217,6 +1217,13 @@ pub struct AdoptPlan {
     pub extra: Vec<(String, String, String)>,
 }
 
+/// The prefixes a bare install's LaunchAgent variables may carry when [`AdoptPlan::from_env`] reads them, newest first:
+/// the neutral one, then the earlier names'. The app reads only the neutral one at run time (`env`); the older two
+/// stay here alone so that a bare install's plist written before the names changed can still be carried into the
+/// settings folder once (`dictation app carry`). They go, and this becomes `[crate::env::PREFIX]`, once no such plist
+/// is left to carry.
+pub const CARRY_PREFIXES: [&str; 3] = [crate::env::PREFIX, "VANSPEAK_", "INKWIRE_"];
+
 impl AdoptPlan {
     /// `from` (a folder holding the customizations by their usual names) and `hotkeys` (a file),
     /// for the settings folder `dir`. Every kind's built-in entries go off but the device catalog's
@@ -1261,14 +1268,14 @@ impl AdoptPlan {
     /// listener's off switch. Each variable becomes what the settings folder says for it: a customization's file a
     /// `[files]` entry (pointed at, never copied; the built-in entries off, as an environment override's whole list
     /// had them), the hotkeys file the folder's hotkeys.toml when it has none, `DICTATION_ORCA_SPEECH_PORT`
-    /// `[orca_speech] port`. Any era's name is read (`VANSPEAK_`, `INKWIRE_`); variables without one of the prefixes
+    /// `[orca_speech] port`. Any era's name is read ([`CARRY_PREFIXES`]); variables without one of the prefixes
     /// (PATH) are not the app's and are skipped. `Ok(None)`: nothing to carry. `Err`: a variable this cannot carry,
     /// named, so the move stops before the switch instead of dropping it.
     pub fn from_env(dir: &Path, state: &Path, env: &[(String, String)]) -> Result<Option<AdoptPlan>, String> {
         let mut plan = AdoptPlan { dir: dir.to_path_buf(), state: state.to_path_buf(), copy: false, from: PathBuf::new(), files: Vec::new(), hotkeys: None, builtin_off: Vec::new(), extra: Vec::new() };
         let mut unknown = Vec::new();
         for (name, value) in env {
-            let Some(rest) = crate::env::PREFIXES.iter().find_map(|p| name.strip_prefix(p)) else { continue };
+            let Some(rest) = CARRY_PREFIXES.iter().find_map(|p| name.strip_prefix(p)) else { continue };
             let file = |key: &str| (key.to_string(), PathBuf::from(value));
             match rest {
                 "SNIPPETS_FILE" => plan.files.push(file("snippets")),

@@ -9,7 +9,6 @@
 # Needs: Xvfb xfwm4 pipewire wireplumber pw-cli pw-play xclip dbus-daemon, testkit at $KIT,
 # writable /dev/uinput (the caller makes it so in the scratch machine).
 # SHELL-SAFETY-OK: helpers sourced by the test scripts; each step checks its own result.
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/../../tool/lib/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names (tool/lib/env.sh)
 
 KIT=${KIT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/target/${DICTATION_PROFILE:-fast}/examples/testkit}
 PORT=${PORT:-47999}

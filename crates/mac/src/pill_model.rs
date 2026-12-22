@@ -491,7 +491,7 @@ pub fn write_trace(dir: &Path, id: &str, ticks: &[(f32, f32)]) {
     }
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let mut out = String::from("# inkwire meter trace v1: one line per 20 Hz tick, averagePower<TAB>peakPower in dB; levels only, no audio\n");
+    let mut out = String::from(concat!("# ", dictation_core::identity_name!(), " meter trace v1: one line per 20 Hz tick, averagePower<TAB>peakPower in dB; levels only, no audio\n"));
     for (a, p) in ticks {
         out += &format!("{a:.1}\t{p:.1}\n");
     }

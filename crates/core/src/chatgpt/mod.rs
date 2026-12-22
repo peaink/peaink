@@ -279,7 +279,7 @@ impl ChatGpt<'_> {
 
 impl Transcriber for ChatGpt<'_> {
     fn transcribe(&self, upload: &Upload) -> Result<String, Error> {
-        let boundary = format!("inkwire-{:x}{:x}", self.clock.now_unix_ms(), std::process::id());
+        let boundary = format!(concat!(crate::identity_name!(), "-{:x}{:x}"), self.clock.now_unix_ms(), std::process::id());
         let (name, mime) = upload_type(upload.file);
         let (header, trailer) = multipart_parts(&boundary, &name, mime);
         if let Some(target) = self.endpoints.proxy.target() {

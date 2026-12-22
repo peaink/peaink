@@ -52,7 +52,7 @@ check '[ "$lkg" = "/H/.cache/dictation-harness/validate-live.idle-state|/H/.cach
 
 echo "=== 4. test-scratch.sh ==="
 vars=(DICTATION_CONFIG_DIR DICTATION_STATE_DIR DICTATION_LOCAL_STATE_DIR DICTATION_GPT_RECORDINGS_DIR DICTATION_GPT_DICTATION_LOG DICTATION_LOG_PATH)
-unset_all=(); for v in "${vars[@]}" DICTATION_TEST_NO_LIVE_DIRS; do unset_all+=(-u "$v" -u "VANSPEAK_${v#DICTATION_}" -u "INKWIRE_${v#DICTATION_}"); done
+unset_all=(); for v in "${vars[@]}" DICTATION_TEST_NO_LIVE_DIRS; do unset_all+=(-u "$v"); done
 got="$(env "${unset_all[@]}" TMPDIR="$WORK" bash -c '. "$1"; for v in "${@:2}"; do printf "%s=%s\n" "$v" "${!v}"; done; echo "S=$DICTATION_TEST_SCRATCH"; echo "T=$DICTATION_TEST_NO_LIVE_DIRS"' _ "$ROOT/tool/lib/test-scratch.sh" "${vars[@]}")"
 S="$(sed -n 's/^S=//p' <<<"$got")"
 check '[ -d "$S" ] && [[ "$S" == "$WORK/dictation-test-scratch."* ]]' "one scratch folder per run, in TMPDIR"

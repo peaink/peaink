@@ -1249,7 +1249,7 @@ pub fn write(doc: &EditorDocument, path: &str) -> WriteResult {
             ..Default::default()
         };
     }
-    let tmp = format!("{path}.inkwire-write.{}", std::process::id());
+    let tmp = format!("{path}.{}-write.{}", dictation_core::brand::identity::NAME, std::process::id());
     if let Err(e) =
         std::fs::write(&tmp, rendered.as_bytes()).and_then(|_| std::fs::rename(&tmp, path))
     {

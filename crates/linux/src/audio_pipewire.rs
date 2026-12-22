@@ -24,7 +24,7 @@ fn run(sink: Sink, opts: Options, stop: pw::channel::Receiver<()>, ready: std::s
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Capture",
         *pw::keys::MEDIA_ROLE => "Communication",
-        *pw::keys::NODE_NAME => "inkwire",
+        *pw::keys::NODE_NAME => dictation_core::identity_name!(),
     };
     if let Some(t) = &opts.target {
         props.insert("target.object", t.as_str());
@@ -32,7 +32,7 @@ fn run(sink: Sink, opts: Options, stop: pw::channel::Receiver<()>, ready: std::s
     if opts.capture_sink {
         props.insert("stream.capture.sink", "true");
     }
-    let stream = pw::stream::StreamBox::new(&core, "inkwire dictation", props).map_err(e)?;
+    let stream = pw::stream::StreamBox::new(&core, concat!(dictation_core::brand_display_name!(), " dictation"), props).map_err(e)?;
     let slot = Rc::new(RefCell::new(Some(sink)));
     let in_cb = slot.clone();
     let _listener = stream

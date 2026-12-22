@@ -170,7 +170,7 @@ fn now() -> f64 {
 fn stderr_log() -> PathBuf {
     crate::config::get()
         .log_file()
-        .with_file_name("inkwire-hotkeys.log")
+        .with_file_name(concat!(dictation_core::identity_name!(), "-hotkeys.log"))
 }
 
 /// What a hotkey's command gets (hotkeyEnvironment): no inherited environment.

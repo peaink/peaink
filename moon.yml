@@ -426,9 +426,9 @@ tasks:
     options:
       cache: false
 
-  test-env-alias:
-    script: 'bash tool/lib/test-env.sh && bun test tool/lib/env.test.ts'
-    inputs: ['tool/lib/env.sh', 'tool/lib/env.ts', 'tool/lib/env.test.ts', 'tool/lib/test-env.sh']
+  test-env:
+    script: 'bun test tool/lib/env.test.ts'
+    inputs: ['tool/lib/env.ts', 'tool/lib/env.test.ts']
 
   # The product's one version (release/README.md § Versioning): every workspace member is in release-plz.toml's
   # version group and inherits [workspace.package] version, and the checks themselves are tested. The release signer
@@ -471,7 +471,7 @@ tasks:
       - '~:check-snippets-file'
       - '~:check-custom-spelling-file'
       - '~:check-polish-file'
-      - '~:test-env-alias'
+      - '~:test-env'
       - '~:release-check'
       - '~:privacy-test'
       - '~:test-app-bundle'

@@ -142,7 +142,7 @@ impl SpeechEndpoint<'_> {
 
 impl Transcriber for SpeechEndpoint<'_> {
     fn transcribe(&self, upload: &Upload) -> Result<String, Error> {
-        let boundary = format!("inkwire-{:x}-{:x}", upload.bytes, std::process::id());
+        let boundary = format!(concat!(crate::identity_name!(), "-{:x}-{:x}"), upload.bytes, std::process::id());
         let (head, trailer) = self.form_parts(&boundary);
         let headers = [self.auth(), ("Content-Type", format!("multipart/form-data; boundary={boundary}")), ("User-Agent", self.user_agent.to_string())];
         let body = Body::Stream { header: head.as_bytes(), file: upload.file, trailer: trailer.as_bytes() };

@@ -22,13 +22,6 @@
 #      missing), shared across every worktree: RUSTC_WRAPPER and DICTATION_WS (this workspace's root) are set unless the
 #      caller set RUSTC_WRAPPER, even to empty (a build benchmark does, to time the compiler alone).
 set -euo pipefail
-# Any era's name for this script's own variables across the renames (DICTATION_, VANSPEAK_, INKWIRE_), the newest set first (inline, not
-# tool/lib/env.sh: this file is copied alone into the scratch machine and the reproducibility copies).
-for _n in CARGO_JOBS LINKER SCCACHE SCCACHE_BIN; do
-  _v=""; for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ -n "$_v" ] || { _o="$_p$_n"; [ -z "${!_o+x}" ] || _v=$_o; }; done
-  if [ -n "$_v" ]; then for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ "$_p$_n" = "$_v" ] || printf -v "$_p$_n" '%s' "${!_v}"; done; fi
-done
-unset _n _v _o _p
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 if [ -z "${RUSTC_WRAPPER+x}" ]; then
   export RUSTC_WRAPPER="$here/rustc-wrapper" DICTATION_WS="${here%/tool}"

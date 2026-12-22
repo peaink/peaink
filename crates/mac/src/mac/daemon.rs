@@ -242,9 +242,9 @@ fn subfolder_changed() -> bool {
     changed
 }
 
-/// The installed bridge's paths, before and after the rename, and the app bundle's main executable
-/// (any `<x>.app`, so a renamed bundle still counts).
-const INSTALLED: [(&str, &str); 3] = [("inkwire", "/Library/Application Support/Inkwire/inkwire"), ("dictation", "/Library/Application Support/dictation/dictation"), ("dictation", ".app/Contents/MacOS/dictation")];
+/// The installed bridge's path and the app bundle's main executable (any `<x>.app`, so a renamed bundle still
+/// counts). Inkwire's own path was here too until the rename's cleanup (item 80, 2026-12-22).
+const INSTALLED: [(&str, &str); 2] = [("dictation", "/Library/Application Support/dictation/dictation"), ("dictation", ".app/Contents/MacOS/dictation")];
 
 /// Another installed bridge that launchd started (parent pid 1) before this one, when this
 /// process is an installed bridge too: two would each hold a keyboard tap, so every snippet and
@@ -293,7 +293,6 @@ fn notes_thread(rx: std::sync::mpsc::Receiver<tap::Note>) {
 
 pub fn run() -> i32 {
     rotate_log_if_large();
-    dictation_core::env::on_old_name(log);
     log("=== inkwire starting ===");
     if let Some(v) = version() {
         log(&format!("version={v}"));

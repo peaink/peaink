@@ -299,7 +299,7 @@ mod tests {
         let names: Vec<&str> = seen[0].1.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, ["Authorization", "Content-Type", "User-Agent"], "no other header");
         assert_eq!(seen[0].1[0].1, format!("Bearer {KEY}"), "the key, trimmed");
-        assert!(seen[0].1[1].1.starts_with("multipart/form-data; boundary=inkwire-"));
+        assert!(seen[0].1[1].1.starts_with("multipart/form-data; boundary=dictation-"));
         assert_eq!(seen[0].1[2].1, "inkwire-test");
         let body = String::from_utf8_lossy(&seen[0].2);
         assert!(body.contains("name=\"file\"; filename=\"audio.wav\"") && body.contains("RIFFdata"));
