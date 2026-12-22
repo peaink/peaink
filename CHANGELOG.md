@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.21.1](https://github.com/peaink/peaink/compare/v6.21.0...v6.21.1) - 2026-12-22
+
+### Fixed
+
+- *(mac)* say why the microphone was refused; carry a bare install's settings into the app ([#42](https://github.com/peaink/peaink/pull/42))
+
 ## [6.21.0](https://github.com/peaink/peaink/compare/v6.20.4...v6.21.0) - 2026-12-21
 
 ### Added
