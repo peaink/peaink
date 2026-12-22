@@ -19,13 +19,6 @@
 # cargo-xwin, Microsoft's CRT and SDK), and every build path remapped (the standard library's too, which rustc
 # rewrote to the local rust-src folder, naming the toolchain and host). Checked by building one commit twice and comparing the SHA-256s.
 set -euo pipefail
-# Any era's name across the renames (DICTATION_, VANSPEAK_, INKWIRE_), the newest set first (inline, not tool/lib/env.sh: a release build runs from
-# copies that hold the Cargo workspace alone).
-for _n in PROFILE; do
-  _v=""; for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ -n "$_v" ] || { _o="$_p$_n"; [ -z "${!_o+x}" ] || _v=$_o; }; done
-  if [ -n "$_v" ]; then for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ "$_p$_n" = "$_v" ] || printf -v "$_p$_n" '%s' "${!_v}"; done; fi
-done
-unset _n _v _o _p
 out=dist
 if [ "${1:-}" = --out ]; then
   [ -n "${2:-}" ] || { echo "build.sh: --out needs a folder" >&2; exit 64; }

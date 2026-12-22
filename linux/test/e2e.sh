@@ -8,7 +8,6 @@
 #
 #   BIN=<inkwire binary> KIT=<testkit> bash e2e.sh
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/../../tool/lib/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names (tool/lib/env.sh)
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../tool/lib/brand.sh
 . "$here/../../tool/lib/brand.sh" # BRAND_DISPLAY_NAME: the default display name (brand.toml)

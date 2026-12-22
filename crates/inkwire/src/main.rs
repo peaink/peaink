@@ -334,7 +334,6 @@ fn real_main() -> i32 {
         }
     };
     log::init(cfg.log_path());
-    dictation_core::env::on_old_name(log::line);
     match cmd {
         // The key-term panel's helper (item 571): the settings folder's keyterms, drawn by dictation-win.
         #[cfg(windows)]

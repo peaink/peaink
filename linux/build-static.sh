@@ -24,13 +24,6 @@
 # Then linux/pii-check.sh fails the build when the binary still names /home/, /Users/ or the build
 # user.
 set -euo pipefail
-# Any era's name across the renames (DICTATION_, VANSPEAK_, INKWIRE_), the newest set first (inline, not tool/lib/env.sh: a release build runs from
-# copies that hold the Cargo workspace alone).
-for _n in LINKER PROFILE; do
-  _v=""; for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ -n "$_v" ] || { _o="$_p$_n"; [ -z "${!_o+x}" ] || _v=$_o; }; done
-  if [ -n "$_v" ]; then for _p in DICTATION_ VANSPEAK_ INKWIRE_; do [ "$_p$_n" = "$_v" ] || printf -v "$_p$_n" '%s' "${!_v}"; done; fi
-done
-unset _n _v _o _p
 WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 PKG="${1:-dictation}"
 BIN="${2:-$PKG}"

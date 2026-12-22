@@ -27,7 +27,6 @@
 #   off      never post (gate.sh's own run of the suites; DICTATION_TEST_SCREEN_LOCKED=1 means the same)
 #   force    skip only the idle rule, for the owner at the Mac (as validate-live --force); real input still stops it
 #   require  as auto, but the suite exits 10 when the live checks did not all run (the opt-in lane)
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names, for every script that sources this
 
 LKG_IDLE_MIN="${DICTATION_TEST_IDLE_MIN:-600}"
 LKG_SLACK_MS=300          # clock and process-exit jitter between our last event and the moment we record it

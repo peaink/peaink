@@ -81,7 +81,7 @@ req() { # curl args... -> $code, $body
   body="$(cat "$WORK/body" 2>/dev/null || true)"
 }
 jqr() { printf '%s' "$body" | /usr/bin/jq -r "$1" 2>/dev/null; }
-dictate() { req -X POST -H "Authorization: Bearer $KEY" -F model=inkwire-prompt -F language=en -F "file=@$audio;type=audio/wav;filename=dictation.wav" "$URL"; }
+dictate() { req -X POST -H "Authorization: Bearer $KEY" -F model=prompt -F language=en -F "file=@$audio;type=audio/wav;filename=dictation.wav" "$URL"; }
 
 echo "=== the CLI ==="
 rc=0; "$BIN" orca-speech >/dev/null 2>&1 || rc=$?
@@ -134,8 +134,8 @@ check '[ "$code" = 200 ] && [ "$(jqr .text)" = "hello from the fake" ]' "model=r
 check '[ "$(grep -c /backend-api/codex/responses "$WORK/requests.jsonl")" = 0 ]' "and no polish request was made"
 req -X POST -H "Authorization: Bearer $KEY" -F model=structured -F "file=@$audio;type=audio/wav;filename=dictation.wav" "$URL"
 check '[ "$code" = 200 ] && [ "$(jqr .text)" = "hello from the fake [polished]" ] && grep -q "structured with" "$WORK/serve.out"' "model=structured: polished with that template"
-req -X POST -H "Authorization: Bearer $KEY" -F model=inkwire-structured -F "file=@$audio;type=audio/wav;filename=dictation.wav" "$URL"
-check '[ "$code" = 200 ] && [ "$(grep -c "structured with" "$WORK/serve.out")" = 2 ]' "an inkwire- prefix is ignored"
+n_prompt="$(grep -c "prompt with" "$WORK/serve.out")"; req -X POST -H "Authorization: Bearer $KEY" -F model=inkwire-structured -F "file=@$audio;type=audio/wav;filename=dictation.wav" "$URL"
+check '[ "$code" = 200 ] && [ "$(grep -c "structured with" "$WORK/serve.out")" = 1 ] && [ "$(grep -c "prompt with" "$WORK/serve.out")" = $((n_prompt + 1)) ]' "an old inkwire- model name is no template: the default prompt (item 80)"
 req -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' --data '{"text":"some words","template":"structured"}' "$POL"
 check '[ "$code" = 200 ] && [ "$(jqr .text)" = "some words [polished]" ]' "POST /v1/polish: text polished with the template"
 req -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' --data '{"text":"some words","template":"raw"}' "$POL"
@@ -194,7 +194,7 @@ if [ "$LINUX" = 1 ]; then
   ( m=0; while kill -0 "$SERVE_PID" 2>/dev/null; do a="$(anon_kib)"; [ -n "$a" ] && [ "$a" -gt "$m" ] && { m=$a; echo "$m" > "$WORK/anon-peak"; }; sleep 0.02; done ) &
   SAMPLER=$!
 fi
-req -X POST -H "Authorization: Bearer $KEY" -F model=inkwire-prompt -F "file=@$long;type=audio/wav;filename=dictation.wav" "$URL"
+req -X POST -H "Authorization: Bearer $KEY" -F model=prompt -F "file=@$long;type=audio/wav;filename=dictation.wav" "$URL"
 p1="$(peak_kib)"
 stop "$SAMPLER"
 check '[ "$code" = 200 ] && [ "$(jqr .text)" = "hello from the fake [polished]" ]' "an 11.4 MB upload is answered"

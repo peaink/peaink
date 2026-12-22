@@ -496,7 +496,7 @@ check '[ "$rc" = 0 ] && /usr/bin/jq -e ".signed_in == true and (.access_token_ex
 check '! grep -q "rt-1\|acct-keep-me\|eyJ" <<<"$out"'                 "no token or account id in the output"
 
 echo "=== meter traces replay through the ambient rule (--probe-meter-replay) ==="
-{ echo '# inkwire meter trace v1'; for _ in $(seq 1 40); do printf -- '-62.0\t-58.0\n'; done
+{ echo '# dictation meter trace v1'; for _ in $(seq 1 40); do printf -- '-62.0\t-58.0\n'; done
   for _ in $(seq 1 20); do printf -- '-30.0\t-26.0\n'; done; for _ in $(seq 1 20); do printf -- '-62.0\t-58.0\n'; done; } > "$WORK/trace.tsv"
 rj="$("$BIN" --probe-meter-replay "$WORK/trace.tsv")"
 check '/usr/bin/jq -e ".ticks == 80 and .floor == -62 and (.verdicts | length) == 80" >/dev/null <<<"$rj"' "every tick replayed; the floor is the room's level"

@@ -1,7 +1,7 @@
 //! The freedesktop Secret Service over the session bus (GNOME Keyring, KeePassXC and others),
 //! blocking: "The Secret Service API allows client applications to store secrets securely in a
 //! service running in the user's login session." (specification). Each item is found by two
-//! attributes (`application` = `com.vanjobber.dictation` or, read only, `com.vanjobber.vanspeak`; `item` = `auth`
+//! attributes (`application` = `com.vanjobber.dictation`; `item` = `auth`
 //! or `pending`) in the default collection, and transferred in a "plain" session: the bytes cross only the user's
 //! own session bus, as `secret-tool` sends them.
 //!
@@ -26,11 +26,9 @@ const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
 /// The `application` attribute written (brand.toml [identity] rdns).
 pub const APPLICATIONS: [&str; 1] = [dictation_core::brand::identity::RDNS];
-/// Read too, never written: the first name the rename gave this item (builds of rename PRs 1 to 5
-/// wrote it beside Inkwire's), so no sign-in made then is lost. Removed with the others.
-pub const EARLIER_APPLICATION: &str = "com.vanjobber.vanspeak";
-/// Every application read, newest first.
-const READ: [&str; 2] = [APPLICATIONS[0], EARLIER_APPLICATION];
+/// Every application read. An earlier name for this item was read too until 2026-12-22; every save by a public
+/// release writes the neutral item, so it holds the current sign-in.
+const READ: [&str; 1] = APPLICATIONS;
 
 /// (session, parameters, value, content type): the specification's `Secret` struct.
 type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
@@ -117,8 +115,7 @@ impl SecretService {
 }
 
 impl SecretStore for SecretService {
-    /// Every copy is read; the latest refreshed one is current (an old build after a rollback
-    /// writes only Inkwire's, which would leave the new one stale).
+    /// Every copy is read; the latest refreshed one is current.
     fn read(&self, item: Item) -> Result<Option<Vec<u8>>, StoreError> {
         let mut copies = Vec::new();
         for app in READ {
@@ -130,8 +127,8 @@ impl SecretStore for SecretService {
         Ok(copies.into_iter().reduce(dictation_core::chatgpt::store::current_copy))
     }
 
-    /// Both items, Inkwire's first: should the second fail, the old build's copy is current and
-    /// the error is returned, so the store's caller keeps the sign-in in the file as before.
+    /// Every application's item: should one fail, the error is returned, so the store's caller keeps the sign-in in
+    /// the file as before.
     fn write(&self, item: Item, bytes: &[u8]) -> Result<(), StoreError> {
         for app in APPLICATIONS.iter().rev() {
             self.write_one(app, item, bytes)?;
@@ -158,6 +155,6 @@ impl SecretStore for SecretService {
     }
 
     fn location(&self, item: Item) -> String {
-        format!("the Secret Service (application={}, item={}; {} read too)", APPLICATIONS[0], item_name(item), EARLIER_APPLICATION)
+        format!("the Secret Service (application={}, item={})", APPLICATIONS[0], item_name(item))
     }
 }

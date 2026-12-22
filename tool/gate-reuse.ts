@@ -321,7 +321,7 @@ export const HARNESS_ENV: Record<string, string> = {
   DICTATION_GATE_TIMES: "where the gate-time log is",
 };
 
-/** `name` under the newest prefix (DICTATION_X for INKWIRE_X), as units files declare it. */
+/** `name` as units files declare it. */
 export const envCanon = (name: string) => envNames(name)[0];
 const PFX = `(?:${PREFIXES.join("|")})[A-Z0-9_]*[A-Z0-9]`;
 const READS: Record<string, RegExp[]> = {

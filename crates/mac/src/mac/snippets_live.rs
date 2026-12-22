@@ -324,7 +324,7 @@ fn notify_failure(id: &str, reason: &str) {
     }
     *l = now;
     let safe: String = reason.chars().filter(|c| c.is_alphanumeric() || " :=-_.".contains(*c)).take(120).collect();
-    cues::notify("Snippet not delivered", &format!("{id} (sway): {safe}"), "inkwire-snippet", None);
+    cues::notify("Snippet not delivered", &format!("{id} (sway): {safe}"), concat!(dictation_core::identity_name!(), "-snippet"), None);
 }
 
 fn sway_fire(j: Job) {
@@ -479,7 +479,7 @@ fn mac_fire(j: Job) {
     let ms = ((tap::now() - started) * 1000.0) as i64;
     done(format!("[snippet] mac {} {what} {reason} {ms} ms", if ok { "fire" } else { "NOT delivered" }));
     if !ok {
-        cues::notify("Snippet not delivered", &format!("{}: {}", f.id, reason.chars().take(100).collect::<String>()), "inkwire-snippet", None);
+        cues::notify("Snippet not delivered", &format!("{}: {}", f.id, reason.chars().take(100).collect::<String>()), concat!(dictation_core::identity_name!(), "-snippet"), None);
     }
 }
 

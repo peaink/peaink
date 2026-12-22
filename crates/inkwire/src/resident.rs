@@ -44,10 +44,10 @@ const RESIDENT_MUTEXES: [&str; 1] = [concat!("Local\\", dictation_core::identity
 /// live resident's, so it neither stops at "already running" nor takes `dictation rehook`.
 const TEST_MUTEXES: [&str; 1] = [concat!("Local\\", dictation_core::identity_name!(), "-validate-live")];
 /// The resident's executable names, before and after the rename.
-const RESIDENT_EXES: [&str; 2] = ["inkwire.exe", "dictation.exe"];
+const RESIDENT_EXES: [&str; 1] = [concat!(dictation_core::identity_name!(), ".exe")];
 const TEST_CLASS: &str = concat!(dictation_core::identity_name!(), "-validate-live");
 
-/// Whether a resident runs in any session: another inkwire.exe (or dictation.exe) process exists.
+/// Whether a resident runs in any session: another dictation.exe process exists.
 /// (The single-instance mutex is per session, and a shell over ssh is in session 0.)
 pub fn resident_running() -> bool {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;

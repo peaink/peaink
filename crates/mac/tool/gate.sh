@@ -22,7 +22,6 @@
 # HUNG with its process state and stacks and killed by its PID, and the gate goes on (2026-11-29: a 28-minute stall).
 # Run: bash crates/mac/tool/gate.sh   (BIN: DICTATION_MAC_BIN, default the fast-profile build)
 set -uo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/../../../tool/lib/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names (tool/lib/env.sh)
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="$(cd "$HERE/../../.." && pwd)"

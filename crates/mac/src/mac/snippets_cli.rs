@@ -372,7 +372,7 @@ fn write(cx: &Ctx, input: &str, dry_run: bool) -> (i32, ss::WriteResult) {
     if same || dry_run {
         return (0, ok(!same));
     }
-    let tmp = cx.file.with_extension(format!("toml.inkwire-write.{}", std::process::id()));
+    let tmp = cx.file.with_extension(format!("toml.{}-write.{}", dictation_core::brand::identity::NAME, std::process::id()));
     if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &cx.file)) {
         let _ = std::fs::remove_file(&tmp);
         return (2, fail(vec![format!("write failed: {e}")]));
@@ -669,7 +669,7 @@ fn import(cx: &Ctx, rest: &[String]) -> i32 {
             return 2;
         }
     };
-    let tmp = cx.file.with_extension("toml.inkwire-import");
+    let tmp = cx.file.with_extension(concat!("toml.", dictation_core::identity_name!(), "-import"));
     let written = cx.file.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&tmp, &doc)).and_then(|_| std::fs::rename(&tmp, &cx.file));
     if let Err(e) = written {
         err(&format!("{e}"));

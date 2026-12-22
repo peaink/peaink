@@ -49,7 +49,7 @@ bridge has delivered it, through the same route (Mac / sway / VNC), and
 cancelled if focus moved, on sleep, unplug or restart. Never retried: a
 missed send is better than a duplicate.
 
-SWITCH FILE ~/.config/dictation/voice-send  (env INKWIRE_VOICE_SEND overrides)
+SWITCH FILE ~/.config/dictation/voice-send  (env DICTATION_VOICE_SEND overrides)
   off | shadow | live      default: shadow. Re-read the moment it is written.
   (`capture`, which kept a Typeless transcript in Typeless's database, went
   with the Typeless integration on 2026-11-27; the word now reads as off.)

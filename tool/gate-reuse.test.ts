@@ -135,8 +135,9 @@ describe("run", () => {
     expect(d.ran).toBe(true);
     expect(passes()).toHaveLength(2);
     expect(passes()[0].fingerprint).not.toBe(passes()[1].fingerprint);
-    // each is reused at its own setting, under any era's name (INKWIRE_GATE_LINUX is DICTATION_GATE_LINUX)
+    // each is reused at its own setting; an earlier era's name is not the project's any more (item 80)
     expect(gate("app-release").ran).toBe(false);
+    expect(gate("app-release", 0, [], { DICTATION_GATE_LINUX: "0" }).ran).toBe(false);
     expect(gate("app-release", 0, [], { INKWIRE_GATE_LINUX: "0" }).ran).toBe(false);
     // an ignored variable does not change the fingerprint; a no_reuse one runs and records nothing
     expect(gate("app-release", 0, [], { DICTATION_TEST_SHOTS: "/tmp/shots" }).ran).toBe(false);
@@ -148,7 +149,7 @@ describe("run", () => {
   test("a variable of the project's prefixes that is set but that no units file declares: the gate runs, nothing recorded", () => {
     gate("app-smoke");
     const n = passes().length;
-    const r = gate("app-smoke", 0, [], { VANSPEAK_SOMETHING_NEW: "1" });
+    const r = gate("app-smoke", 0, [], { DICTATION_SOMETHING_NEW: "1" });
     expect(r.ran).toBe(true);
     expect(passes()).toHaveLength(n);
     // set but empty is not set; the gate tools' own controls are declared by gate-reuse.ts
@@ -291,12 +292,12 @@ describe("cargo refinement and lint", () => {
 });
 
 describe("variables the scripts read", () => {
-  test("envReads: shell, moon.yml, TypeScript, Python and Swift reads, under any era's name; Rust is not scanned", () => {
+  test("envReads: shell, moon.yml, TypeScript, Python and Swift reads of the project's prefix; Rust is not scanned", () => {
     // the names are put together here, so lint's own scan of this file does not read them as this file's reads
-    const d = (t: string) => t.replaceAll("D__", "DICTATION_").replaceAll("I__", "INKWIRE_").replaceAll("V__", "VANSPEAK_").replaceAll("G__ENV", "get" + "env");
-    expect(envReads(d('x="${D__A:-1}"; [ -n "$I__B" ] && echo ${V__C-}; # D__NOT_READ=1'), "sh")).toEqual(["DICTATION_A", "DICTATION_B", "DICTATION_C"]);
-    expect(envReads(d('envVar("D__A"); process.env.I__B; process.env["D__C"]; Bun.env.D__D; const o = { D__E: "1" };'), "ts")).toEqual(["DICTATION_A", "DICTATION_B", "DICTATION_C", "DICTATION_D"]);
-    expect(envReads(d('os.environ.get("D__A"); os.environ["D__B"]; os.G__ENV("I__C")'), "py")).toEqual(["DICTATION_A", "DICTATION_B", "DICTATION_C"]);
+    const d = (t: string) => t.replaceAll("D__", "DICTATION_").replaceAll("I__", "INKWIRE_").replaceAll("G__ENV", "get" + "env");
+    expect(envReads(d('x="${D__A:-1}"; [ -n "$D__B" ] && echo ${D__C-} ${I__OLD-}; # D__NOT_READ=1'), "sh")).toEqual(["DICTATION_A", "DICTATION_B", "DICTATION_C"]);
+    expect(envReads(d('envVar("D__A"); process.env.D__B; process.env["D__C"]; Bun.env.D__D; const o = { D__E: "1" };'), "ts")).toEqual(["DICTATION_A", "DICTATION_B", "DICTATION_C", "DICTATION_D"]);
+    expect(envReads(d('os.environ.get("D__A"); os.environ["D__B"]; os.G__ENV("D__C")'), "py")).toEqual(["DICTATION_A", "DICTATION_B", "DICTATION_C"]);
     expect(envReads(d('ProcessInfo.processInfo.environment["D__A"]'), "swift")).toEqual(["DICTATION_A"]);
     expect(scriptKind("tool/x.sh", "")).toBe("sh");
     expect(scriptKind("crates/mac/moon.yml", "")).toBe("sh");

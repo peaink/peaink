@@ -123,7 +123,7 @@ HOW A CHAIN RUNS
   - On hotkeyChainQueue, one chain at a time, never on the main run loop (it
     services the keyboard taps) and never on the tap thread.
   - A press of a chord whose chain is still running is ignored (logged).
-  - Every posted key is tagged (INKWIRE_EVENT_TAG) so the bridge's own
+  - Every posted key is tagged (DICTATION_EVENT_TAG) so the bridge's own
     recognizer and firewall pass it, on a private event source with exactly
     the step's modifiers: the modifiers the operator still holds (the
     hotkey's own Option, say) do not leak in. F-keys and the navigation keys

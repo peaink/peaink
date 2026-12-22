@@ -13,7 +13,6 @@
 #   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 #   . "$ROOT/tool/lib/inkwire-bin.sh"
 #   inkwire_bin_resolve "$ROOT" || exit 1
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names, for every script that sources this
 
 inkwire_bin_resolve() {
   local root="$1" newer

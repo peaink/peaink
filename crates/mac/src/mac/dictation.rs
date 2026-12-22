@@ -33,7 +33,7 @@ const MIC_QUICK_REFUSAL: Duration = Duration::from_millis(1500);
 const CUE_START: &str = "Pop";
 const CUE_STOP: &str = "Bottle";
 const CUE_ERROR: &str = "Basso";
-const NOTIFY_GROUP: &str = "inkwire-gpt-dictate";
+const NOTIFY_GROUP: &str = concat!(dictation_core::identity_name!(), "-gpt-dictate");
 const KEEP_FAILED: Duration = Duration::from_secs(7 * 24 * 3600);
 
 pub fn max_record_s() -> f64 {

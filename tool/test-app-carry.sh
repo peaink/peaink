@@ -26,6 +26,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/tool/lib/inkwire-bin.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/test-scratch.sh
 . "$ROOT/tool/lib/test-scratch.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/brand.sh
+. "$ROOT/tool/lib/brand.sh"
 inkwire_bin_resolve "$ROOT" || exit 1
 
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
@@ -57,9 +59,9 @@ value_of() {
     *) echo "UNHANDLED" ;;
   esac
 }
-P="$W/com.vanjobber.dictation.plist"
+P="$W/$IDENTITY_RDNS.plist"
 plist() { # plist FILE [EXTRA_NAME EXTRA_VALUE]
-  { printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>com.vanjobber.dictation</string>\n<key>EnvironmentVariables</key><dict>\n'
+  { printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>%s</string>\n<key>EnvironmentVariables</key><dict>\n' "$IDENTITY_RDNS"
     printf '<key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string>\n'
     for v in $vars; do printf '<key>%s</key><string>%s</string>\n' "$v" "$(value_of "$v")"; done
     [ $# -ge 3 ] && printf '<key>%s</key><string>%s</string>\n' "$2" "$3"

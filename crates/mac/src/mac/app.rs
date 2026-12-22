@@ -15,7 +15,7 @@ pub fn park_main_thread() -> ! {
     };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
-    let reason = NSString::from_str("inkwire bridge: keyboard taps and hotkeys must not be napped");
+    let reason = NSString::from_str(concat!(dictation_core::brand_display_name!(), ": keyboard taps and hotkeys must not be napped"));
     let activity: Retained<_> = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &reason);
     std::mem::forget(activity);
     app.run();

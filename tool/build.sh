@@ -22,7 +22,6 @@
 # MACOSX_DEPLOYMENT_TARGET=14.0: the retired Swift bridge's minimum, so every Mac the bridge ran on
 # still runs it. The Swift sources were retired on 2026-11-30 (tag inkwire-mac/v6.1.0 has them).
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names (tool/lib/env.sh)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${DICTATION_PROFILE:-fast}" in
   fast) profile=fast ;;

@@ -22,8 +22,7 @@
 //!   Mac's Swift, for every shell with such a key.
 //! - [`folders`]: where the settings folder is (`DICTATION_CONFIG_DIR`, the app's setting in the state folder,
 //!   the default) and how a folder in a cloud drive is read (placeholders, sync-conflict copies).
-//! - [`env`]: environment variables across the renames (`DICTATION_X`, then `VANSPEAK_X`,
-//!   then `INKWIRE_X`); the shells read every variable through it.
+//! - [`env`]: environment variables (`DICTATION_X`, brand.toml's prefix); the shells read every variable through it.
 //! - [`dictation`]: the dictation lifecycle (record, transcribe, polish, deliver, cancel) as a
 //!   pure state machine each shell drives.
 //! - [`actions`]: the named actions every trigger calls (`toggle`, `start`, `stop`, `cancel`) and

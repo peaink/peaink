@@ -142,7 +142,6 @@ pub fn main(mut args: Vec<String>) -> i32 {
             log(&format!("[settings] {w}"));
         }
     }
-    dictation_core::env::on_old_name(paths::log);
     if !filled.is_empty() && has(&args, "--pill") {
         log(&format!("session env filled in by the client: {}", filled.join(", ")));
     }

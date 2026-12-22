@@ -229,10 +229,7 @@ pub enum Choice {
 }
 
 pub fn choice(field: Option<&str>, templates: &[String]) -> Choice {
-    let mut v = field.unwrap_or("").trim().to_lowercase();
-    if let Some(s) = v.strip_prefix("inkwire-") {
-        v = s.to_string();
-    }
+    let v = field.unwrap_or("").trim().to_lowercase();
     if v == "raw" {
         Choice::Raw
     } else if templates.contains(&v) {
@@ -332,7 +329,7 @@ fn polish_text(h: &'static dyn Host, text: &str, c: &Choice, id: &str, note: &st
 
 fn info(h: &dyn Host) -> Value {
     let templates: Vec<Value> = h.polish_settings().map(|s| s.templates.iter().map(|t| json!({"id": t.id, "name": t.name, "note": t.note.clone().unwrap_or_default()})).collect()).unwrap_or_default();
-    json!({"api": API, "default_template": TEMPLATE, "dictation": if live(h) { "live" } else { "off" }, "raw": "raw", "service": "inkwire-stt", "templates": templates})
+    json!({"api": API, "default_template": TEMPLATE, "dictation": if live(h) { "live" } else { "off" }, "raw": "raw", "service": concat!(crate::identity_name!(), "-stt"), "templates": templates})
 }
 
 fn answer(h: &'static dyn Host, audio: &Path, id: &str, model: Option<&str>) -> (u16, Value) {
@@ -459,8 +456,7 @@ fn polish_request(h: &'static dyn Host, body: &Path, id: &str) -> (u16, Value) {
     let names = template_ids(h);
     let asked = obj.as_ref().and_then(|o| o["template"].as_str()).map(str::to_lowercase);
     if let Some(a) = &asked {
-        let bare = a.strip_prefix("inkwire-").unwrap_or(a);
-        if a != "raw" && !names.contains(a) && !names.contains(&bare.to_string()) {
+        if a != "raw" && !names.contains(a) {
             return (400, error(&format!("no template {a}; GET /v1/info lists them")));
         }
     }
@@ -599,11 +595,14 @@ mod tests {
 
     #[test]
     fn form_and_choice() {
-        let body = b"--XX\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ninkwire-raw\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"d.wav\"\r\n\r\nRIFF\r\n--XX--\r\n";
+        let body = b"--XX\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nraw\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"d.wav\"\r\n\r\nRIFF\r\n--XX--\r\n";
         let p = parts(body, "XX");
         assert_eq!(p.len(), 2);
         assert_eq!(&body[p[1].range.clone()], b"RIFF");
-        assert_eq!(choice(Some("inkwire-raw"), &[]), Choice::Raw);
+        assert_eq!(choice(Some("raw"), &[]), Choice::Raw);
+        // A client may send any model name: a name that is no template keeps the default, as it did before the
+        // `inkwire-` prefix rule was dropped.
+        assert_eq!(choice(Some("inkwire-prompt"), &["prompt".into()]), Choice::Template("prompt".into()));
         assert_eq!(choice(Some("x"), &[]), Choice::Template("prompt".into()));
         assert!(key_matches(Some("Bearer abc"), "abc") && !key_matches(Some("Bearer abd"), "abc"));
     }

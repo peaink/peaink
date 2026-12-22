@@ -3,7 +3,7 @@
 #
 # Sourced, not executed, by every tool/test-*.sh that runs the binary (right after inkwire-bin.sh) and by
 # crates/mac/tool/gate.sh; tool/test-scratch-folders.sh fails when a suite does not. A suite that runs every
-# binary under a throwaway HOME of its own (test-deploy-switch) sources it with `own-home`: the tripwire only.
+# binary under a throwaway HOME of its own sources it with `own-home`: the tripwire only.
 #
 # WHY (2026-12-01). The switch to the neutral names was refused on a developer's Mac on its first run: Mac test runs had already written
 # ~/Library/Caches/com.vanjobber.dictation (meter traces, the validate-live helper), the Vanspeak era's
@@ -17,7 +17,6 @@
 #      so a missed override fails its suite instead of writing there.
 # The live-key harness state that tests share with validate-live (the lock, the person's idle clock, the
 # compiled helper) is in tool/lib/live-keys-gate.sh's own folder, ~/.cache/dictation-harness.
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/env.sh" # DICTATION_*, VANSPEAK_* or INKWIRE_*: any of the names
 
 DICTATION_TEST_NO_LIVE_DIRS=1
 export DICTATION_TEST_NO_LIVE_DIRS
@@ -29,7 +28,7 @@ if [ "${1:-}" != own-home ]; then
   export DICTATION_TEST_SCRATCH
   for _v in CONFIG_DIR:config STATE_DIR:support LOCAL_STATE_DIR:state GPT_RECORDINGS_DIR:caches/gpt-dictate \
             GPT_DICTATION_LOG:share/gpt-dictations.jsonl LOG_PATH:logs/dictation.log; do
-    _n="DICTATION_${_v%%:*}" _cur="${!_n:-}"   # env.sh has already folded VANSPEAK_* and INKWIRE_* into DICTATION_*
+    _n="DICTATION_${_v%%:*}" _cur="${!_n:-}"
     if [ -z "$_cur" ] || { [ -n "$_outer" ] && [[ $_cur == "$_outer/"* ]]; }; then printf -v "$_n" '%s' "$DICTATION_TEST_SCRATCH/${_v#*:}"; fi
     export "${_n?}"
   done

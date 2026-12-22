@@ -121,7 +121,7 @@ snapshot() {
     echo "## dconf"; dconf dump / | grep -iE "$name|vanjobber|^\[|enabled-extensions|disabled-extensions" || true
     echo "## units"; systemctl --user list-unit-files --no-legend 2>/dev/null | grep -iE "$name" || true
     echo "## activatable"; busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ListActivatableNames | tr ' ' '\n' | grep -iE "vanjobber" || true
-    echo "## keyring"; for app in "$bus" com.vanjobber.vanspeak; do secret-tool search --all application "$app" 2>/dev/null | grep -E '^attribute' || true; done
+    echo "## keyring"; for app in "$bus"; do secret-tool search --all application "$app" 2>/dev/null | grep -E '^attribute' || true; done
   }
 }
 snapshot >"$EVIDENCE/snapshot-before.txt"
