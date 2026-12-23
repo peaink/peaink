@@ -61,10 +61,11 @@ impl Host for MacHost {
 }
 
 /// Daemon start: listen unless DICTATION_ORCA_SPEECH_PORT=0. A scratch copy listens only when the
-/// port is named: the live bridge already holds 47622.
+/// port is named, by the variable or by its config.toml's `[orca_speech] port` (test-app-handover's
+/// carry scenario, item 839): the live bridge already holds 47622.
 pub fn start_in_daemon() {
-    if super::cues::scratch() && dictation_core::env::var_os("DICTATION_ORCA_SPEECH_PORT").is_none() {
-        return log("[orca-speech] off in a scratch copy (the live bridge holds the default port; set DICTATION_ORCA_SPEECH_PORT)");
+    if super::cues::scratch() && dictation_core::env::var_os("DICTATION_ORCA_SPEECH_PORT").is_none() && !crate::config::orca_speech_port_named() {
+        return log("[orca-speech] off in a scratch copy (the live bridge holds the default port; set DICTATION_ORCA_SPEECH_PORT or config.toml [orca_speech] port)");
     }
     let p = match crate::config::orca_speech_port() {
         Ok(Some(p)) => p,
