@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.22.1](https://github.com/peaink/peaink/compare/v6.22.0...v6.22.1) - 2026-12-23
+
+### Fixed
+
+- *(dictation)* app restart also restarts the agent when its settings changed ([#46](https://github.com/peaink/peaink/pull/46))
+
 ## [6.22.0](https://github.com/peaink/peaink/compare/v6.21.1...v6.22.0) - 2026-12-22
 
 ### Added
