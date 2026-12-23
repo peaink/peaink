@@ -705,6 +705,11 @@ pub fn carry_bare_settings(plist: &Path, apply: bool) -> Result<String, String> 
         return Ok(format!("no bare install plist at {}: nothing to carry", plist.display()));
     }
     let env = plist_env(plist)?;
+    // A variable the bundle's own agent plist sets is the agent's already, and the environment wins over config.toml:
+    // carrying the bare install's value would change nothing (a release's plist sets only the agent's role;
+    // test-app-handover's scratch bundle sets its scratch folders in both plists).
+    let own = bundle_root().map(|a| plist_env(&a.join("Contents/Library/LaunchAgents").join(plist_name())).unwrap_or_default()).unwrap_or_default();
+    let env: Vec<(String, String)> = env.into_iter().filter(|(k, _)| !own.iter().any(|(o, _)| o == k)).collect();
     let cfg = crate::config::get();
     let Some(mut plan) = dictation_core::layers::AdoptPlan::from_env(&cfg.config_dir, &cfg.state_dir, &env)? else {
         return Ok(format!("{} sets nothing of the app's: nothing to carry", plist.display()));
@@ -855,6 +860,12 @@ pub fn standby() {
     }
     if waited {
         log("[app] standby over: the earlier install exited; serving now");
+        // test-app-handover's failed takeover: an agent that dies right after its standby, once the earlier install
+        // has stopped. Only that test's scratch agent plist sets the variable.
+        if dictation_core::env::var_os("DICTATION_TEST_EXIT_AFTER_STANDBY").is_some() {
+            log("[app] DICTATION_TEST_EXIT_AFTER_STANDBY: exiting 78");
+            std::process::exit(78);
+        }
     }
 }
 
@@ -949,8 +960,10 @@ pub fn restart_plan(agent: &Job, bare: &Job) -> RestartPlan {
     }
 }
 
-/// Restart the agent on the binary now in the bundle (after an upgrade replaced it), waiting first for a
-/// dictation being recorded to end (at most `wait`).
+/// Restart the agent when it is stale (`Stale`): on the binary now in the bundle after an upgrade replaced it (a
+/// handover to the other slot), or in place when only the settings it reads at its start were written after it
+/// started (item 839: a carried `[orca_speech] port = 0` left the listener open until a manual `launchctl kickstart
+/// -k`). It waits first for a dictation being recorded to end (at most `wait`).
 pub fn restart(wait: Duration) -> Result<String, String> {
     let plan = restart_plan(&job(), &job_of(&bare_label()));
     match plan {
@@ -960,8 +973,9 @@ pub fn restart(wait: Duration) -> Result<String, String> {
     }
     // The old agent's bundle watch and its minute tick (or a person) can each ask after one upgrade: the second, once
     // the first is done, finds the agent already running the binary now in the bundle and leaves it.
-    if plan == RestartPlan::Reregister && agent_runs_current_binary() {
-        return Ok(format!("the agent ({}) already runs the binary in the bundle: nothing to restart", serving_label().map(|l| target_of(&l)).unwrap_or_default()));
+    let stale = if plan == RestartPlan::Reregister { agent_stale() } else { Stale::Program };
+    if stale == Stale::No {
+        return Ok(format!("the agent ({}) already runs the binary in the bundle and started after its settings were last written: nothing to restart", serving_label().map(|l| target_of(&l)).unwrap_or_default()));
     }
     let dir = super::gpt::recordings_dir();
     let deadline = Instant::now() + wait;
@@ -971,22 +985,87 @@ pub fn restart(wait: Duration) -> Result<String, String> {
     if recording_now(&dir) {
         return Err(format!("a dictation is still recording after {} s: not restarting", wait.as_secs()));
     }
-    hand_over(REGISTER_BUDGET)
+    match stale {
+        Stale::Settings(f) => restart_in_place(&f),
+        _ => hand_over(REGISTER_BUDGET),
+    }
 }
+
+/// Why the serving agent must start again.
+#[derive(Debug, PartialEq)]
+pub enum Stale {
+    /// It runs the binary now in the bundle and started after every settings layer it reads was last written.
+    No,
+    /// Only a settings layer (this file) was written after it started: the same binary, started again in place.
+    Settings(PathBuf),
+    /// The bundle holds a newer binary, or the agent's start or the binary's creation is unknown: a handover.
+    Program,
+}
+
+/// `Stale` from the agent's start, the bundle binary's creation and each settings layer's modification (seconds since
+/// the epoch; `None` where unknown or the file is absent). Creation for the binary, not modification: a release sets
+/// every file's mtime to SOURCE_DATE_EPOCH, while Homebrew's extraction creates the file at install time. Both clocks
+/// are finer than a millisecond (the start a timeval, the mtime nanoseconds), so a carry written just before the
+/// agent started is not stale and one written just after is.
+pub fn stale(started: Option<f64>, binary_created: Option<f64>, layers: &[(PathBuf, Option<f64>)]) -> Stale {
+    let Some(s) = started else { return Stale::Program };
+    if !binary_created.is_some_and(|w| s > w) {
+        return Stale::Program;
+    }
+    match layers.iter().find(|(_, m)| m.is_some_and(|m| m > s)) {
+        Some((f, _)) => Stale::Settings(f.clone()),
+        None => Stale::No,
+    }
+}
+
+/// The settings files the agent reads once at its start, which nothing but a new process picks up: config.toml's
+/// layers (dictation-core `FolderConfig::layer_paths`, the host overlay's folder among them: a drop-in added or
+/// removed changes it), and the settings-folder setting in the state folder.
+fn start_settings() -> Vec<PathBuf> {
+    let cfg = crate::config::get();
+    let mut v = dictation_core::layers::FolderConfig::layer_paths(&cfg.config_dir, &crate::config::computer());
+    v.push(cfg.state_dir.join(dictation_core::folders::SETTING_FILE));
+    v
+}
+
+/// The serving agent's `Stale`, read from launchd, the process table and the files.
+fn agent_stale() -> Stale {
+    let started = serving_label().and_then(|l| pid_of(&l)).and_then(start_of);
+    let epoch = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
+    let created = bundle_root().map(|a| a.join("Contents/MacOS").join(identity::NAME)).and_then(|exe| std::fs::metadata(exe).ok()).and_then(|m| epoch(m.created()));
+    let layers: Vec<(PathBuf, Option<f64>)> = start_settings().into_iter().map(|f| {
+        let m = std::fs::metadata(&f).ok().and_then(|m| epoch(m.modified()));
+        (f, m)
+    }).collect();
+    stale(started, created, &layers)
+}
+
+/// The serving agent started again on its own label (`launchctl kickstart -k`), the same binary: what a settings-only
+/// change needs. No second agent is started, so the peak is one agent's memory, and there is no Background Task
+/// Management record to register. Done when launchd shows the label running under a new pid.
+fn restart_in_place(changed: &Path) -> Result<String, String> {
+    let Some(label) = serving_label() else { return Err("no agent serves: nothing to restart in place".into()) };
+    let before = pid_of(&label);
+    append_log(&format!("[app] {} was written after the agent on {} started (pid {}): starting it again in place", changed.display(), target_of(&label), before.map(|p| p.to_string()).unwrap_or_else(|| "?".into())));
+    let (ok, out) = launchctl(&["kickstart", "-k", &target_of(&label)]);
+    if !ok {
+        return Err(say_log(format!("launchctl kickstart -k {} failed: {}", target_of(&label), out.trim())));
+    }
+    let mut now = None;
+    if !spin_sleep(KICKSTART_WAIT, || {
+        now = pid_of(&label).filter(|p| Some(*p) != before);
+        now.is_some()
+    }) {
+        return Err(say_log(format!("the agent on {} did not run again within {} s after kickstart -k ({:?})", target_of(&label), KICKSTART_WAIT.as_secs(), job_of(&label))));
+    }
+    Ok(say_log(format!("the agent on {} started again in place (pid {} -> {}): it reads the settings as {} has them now", target_of(&label), before.map(|p| p.to_string()).unwrap_or_else(|| "?".into()), now.unwrap_or_default(), changed.display())))
+}
+
+/// How long a restart in place waits for launchd to show the agent running again (KeepAlive starts it at once).
+const KICKSTART_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a handover waits for a dictation being recorded before it stops the earlier install.
 const RECORDING_WAIT: Duration = Duration::from_secs(300);
-
-/// The agent runs, and its process started after the bundle's executable was created (so not an old process left
-/// running from a replaced bundle). Creation, not modification: a release sets every file's mtime to
-/// SOURCE_DATE_EPOCH, while Homebrew's extraction creates the file at install time.
-fn agent_runs_current_binary() -> bool {
-    let Some(pid) = serving_label().and_then(|l| pid_of(&l)) else { return false };
-    let Some(exe) = bundle_root().map(|a| a.join("Contents/MacOS").join(identity::NAME)) else { return false };
-    let written = std::fs::metadata(&exe).ok().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64());
-    let started = super::proc::processes(identity::NAME).into_iter().find(|e| e.pid == pid).and_then(|e| e.start_epoch());
-    matches!((written, started), (Some(w), Some(s)) if s > w)
-}
 
 /// A WAV written in the last 30 s (a dictation is being recorded).
 fn recording_now(dir: &Path) -> bool {
@@ -1359,7 +1438,7 @@ pub fn setup() -> i32 {
     0
 }
 
-const USAGE: &str = "usage: dictation app status [--json] | register [--budget-seconds N] | unregister | register-now | register-slot:LABEL | unregister-slot:LABEL | unregister-retired | restart [--wait-seconds N] | rollback | carry [--plist FILE] (--dry-run | --apply)";
+const USAGE: &str = "usage: dictation app status [--json] | register [--budget-seconds N] | unregister | register-now | register-slot:LABEL | unregister-slot:LABEL | unregister-retired | restart [--wait-seconds N] | rollback | carry [--plist FILE] (--dry-run | --apply: then restarts a running agent)";
 
 /// `dictation app <verb>`: the setup's steps from a shell (Homebrew's postflight runs `restart`).
 pub fn cli(args: &[String]) -> i32 {
@@ -1398,9 +1477,28 @@ pub fn cli(args: &[String]) -> i32 {
                 return super::usage(USAGE);
             }
             match carry_bare_settings(&plist, apply) {
-                Ok(m) => {
+                Ok(m) if !apply => {
                     println!("{m}");
                     0
+                }
+                // The agent reads config.toml's start-only settings ([orca_speech] port) once: a carry onto a
+                // running agent restarts it (item 839), or says it must be restarted.
+                Ok(m) => {
+                    println!("{m}");
+                    if bundle_root().is_none() {
+                        println!("an agent already running reads these settings only when it starts: run `app restart` with the app's own binary");
+                        return 0;
+                    }
+                    match restart(Duration::from_secs(900)) {
+                        Ok(r) => {
+                            println!("{r}");
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("dictation app carry: carried, but the agent was not restarted: {e}; it reads the settings when it starts again (`app restart`)");
+                            1
+                        }
+                    }
                 }
                 Err(e) => {
                     eprintln!("dictation app carry: {e}");
@@ -1527,6 +1625,25 @@ mod tests {
         // The bare install, never set up as the app: left alone; nothing at all: nothing.
         assert!(matches!(restart_plan(&Job::None, &bare), RestartPlan::LeaveBare(_)));
         assert_eq!(restart_plan(&Job::None, &Job::None), RestartPlan::Nothing);
+    }
+
+    /// Item 839: a carry onto an agent already running the new binary must still restart it, in place.
+    #[test]
+    fn a_settings_layer_written_after_the_agent_started_makes_it_stale() {
+        let cfg = PathBuf::from("/s/config.toml");
+        let host = PathBuf::from("/s/hosts/mac.d");
+        let at = |m: Option<f64>| vec![(cfg.clone(), m), (host.clone(), None)];
+        // Started at 100 on a binary created at 50.
+        assert_eq!(stale(Some(100.0), Some(50.0), &at(Some(90.0))), Stale::No, "read at its start");
+        assert_eq!(stale(Some(100.0), Some(50.0), &at(None)), Stale::No, "an absent layer");
+        assert_eq!(stale(Some(100.0), Some(50.0), &at(Some(130.0))), Stale::Settings(cfg.clone()), "the carry after the upgrade");
+        assert_eq!(stale(Some(100.0), Some(50.0), &at(Some(100.001))), Stale::Settings(cfg.clone()), "a millisecond after its start");
+        assert_eq!(stale(Some(100.0), Some(50.0), &at(Some(99.999))), Stale::No, "a millisecond before: the handover's own carry");
+        assert_eq!(stale(Some(100.0), Some(50.0), &[(cfg.clone(), Some(10.0)), (host.clone(), Some(120.0))]), Stale::Settings(host.clone()), "a drop-in added");
+        // The binary decides first: a newer one (or anything unknown) is a handover, which reads the settings too.
+        assert_eq!(stale(Some(100.0), Some(150.0), &at(Some(130.0))), Stale::Program);
+        assert_eq!(stale(None, Some(50.0), &at(None)), Stale::Program);
+        assert_eq!(stale(Some(100.0), None, &at(None)), Stale::Program);
     }
 
     #[test]

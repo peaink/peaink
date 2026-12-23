@@ -98,6 +98,11 @@ pub fn orca_speech_port() -> Result<Option<u16>, String> {
     port_setting(f.extra.get(dictation_core::layers::ORCA_SPEECH_TABLE).and_then(|t| t.get("port")))
 }
 
+/// Whether config.toml names `[orca_speech] port` at all (a scratch copy listens only on a port it was given).
+pub fn orca_speech_port_named() -> bool {
+    folder().extra.get(dictation_core::layers::ORCA_SPEECH_TABLE).and_then(|t| t.get("port")).is_some()
+}
+
 /// `[orca_speech] port`'s value read: absent is the default port, 0 off.
 fn port_setting(v: Option<&toml::Value>) -> Result<Option<u16>, String> {
     let Some(v) = v else { return Ok(Some(dictation_core::speech_server::DEFAULT_PORT)) };

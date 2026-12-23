@@ -24,8 +24,10 @@
 #      scenario 1 is stale and launchd refuses the first spawn ("Launch Constraint Violation", exit 78);
 #      `app register --budget-seconds 1` allows that one attempt only -> it fails, the bare job ran throughout, the
 #      agent is left unregistered. (With the default budget the second attempt, 20 s later, succeeded: 2026-12-12.)
-#   4. failed takeover (a second scratch id): the agent's environment lacks DICTATION_STATE_DIR, so it exits 78 right
-#      after its standby -> the handover starts the bare job again and unregisters the agent.
+#   4. failed takeover (a second scratch id): the agent's plist sets DICTATION_TEST_EXIT_AFTER_STANDBY, so it exits 78
+#      right after its standby -> the handover starts the bare job again and unregisters the agent. (Until item 839 the
+#      agent's plist left out DICTATION_STATE_DIR instead; since the agent reads its state folder before its standby,
+#      that agent never ran, and since item 805 the carry refused the bare plist's extra variable before any switch.)
 #   5. from a 6.13.x agent (a third scratch id): an app agent registered on the bare label, as 6.13.x's was, then the
 #      bundle upgraded -> `app register` hands over to <id>.agent: the old one unregistered through the retired plist
 #      and booted out only once the new one runs. Never neither.
@@ -35,6 +37,13 @@
 #      hands over to slot B (no BTM record: starts at once) and only then stops slot A. A second upgrade goes back to
 #      slot A, whose record still names the first version's code, so launchd refuses its first spawn
 #      (OS_REASON_CODESIGNING) and the handover retries while slot B keeps serving. Never neither, both times.
+#   7. settings carried onto an agent already running this binary (a fifth scratch id, whose agent environment names
+#      no speech port, so config.toml's [orca_speech] port decides; item 839): a carried port opens the listener;
+#      `app restart` with nothing changed leaves the agent; `app carry --apply` of port 0 starts the same slot again in
+#      place (kickstart -k, no handover) and the listener closes with no manual step; a person's edit of config.toml
+#      then `app restart` opens it again.
+# Scenarios 1 and 4 run the carry of item 805 first: every variable the scratch bundle's agent plist also sets is
+# left to it (the environment wins over config.toml), so the scratch bare plists carry nothing.
 # Exit 0 when every check passed. Touches nothing of the live bridge, its app, agent, plist, folders or grants.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -57,14 +66,12 @@ done
 
 U="$(id -u)"
 # Fresh identifiers every run: BTM keeps a record per label after an unregister, with a launch constraint naming the
-# code first registered, and a later run's new code would meet it (a family Mac's first handover meets none). The
+# code first registered, and a later run's new code would meet it (a first handover meets none). The
 # scratch bundles are deleted at the end, so BTM's garbage collection drops their records.
 RUN="$(date +%s)"
-ID1="com.vanjobber.handover-test.r$RUN"
-ID2="com.vanjobber.handover-test2.r$RUN"
-ID3="com.vanjobber.handover-test3.r$RUN"
-ID4="com.vanjobber.handover-test4.r$RUN"
-for id in "$ID1" "$ID2" "$ID3" "$ID4"; do
+PREFIX="com.vanjobber.handover-test"
+ID1="$PREFIX.r$RUN" ID2="${PREFIX}2.r$RUN" ID3="${PREFIX}3.r$RUN" ID4="${PREFIX}4.r$RUN" ID5="${PREFIX}5.r$RUN"
+for id in "$ID1" "$ID2" "$ID3" "$ID4" "$ID5"; do
   [ "$id" != "$IDENTITY_RDNS" ] && [[ "$id" != "$IDENTITY_RDNS".* ]] || { echo "refusing: $id is the product's identity" >&2; exit 1; }
 done
 fail=0
@@ -79,24 +86,28 @@ state() { local p; p="$(print_of "$1")"; awk '/^\tstate = /{s=$3} /^\tpid = /{p=
 pid_of() { local p; p="$(print_of "$1")"; awk '/^\tpid = /{if (!x) print $3; x=1}' <<<"$p"; }
 running() { local p; p="$(print_of "$1")"; case "$p" in *$'\tstate = running'*) return 0 ;; esac; return 1; }
 
-# The scratch environment, as plist <key>/<string> pairs and as `open --env` arguments. $2=nostate drops STATE_DIR.
+# The scratch environment, as plist <key>/<string> pairs and as `open --env` arguments. $2=speech drops
+# DICTATION_ORCA_SPEECH_PORT, so the speech listener follows config.toml's [orca_speech] port.
 scratch_env() {
   local d; d="$(dir_of "$1")"
-  printf '%s\n' "DICTATION_NO_TAP=1" "DICTATION_ORCA_SPEECH_PORT=0" "DICTATION_CONFIG_DIR=$d/config" \
+  [ "${2:-}" = speech ] || echo "DICTATION_ORCA_SPEECH_PORT=0"
+  printf '%s\n' "DICTATION_NO_TAP=1" "DICTATION_CONFIG_DIR=$d/config" \
     "DICTATION_LOCAL_STATE_DIR=$d/state" "DICTATION_GPT_RECORDINGS_DIR=$d/caches/gpt-dictate" \
     "DICTATION_GPT_DICTATION_LOG=$d/share/gpt-dictations.jsonl" "DICTATION_LOG_PATH=$d/dictation.log"
-  [ "${2:-}" = nostate ] || echo "DICTATION_STATE_DIR=$d/support"
+  echo "DICTATION_STATE_DIR=$d/support"
 }
-env_plist() { # id [nostate] [agent]
+env_plist() { # id [speech|dies] [agent]
   local kv
   echo "<key>EnvironmentVariables</key><dict>"
   echo "<key>PATH</key><string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>"
   echo "<key>DICTATION_TEST_NO_LIVE_DIRS</key><string>1</string>"
   [ "${3:-}" = agent ] && echo "<key>DICTATION_APP_AGENT</key><string>1</string>"
+  # Scenario 4's agent dies right after its standby (app_bundle::standby); the bare job never reads the variable.
+  [ "${2:-}" = dies ] && [ "${3:-}" = agent ] && echo "<key>DICTATION_TEST_EXIT_AFTER_STANDBY</key><string>1</string>"
   while IFS= read -r kv; do echo "<key>${kv%%=*}</key><string>${kv#*=}</string>"; done < <(scratch_env "$1" "${2:-}")
   echo "</dict>"
 }
-agent_plist() { # id label [nostate]
+agent_plist() { # id label [speech|dies]
   cat <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -110,7 +121,7 @@ $(env_plist "$1" "${3:-}" agent)
 P
 }
 
-build_app() { # id [nostate|""] [version] -- bundle.sh's bundle, re-identified as the scratch app
+build_app() { # id [speech|dies|""] [version] -- bundle.sh's bundle, re-identified as the scratch app
   local id="$1" d app st version
   d="$(dir_of "$id")"; app="$(app_of "$id")"; st="$d/stage"
   mkdir -p "$d/config" "$d/support" "$d/state" "$d/caches/gpt-dictate" "$d/share" "$d/bare"
@@ -175,13 +186,14 @@ P
   return 1
 }
 
+variant_of() { [ "$1" = "$ID5" ] && echo speech || true; } # the scratch_env variant each id's agent was built with
 app_cmd() { # id verb... -- the app run as itself (open -n), the scratch environment along, its output returned.
   # `open -W` does not pass the app's exit code on, so the status is the app's own words: an error line starts
   # with "dictation app:" (app_bundle::cli prints failures so), success prints none.
   local id="$1"; shift
   local o rc=0 args=() kv text
   o="$(mktemp "$(dir_of "$id")/out.XXXXXX")"
-  while IFS= read -r kv; do args+=(--env "$kv"); done < <(scratch_env "$id")
+  while IFS= read -r kv; do args+=(--env "$kv"); done < <(scratch_env "$id" "$(variant_of "$id")")
   open -n -g -W "${args[@]}" --stdout "$o" --stderr "$o" -a "$(app_of "$id")" --args app "$@" 2>/dev/null || rc=$?
   text="$(cat "$o")"; rm -f "$o"
   printf '%s\n' "$text"
@@ -203,7 +215,7 @@ both_slots() { awk '{split($0,h,"|"); if ((h[2] ~ /running/) && (h[3] ~ /running
 
 cleanup() {
   local id l
-  for id in "$ID1" "$ID2" "$ID3" "$ID4"; do
+  for id in "$ID1" "$ID2" "$ID3" "$ID4" "$ID5"; do
     if [ -d "$(app_of "$id")" ]; then
       app_cmd "$id" unregister >/dev/null 2>&1 || true
       app_cmd "$id" unregister-retired >/dev/null 2>&1 || true
@@ -265,13 +277,14 @@ read -r n m < <(neither "$(dir_of "$ID1")/s3.samples")
 if [ "$n" = 0 ]; then ok "never neither"; else bad "neither running in $n samples (longest $m ms)"; fi
 
 echo "== 4. failed takeover: the agent exits right after its standby"
-build_app "$ID2" nostate
+build_app "$ID2" dies
 if bare_on "$ID2"; then ok "second scratch bare job running"; else bad "second scratch bare job did not start"; fi
 sampler_start "$ID2" "$(dir_of "$ID2")/s4.samples"
 out="$(app_cmd "$ID2" register --budget-seconds 30)" && rc=0 || rc=$?
 sampler_stop
 echo "     $out"
 if [ "$rc" != 0 ]; then ok "app register reported the failure (exit $rc)"; else bad "app register exit 0"; fi
+if grep -q "the agent did not keep running after" <<<"$out"; then ok "it failed at the takeover (not before the switch)"; else bad "it failed before the takeover: $out"; fi
 for _ in $(seq 1 30); do running "$ID2" && break; sleep 0.1; done
 if running "$ID2"; then ok "bare job started again ($(state "$ID2"))"; else bad "bare job not running ($(state "$ID2"))"; fi
 if [ "$(state "$ID2.agent")" = absent ]; then ok "agent unregistered"; else bad "agent left behind ($(state "$ID2.agent"))"; fi
@@ -335,9 +348,53 @@ upgrade 3 "$ID4.agent.b" "$ID4.agent"
 if grep -q "for its code signature" "$log4"; then ok "version 3 met slot A's stale record (refused for its code signature) and retried while slot B served"; else echo "     note: slot A's record did not refuse version 3 (no retry needed)"; fi
 grep "\[app\]" "$log4" | sed 's/^/     log: /'
 
+echo "== 7. settings carried onto an agent already running this binary (item 839): it restarts, the listener follows"
+# After an upgrade (6.22.0) the agent already ran the new binary when `app carry --apply` wrote
+# [orca_speech] port = 0, and `app restart` answered "nothing to restart"; the listener stayed open until a manual
+# `launchctl kickstart -k`. Here the agent's environment names no port (variant speech), so config.toml decides.
+build_app "$ID5" speech 1
+log5="$(dir_of "$ID5")/dictation.log"
+port="$(perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0) or die; print $s->sockport')"
+parked="$(dir_of "$ID5")/bare.plist.retired-by-app"
+parked_plist() { # port -- a parked bare plist whose only setting is the speech port
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>%s</string>\n<key>EnvironmentVariables</key><dict><key>DICTATION_ORCA_SPEECH_PORT</key><string>%s</string></dict></dict></plist>\n' "$ID5" "$1" >"$parked"
+}
+listening() { nc -z -G 1 127.0.0.1 "$port" 2>/dev/null; }
+wait_listen() { # want(0 listening, 1 not) seconds
+  local _; for _ in $(seq 1 $(($2 * 10))); do if listening; then [ "$1" = 0 ] && return 0; else [ "$1" = 1 ] && return 0; fi; sleep 0.1; done; return 1
+}
+parked_plist "$port"
+out="$(app_cmd "$ID5" carry --plist "$parked" --apply)" && rc=0 || rc=$?
+echo "     $out"
+if [ "$rc" = 0 ] && grep -q "port = \"$port\"" "$(dir_of "$ID5")/config/config.toml"; then ok "carried [orca_speech] port = $port before the agent existed"; else bad "first carry (exit $rc)"; fi
+out="$(app_cmd "$ID5" register --budget-seconds 60)" && rc=0 || rc=$?
+echo "     $out"
+if running "$ID5.agent"; then ok "agent running on slot A ($(state "$ID5.agent"))"; else bad "slot A not running ($(state "$ID5.agent"))"; fi
+if wait_listen 0 15; then ok "its speech listener is open on 127.0.0.1:$port"; else bad "no listener on $port: $(grep "orca-speech" "$log5" | tail -2)"; fi
+out="$(app_cmd "$ID5" restart)" && rc=0 || rc=$?
+echo "     $out"
+if [ "$rc" = 0 ] && grep -q "nothing to restart" <<<"$out"; then ok "app restart with nothing changed: nothing to restart"; else bad "app restart with nothing changed (exit $rc)"; fi
+pid_a="$(pid_of "$ID5.agent")"
+parked_plist 0
+out="$(app_cmd "$ID5" carry --plist "$parked" --apply)" && rc=0 || rc=$?
+echo "     $out"
+if [ "$rc" = 0 ] && grep -q "started again in place" <<<"$out"; then ok "app carry --apply restarted the agent in place (no manual kickstart)"; else bad "app carry --apply did not restart the agent (exit $rc)"; fi
+if running "$ID5.agent" && [ "$(pid_of "$ID5.agent")" != "$pid_a" ]; then ok "slot A runs a new process ($pid_a -> $(pid_of "$ID5.agent"))"; else bad "slot A: $(state "$ID5.agent"), was pid $pid_a"; fi
+if [ "$(state "$ID5.agent.b")" = absent ]; then ok "no handover to slot B for a settings-only change"; else bad "slot B touched ($(state "$ID5.agent.b"))"; fi
+for _ in $(seq 1 150); do grep -q "\[orca-speech\] off (" "$log5" && break; sleep 0.1; done   # the new process's start
+if grep -q "\[orca-speech\] off (" "$log5"; then ok "the new agent read port = 0: its listener is off"; else bad "no '[orca-speech] off' line"; fi
+if wait_listen 1 5; then ok "nothing listens on $port"; else bad "the listener on $port is still open"; fi
+pid_a="$(pid_of "$ID5.agent")"
+sed -i '' "s/^port = \"0\"/port = \"$port\"/" "$(dir_of "$ID5")/config/config.toml"   # a person's edit, then app restart
+out="$(app_cmd "$ID5" restart)" && rc=0 || rc=$?
+echo "     $out"
+if [ "$rc" = 0 ] && grep -q "started again in place" <<<"$out" && [ "$(pid_of "$ID5.agent")" != "$pid_a" ]; then ok "app restart after a settings edit restarted the agent in place"; else bad "app restart after a settings edit (exit $rc)"; fi
+if wait_listen 0 15; then ok "the listener is open again on $port"; else bad "the listener did not come back on $port"; fi
+grep "\[app\]\|\[orca-speech\]" "$log5" | sed 's/^/     log: /'
+
 echo "== no scratch process named a live label"
 live_hits=0
-for id in "$ID1" "$ID2" "$ID3" "$ID4"; do
+for id in "$ID1" "$ID2" "$ID3" "$ID4" "$ID5"; do
   n="$(grep -c "gui/$U/${IDENTITY_RDNS}[ ,).]" "$(dir_of "$id")/dictation.log" 2>/dev/null || true)"
   live_hits=$((live_hits + ${n:-0}))
 done
