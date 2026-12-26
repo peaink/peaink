@@ -134,6 +134,9 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       epoch: ${{ steps.plan.outputs.epoch }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
+      # The local speech engine's helper: "off" (no helper, no pin, every app without the local-asr feature) or "build"
+      # (packaging/channels.toml [local_asr] offer, the owner's one switch; release/channels.ts local-asr-plan).
+      local_asr: ${{ steps.plan.outputs.local_asr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,8 +178,9 @@ jobs:
             dry=false
           fi
           bun release/check.ts members
-          { echo "version=$version"; echo "epoch=$(git log -1 --format=%ct)"; echo "dry_run=$dry"; } >> "$GITHUB_OUTPUT"
-          echo "### ${version} (dry run: ${dry})" >> "$GITHUB_STEP_SUMMARY"
+          local_asr=$(bun release/channels.ts local-asr-plan)
+          { echo "version=$version"; echo "epoch=$(git log -1 --format=%ct)"; echo "dry_run=$dry"; echo "local_asr=$local_asr"; } >> "$GITHUB_OUTPUT"
+          echo "### ${version} (dry run: ${dry}; local speech engine helper: ${local_asr})" >> "$GITHUB_STEP_SUMMARY"
 
   # ── build, one job per system (GitHub-hosted runners) ───────────────────────────────────────────────────────────────
   build-linux:
@@ -203,8 +207,17 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools >/dev/null
           rustup toolchain install "$RUST_LINUX" --profile minimal --target x86_64-unknown-linux-musl
           bun release/tool.ts install nfpm --dir "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: The local speech engine's helper (only while packaging/channels.toml [local_asr] offer is true)
+        if: needs.plan.outputs.local_asr == 'build'
+        run: bash release/local-asr/build.sh linux --out "$RUNNER_TEMP/local-asr"
       - name: Build the static binary, the tar.gz, .deb, .rpm and install.sh
-        run: bash release/build-linux.sh --version "$VERSION" --out dist/linux
+        env:
+          LOCAL_ASR: ${{ needs.plan.outputs.local_asr }}
+        run: |
+          set -euo pipefail
+          helper=()
+          [ "$LOCAL_ASR" != build ] || helper=(--local-asr "$RUNNER_TEMP/local-asr/dictation-local-asr")
+          bash release/build-linux.sh --version "$VERSION" --out dist/linux ${helper[@]+"${helper[@]}"}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
@@ -280,10 +293,17 @@ jobs:
           plan=$(bun release/channels.ts msix-plan --store-publish "$STORE")
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
           echo "MSIX: $plan" >> "$GITHUB_STEP_SUMMARY"
+      - name: The local speech engine's helper (only while packaging/channels.toml [local_asr] offer is true)
+        if: needs.plan.outputs.local_asr == 'build'
+        run: bash release/local-asr/build.sh windows --out "$RUNNER_TEMP/local-asr"
       - name: Cross-build dictation.exe, the zip and, when planned, the MSIX layout
+        env:
+          LOCAL_ASR: ${{ needs.plan.outputs.local_asr }}
         run: |
           set -euo pipefail
-          bash release/build-windows.sh --version "$VERSION" --out dist/windows --store-publish "$STORE"
+          helper=()
+          [ "$LOCAL_ASR" != build ] || helper=(--local-asr "$RUNNER_TEMP/local-asr/dictation-local-asr.exe")
+          bash release/build-windows.sh --version "$VERSION" --out dist/windows --store-publish "$STORE" ${helper[@]+"${helper[@]}"}
           # The winget manifests, rendered with the zip's own checksum, for winget validate on Windows.
           bun release/channels.ts render --version "$VERSION" --channel winget --assets dist/windows --out dist/windows/manifests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -344,14 +364,29 @@ jobs:
           set -euo pipefail
           eval "$(bash release/pins.sh)"
           rustup toolchain install "$RUST" --profile minimal
+      - name: The local speech engine's helper, unsigned (only while packaging/channels.toml [local_asr] offer is true)
+        if: needs.plan.outputs.local_asr == 'build'
+        run: bash release/local-asr/build.sh mac --out local-asr
       - name: The unsigned bundle (packaging/mac/bundle.sh; signing happens on Linux, through the signer)
-        run: bash packaging/mac/bundle.sh --version "$VERSION" --out dist/mac
+        env:
+          LOCAL_ASR: ${{ needs.plan.outputs.local_asr }}
+        run: |
+          set -euo pipefail
+          features=()
+          [ "$LOCAL_ASR" != build ] || features=(--features local-asr)
+          bash packaging/mac/bundle.sh --version "$VERSION" --out dist/mac ${features[@]+"${features[@]}"}
       - name: Keep the bundle intact across the artifact (symlinks, modes)
         run: tar -C dist/mac -cf unsigned-app.tar .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac-unsigned
           path: unsigned-app.tar
+          if-no-files-found: error
+      - if: needs.plan.outputs.local_asr == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-local-asr-unsigned
+          path: local-asr/dictation-local-asr
           if-no-files-found: error
 
   # ── sign: one small job, the only one that can reach the keys ───────────────────────────────────────────────────────
@@ -413,11 +448,18 @@ jobs:
         with:
           name: mac-unsigned
           path: in/mac
+      - if: needs.plan.outputs.local_asr == 'build'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-local-asr-unsigned
+          path: in/mac-local-asr
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux
           path: dist/linux
       - name: Sign the Mac bundle (rcodesign through PKCS#11) and zip it
+        env:
+          LOCAL_ASR: ${{ needs.plan.outputs.local_asr }}
         run: |
           set -euo pipefail
           # shellcheck disable=SC1090 # the token environment the previous step wrote
@@ -428,6 +470,16 @@ jobs:
           app="work/$BRAND_DISPLAY_NAME.app"
           runtime=()
           grep -Eq '^hardened_runtime *= *true' packaging/mac/signing.toml && runtime=(--runtime)
+          if [ "$LOCAL_ASR" = build ]; then
+            # The local speech engine's helper first, by the same key, then its pin into the bundle, which the bundle's
+            # signature then seals (crates/core/src/local_asr/helper.rs reads Contents/Resources/local-asr-helper.pin).
+            helper=in/mac-local-asr/dictation-local-asr
+            chmod 0755 "$helper"
+            bash release/sign-mac.sh "$helper" "$MAC_CERT" --identifier "$IDENTITY_RDNS.local-asr" ${runtime[@]+"${runtime[@]}"}
+            touch -d "@$SOURCE_DATE_EPOCH" "$helper"
+            bun release/channels.ts local-asr-pin --system mac --version "$v" --file "$helper" --out dist/mac > "$app/Contents/Resources/local-asr-helper.pin"
+            echo "local speech engine helper pinned: $(cat "$app/Contents/Resources/local-asr-helper.pin")" >> "$GITHUB_STEP_SUMMARY"
+          fi
           bash release/sign-mac.sh "$app" "$MAC_CERT" --entitlements packaging/mac/entitlements.plist ${runtime[@]+"${runtime[@]}"}
           find "$app" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
           (cd work && find "$BRAND_DISPLAY_NAME.app" | LC_ALL=C sort | TZ=UTC zip -q -X -y -9 -@ "$GITHUB_WORKSPACE/dist/mac/$BRAND_SLUG-$v-macos-arm64.zip")
@@ -508,6 +560,24 @@ jobs:
           brew trust releasecheck/local # Homebrew 7 audits only trusted taps; users name ours in full, which trusts it
           brew style "$tap/Casks/$BRAND_SLUG.rb"
           brew audit --cask --strict "releasecheck/local/$BRAND_SLUG"
+      - name: The local speech engine's helper, signed and pinned (only while packaging/channels.toml [local_asr] offer is true)
+        if: needs.plan.outputs.local_asr == 'build'
+        run: |
+          set -euo pipefail
+          . tool/lib/brand.sh
+          v="$VERSION"
+          a="app/$BRAND_DISPLAY_NAME.app"
+          h="in/$(bun release/channels.ts local-asr-assets --version "$v" | grep -- '-macos-arm64$')"
+          codesign --verify --strict --verbose=2 "$h"
+          want="designated => $(bun release/requirement.ts text "$IDENTITY_RDNS.local-asr" in/mac-codesign.pem)"
+          got=$(codesign -d -r- "$h" 2>&1 | grep '^designated')
+          [ "$got" = "$want" ] || { echo "::error::the helper's designated requirement: got '$got', want '$want'"; exit 1; }
+          # The bundle's pin names exactly this file, and the app reads it as its own (status --json, no download).
+          pin=$(bun release/channels.ts local-asr-pin --system mac --version "$v" --file "$h")
+          [ "$(cat "$a/Contents/Resources/local-asr-helper.pin")" = "$pin" ] || { echo "::error::the bundle's pin does not name the signed helper"; exit 1; }
+          home=$(mktemp -d)
+          HOME="$home" "$a/Contents/MacOS/$IDENTITY_NAME" local-engine status --json | tee status.json
+          grep -q "$(echo "$pin" | awk '{print $3}')" status.json || { echo "::error::the app does not report the pinned helper"; exit 1; }
 
   verify-linux-local:
     needs: [plan, sign]
@@ -554,6 +624,7 @@ jobs:
       - name: Gather the release files and write SHA256SUMS
         env:
           MSIX: ${{ needs.build-windows.outputs.msix }}
+          LOCAL_ASR: ${{ needs.plan.outputs.local_asr }}
         run: |
           set -euo pipefail
           . tool/lib/brand.sh
@@ -562,6 +633,16 @@ jobs:
           cp in/mac/"$BRAND_SLUG-$v-macos-arm64.zip" in/windows/"$BRAND_SLUG-$v-windows-x64.zip" dist/
           if [ "$MSIX" = build ]; then cp in/msix/"$BRAND_SLUG-$v-windows-x64.msix" dist/; else echo "no MSIX this release (release/channels.ts msix-plan)"; fi
           cp in/linux-signed/*.tar.gz in/linux-signed/*.deb in/linux-signed/*.rpm in/linux-signed/install.sh in/gnome/* dist/
+          if [ "$LOCAL_ASR" = build ]; then
+            # The local speech engine's helpers and their notices, each from the job that made it (the Mac's signed).
+            for n in $(bun release/channels.ts local-asr-assets --version "$v"); do
+              f=$(find in/mac in/windows in/linux-signed -maxdepth 1 -name "$n" | head -1)
+              [ -n "$f" ] || { echo "::error::the local speech engine's $n is missing"; exit 1; }
+              cp "$f" dist/
+            done
+          else
+            echo "no local speech engine helper this release (release/channels.ts local-asr-plan)"
+          fi
           bun release/channels.ts sums --version "$v" --assets dist
           ls -l dist && cat dist/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - name: Attest every file (GitHub artifact attestations, SLSA build provenance)

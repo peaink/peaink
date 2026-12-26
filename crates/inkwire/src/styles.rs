@@ -90,6 +90,9 @@ pub const MENU_SETTINGS_FOLDER: u32 = 91;
 /// notification area.
 pub const MENU_KEYTERMS: u32 = 92;
 pub const MENU_KEYTERMS_LABEL: &str = "Key terms…";
+/// "Speech on this computer…": the local speech engine's window in a process of its own (feature `local-asr`).
+#[cfg(feature = "local-asr")]
+pub const MENU_ENGINE: u32 = 93;
 pub const MENU_STYLE: u32 = 100;
 
 /// The pill's menu (a click on the style, a right click anywhere): the styles under a header
@@ -116,6 +119,8 @@ pub fn menu(cfg: &Config, name: &str, idle_key: impl Fn(u8) -> bool, now: &str) 
     items.push(MenuItem::Command { id: MENU_RENAME, label: dictation_core::display_name::RENAME_MENU.into(), checked: false });
     items.push(MenuItem::Command { id: MENU_SETTINGS_FOLDER, label: dictation_core::folders::MENU.into(), checked: false });
     items.push(MenuItem::Command { id: MENU_KEYTERMS, label: MENU_KEYTERMS_LABEL.into(), checked: false });
+    #[cfg(feature = "local-asr")]
+    items.push(MenuItem::Command { id: MENU_ENGINE, label: dictation_core::local_asr::screen::MENU.into(), checked: false });
     if !now.is_empty() {
         items.push(MenuItem::Separator);
         items.push(MenuItem::Header(now.to_string()));

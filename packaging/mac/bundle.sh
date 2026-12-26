@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bundle.sh -- the Mac app bundle, <display name>.app, from this checkout (the release's macOS job and the rehearsal run it).
 #
-#   bash inkwire/packaging/mac/bundle.sh --version X.Y.Z --out DIR [--sign IDENTITY] [--binary PATH] [--profile fast|release]
+#   bash inkwire/packaging/mac/bundle.sh --version X.Y.Z --out DIR [--sign IDENTITY] [--binary PATH] [--profile fast|release] [--features LIST]
 #
 # Writes DIR/<display name>.app:
 #   Contents/Info.plist                                  Info.plist.in, brand.toml's values and --version filled in
@@ -22,7 +22,9 @@
 #
 # --version must equal what the built binary's own `dictation --version` prints (the Cargo workspace version, or
 # Info.plist's while the package says 0.0.0: crates/mac/build.rs), so the bundle never claims a version its code is
-# not. --binary uses an already built binary instead of building (the gate's staged copy). SOURCE_DATE_EPOCH, when
+# not. --binary uses an already built binary instead of building (the gate's staged copy). --features passes Cargo
+# features to that build: the release passes local-asr only while packaging/channels.toml's [local_asr] offer is true,
+# and its sign job then writes Contents/Resources/local-asr-helper.pin (the helper's pin) before it signs the bundle. SOURCE_DATE_EPOCH, when
 # set, becomes every file's modification time. Exit codes: 0 written, 64 usage, 65 version mismatch, 1 failure.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -30,8 +32,8 @@ ROOT="$(cd "$HERE/../.." && pwd -P)"   # inkwire/
 # shellcheck source=../../tool/lib/brand.sh
 . "$ROOT/tool/lib/brand.sh"
 
-VERSION="" OUT="" SIGN="" BINARY="" PROFILE="release"
-usage() { echo "usage: bundle.sh --version X.Y.Z --out DIR [--sign IDENTITY] [--binary PATH] [--profile fast|release]" >&2; exit 64; }
+VERSION="" OUT="" SIGN="" BINARY="" PROFILE="release" FEATURES=""
+usage() { echo "usage: bundle.sh --version X.Y.Z --out DIR [--sign IDENTITY] [--binary PATH] [--profile fast|release] [--features LIST]" >&2; exit 64; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) [ $# -ge 2 ] || usage; VERSION="$2"; shift ;;
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
     --sign) [ $# -ge 2 ] || usage; SIGN="$2"; shift ;;
     --binary) [ $# -ge 2 ] || usage; BINARY="$2"; shift ;;
     --profile) [ $# -ge 2 ] || usage; PROFILE="$2"; shift ;;
+    --features) [ $# -ge 2 ] || usage; FEATURES="$2"; shift ;;
     *) usage ;;
   esac
   shift
@@ -51,7 +54,9 @@ APP_NAME="$BRAND_DISPLAY_NAME.app"
 EXE_NAME="$IDENTITY_NAME"
 
 if [ -z "$BINARY" ]; then
-  DICTATION_PROFILE="$PROFILE" bash "$ROOT/tool/build.sh"
+  features=()
+  [ -z "$FEATURES" ] || features=(--features "$FEATURES")
+  DICTATION_PROFILE="$PROFILE" bash "$ROOT/tool/build.sh" ${features[@]+"${features[@]}"}
   BINARY="$ROOT/.build/release/dictation"
 fi
 [ -x "$BINARY" ] || { echo "bundle.sh: no binary at $BINARY" >&2; exit 1; }

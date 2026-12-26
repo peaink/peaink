@@ -21,6 +21,8 @@ mod config;
 mod folder_pick;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(windows, feature = "local-asr"))]
+mod local_engine;
 mod log;
 mod name;
 #[cfg(windows)]
@@ -71,6 +73,14 @@ pub fn opus_path(wav: &std::path::Path) -> std::path::PathBuf {
 /// `audio.ogg`, `audio/ogg`, from its extension. Only a copy made for this attempt or by the
 /// recorder is removed afterwards; a retry encodes the kept WAV again.
 pub fn transcribe_wav_with(cfg: &Config, wav: &std::path::Path, http: &dyn chatgpt::Http) -> Result<String, chatgpt::Error> {
+    // The local engine when the person chose it in config.toml's [engine] (feature local-asr): the WAV itself, never
+    // an Opus copy; a choice that cannot run fails with its message, never ChatGPT instead.
+    #[cfg(all(windows, feature = "local-asr"))]
+    if let Some(local) = local_engine::resolve(cfg) {
+        let bytes = std::fs::metadata(wav).map(|m| m.len()).unwrap_or(0);
+        let levels = dictation_core::audio::wav_file_levels(wav).ok();
+        return local.and_then(|e| transcriber::transcribe(&*e, &Upload { file: wav, bytes, levels: levels.as_ref() }));
+    }
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len());
     let wav_bytes = size(wav).map_err(|e| chatgpt::Error::new(ErrorKind::Provider, format!("{}: {e}", wav.display())))?;
     // A file the gate cannot read gets no verdict and is sent as before.
@@ -127,7 +137,8 @@ pub fn exit_code(kind: ErrorKind) -> i32 {
 }
 
 fn spec() -> serde_json::Value {
-    json!({
+    #[allow(unused_mut)]
+    let mut v = json!({
         "name": format!("{} (Windows)", dictation_core::brand::identity::NAME),
         "version": VERSION,
         "commands": [
@@ -168,7 +179,13 @@ fn spec() -> serde_json::Value {
         "gpt_proxy": "proxy mode: DICTATION_GPT_PROXY_URL and DICTATION_GPT_PROXY_KEY_FILE together (either set makes the pair the whole setting), else config.toml [gpt_proxy] url and key_file in the settings folder (key_file: ~/ is the profile folder, a relative path the settings folder). Each transcription goes to that URL as the same multipart upload with Authorization: Bearer <the key file's key>; no ChatGPT sign-in is read, refreshed or locked, a 401 is a plain error, polish is off (the transcript is delivered as spoken). Keep the key file in your own profile (its ACL is the folder's). Half set is a configuration error; status shows it under proxy",
         "test_env": {"DICTATION_TEST_TAGGED_TRIGGERS": "1: a scratch resident under validate-live; only keys tagged as inkwire's count; needs its own DICTATION_STATE_DIR; the live sign-in read only, no receiver, no sounds", "DICTATION_TEST_INPUT_WAV": "with DICTATION_TEST_TAGGED_TRIGGERS=1 only: record from this 16 kHz mono 16-bit WAV instead of the microphone"},
         "windows_note": "dictation.exe is a GUI-subsystem program (no console window when it runs at sign-in), so PowerShell does not wait for it unless its output is piped: `dictation status | Out-String`"
-    })
+    });
+    #[cfg(all(windows, feature = "local-asr"))]
+    if let Some(c) = v["commands"].as_array_mut() {
+        c.push(json!({"name": "local-engine", "args": ["list [--json] | status [--json] | download <model> [--json] | use <model> | stop-using | update-helper | remove <model> | transcribe <model> [--idle-s N] <recording.wav>..."], "about": "the local speech engine (built only with the local-asr feature)"}));
+        c.push(json!({"name": "engine-window", "args": ["[--demo NAME] [--appearance light|dark] [--shot FILE.bmp] [--dump]"], "about": "the local speech engine's window (the pill menu's Speech on this computer…) in a process of its own; --demo draws a named screen reading and writing nothing, --shot writes its image, --dump prints every control and what Windows' accessibility interface says of it (built only with the local-asr feature)"}));
+    }
+    v
 }
 
 fn usage() -> i32 {
@@ -353,6 +370,10 @@ fn real_main() -> i32 {
                 70
             }
         }
+        #[cfg(all(windows, feature = "local-asr"))]
+        "local-engine" => local_engine::cli(&cfg, &args[1..]),
+        #[cfg(all(windows, feature = "local-asr"))]
+        "engine-window" => local_engine::window(&cfg, &args[1..]),
         "status" => {
             let t = with_chatgpt(&cfg, |g| g.token_status());
             let d = kept_custom_spelling(&cfg);
@@ -737,9 +758,12 @@ mod tests {
         let src = include_str!("main.rs");
         let body = &src[src.find("fn real_main()").unwrap()..];
         let mut verbs = Vec::new();
+        let mut feature_gated = false;
         for line in body.lines() {
             let l = line.trim_start();
-            if line.len() - l.len() != 8 || !l.starts_with('"') || !l.contains("=>") {
+            // An arm behind a Cargo feature is in the spec only when that feature is built.
+            let gated = std::mem::replace(&mut feature_gated, l.starts_with("#[cfg(") && l.contains("feature ="));
+            if gated || line.len() - l.len() != 8 || !l.starts_with('"') || !l.contains("=>") {
                 continue;
             }
             for lit in l.split("=>").next().unwrap().split('|') {

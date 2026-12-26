@@ -836,7 +836,8 @@ fn on_line(h: Hw, line: &str) {
 /// ComCtl32 version 6 for this process only: an activation context from the exe's own manifest
 /// resource, kept active for the helper's life, then the library loaded and its classes registered.
 /// Without it (an exe built before the resource, an odd Wine), version 5 draws the same panel.
-unsafe fn load_common_controls() {
+/// Also the engine window's (feature `local-asr`), which needs the same version 6 controls.
+pub(crate) unsafe fn load_common_controls() {
     let mut path = [0u16; 1024];
     let n = GetModuleFileNameW(std::ptr::null_mut(), path.as_mut_ptr(), path.len() as u32);
     if n > 0 && (n as usize) < path.len() {

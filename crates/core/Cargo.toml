@@ -16,6 +16,10 @@ opus = ["dep:opus-pure"]
 # The OpenAI-compatible speech endpoint Orca's microphone uses (src/speech_server.rs, Unix only): the Mac shell and the
 # Linux binary turn it on; the Windows binary and inkwire-linux's library do not compile it.
 speech-server = ["dep:libc"]
+# The local speech engine's app side (src/local_asr/: the model catalog, the verified download, the helper's protocol and
+# the engine that runs it). Pure Rust; the model runtime is only in the helper (../local-asr). Off in every public build
+# until the engine is offered (stage 1 of the owner's 2026-12-25 approval).
+local-asr = ["dep:libc"]
 
 [dependencies]
 # One workspace, one Cargo.lock (../../Cargo.lock): the Mac's library and the binary build

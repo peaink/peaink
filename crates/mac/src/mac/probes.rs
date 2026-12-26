@@ -164,6 +164,8 @@ pub fn dispatch(a: &Args) -> Option<i32> {
         super::pill_probes::visual(after(a, "--probe-gpt-pill"))
     } else if has("--probe-ambient-vector") {
         super::pill_probes::ambient_vector()
+    } else if has("--probe-mic-keepalive") {
+        super::recorder::probe_keepalive(arg(a, "--probe-mic-keepalive").and_then(|v| v.parse().ok()).unwrap_or(2.0))
     } else if has("--probe-meter-replay") {
         super::pill_probes::meter_replay(after(a, "--probe-meter-replay"))
     } else if has("--probe-chunk-join") {

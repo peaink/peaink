@@ -10,6 +10,11 @@ dictation-core = { path = "../core", features = ["opus"] }
 # The key-term panel's test hooks print their state as JSON (keyterm_panel.rs; already in the lockfile).
 serde_json = "1"
 
+[features]
+# The local speech engine's WinHTTP download and probes (src/http.rs). Off in every public build (stage 1 of the owner's
+# 2026-12-25 approval).
+local-asr = ["dictation-core/local-asr"]
+
 # The render tests (tests/pill_render.rs): the pill drawn by pill_draw.rs into a PNG on any host,
 # its text rasterized with the same crate the Linux pill uses (already in the lockfile).
 [dev-dependencies]
@@ -37,6 +42,7 @@ features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Registry",
   "Win32_System_RemoteDesktop",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Controls",
   "Win32_UI_HiDpi",

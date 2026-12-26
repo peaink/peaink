@@ -14,6 +14,9 @@ http = ["dep:ureq", "dep:rustls", "dep:webpki-roots"]
 # § Audio). The default spawns pw-record and links no audio library.
 audio-pipewire = ["dep:pipewire"]
 audio-cpal = ["dep:cpal"]
+# The local speech engine's model download through the ureq adapter (src/http.rs). Off in every public build (stage 1
+# of the owner's 2026-12-25 approval).
+local-asr = ["dictation-core/local-asr"]
 
 [dependencies]
 dictation-core = { path = "../core" }

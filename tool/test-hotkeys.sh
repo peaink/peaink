@@ -602,7 +602,9 @@ live_checks() {
 
   echo
   echo "=== chains and app scope through the shipped binary ==="
-  FRONT="$(lsappinfo info -only bundleid "$(lsappinfo front)" | sed 's/.*="//; s/"$//')"
+  # The front app's bundle id, one line: some apps (seen with com.xunlei.Thunder in front, 2026-12-25) make lsappinfo
+  # print a [NULL] header and the key twice, and a multi-line value broke the fixture's sed and its TOML.
+  FRONT="$(lsappinfo info -only bundleid "$(lsappinfo front)" | awk -F'"' '/bundleID=/ { print $2; exit }')"
   : > "$MARKER"
   sed "s|@MARKER@|$MARKER|g; s|@FRONT@|$FRONT|g" "$ROOT/tool/fixtures/hotkeys/hotkeys-steps.toml" > "$WORK/steps.toml"
   # The swallower: a probe that runs nothing holds the out-of-scope chord, so a

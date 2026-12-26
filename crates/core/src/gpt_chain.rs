@@ -37,6 +37,13 @@ pub trait Shell: Sync {
     fn keyterms_for_polish(&self, text: &str) -> Vec<String>;
     /// The cache of the account's model list ([`polish_models::CACHE_FILE`]).
     fn models_cache(&self) -> PathBuf;
+    /// The local speech engine when the person chose it (dictation-core's `local_asr::choice::resolve`): `None` for the
+    /// ChatGPT chain, `Some(Err)` when it was chosen and cannot run (the dictation fails with that message; it never
+    /// goes to ChatGPT instead).
+    #[cfg(feature = "local-asr")]
+    fn local_engine(&self) -> Option<Result<std::sync::Arc<crate::local_asr::engine::LocalEngine>, Error>> {
+        None
+    }
     /// Runs `program` with `args`, bounded by `timeout`: its standard output when it exited 0.
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
         run_bounded(program, args, timeout)
@@ -171,6 +178,13 @@ pub fn transcribe_any(s: &dyn Shell, file: &Path, upload: Option<&Path>, progres
             s.log(&format!("[gpt-dictate] {name} is silent, not uploaded: {}", levels.describe()));
             return Err(Error::new(ErrorKind::NothingHeard, format!("nothing heard: the microphone was silent ({})", levels.describe())));
         }
+    }
+    // The local engine takes the whole recording (the WAV, never the Opus copy), whatever its length.
+    #[cfg(feature = "local-asr")]
+    if let Some(engine) = s.local_engine() {
+        let engine = engine?;
+        let bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+        return crate::transcriber::transcribe(&*engine, &Upload { file, bytes, levels: None }).map(|text| Long { text, seams: Vec::new(), chunks: 1 });
     }
     let secs = duration(s, file).unwrap_or(0.0);
     if secs <= SINGLE_REQUEST_S {

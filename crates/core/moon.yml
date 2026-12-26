@@ -11,7 +11,7 @@ tags: ['lang/rust', 'layer/tooling', 'dictation-gate']
 
 tasks:
   test:
-    script: '../../tool/cargo-test-timed core -q --locked -p dictation-core --features opus'
+    script: '../../tool/cargo-test-timed core -q --locked -p dictation-core --features opus,local-asr'
     options: { cache: false }
   # The Linux adapters (crates/linux): their tests on this host, and their Linux code
   # type-checked for Linux (needs `rustup target add x86_64-unknown-linux-gnu`), all but the HTTP

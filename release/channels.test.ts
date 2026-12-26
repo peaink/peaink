@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, checksumsFrom, loadRegistry, packageChannels, publish, render, renderText, report, sumsText, REGISTRY, type Ctx, type Run } from "./channels.ts";
+import { check, checksumsFrom, loadRegistry, localAsrPin, localAsrPlan, packageChannels, publish, render, renderText, report, sumsText, REGISTRY, type Ctx, type Run } from "./channels.ts";
 
 const ROOT = join(import.meta.dir, ".."); // the workspace (inkwire/ here, the public repository's root)
 const input = (over: Partial<Parameters<typeof renderText>[2]> = {}) => ({ version: "6.4.0", date: "2026-11-29", sha256: {}, example: false, ...over });
@@ -269,5 +269,59 @@ describe("package and sums", () => {
     expect(results.find((r) => r.channel === "deb-rpm")).toMatchObject({ status: "failed", detail: expect.stringContaining("tar.gz is not in") });
     expect(results.find((r) => r.channel === "install-script")?.status).toBe("ok");
     rmSync(assets, { recursive: true, force: true });
+  });
+});
+
+// The local speech engine (stage 2): the owner's one switch, [local_asr] offer, and the pin each app carries.
+describe("the local speech engine's helper", () => {
+  test("the switch is off in the registry, so a release builds no helper and no app with the feature", () => {
+    const reg = loadRegistry(ROOT);
+    expect(reg.localAsrOffer).toBe(false);
+    expect(localAsrPlan(reg).build).toBe(false);
+    expect(localAsrPlan(reg, true).build).toBe(true); // a rehearsal's override
+    const cli = Bun.spawnSync(["bun", "release/channels.ts", "local-asr-plan"], { cwd: ROOT });
+    expect(cli.stdout.toString()).toBe("off\n");
+  });
+
+  test("the pin is the line helper.rs parses: the release name, the size and the SHA-256 of the helper's own bytes", () => {
+    const reg = loadRegistry(ROOT);
+    const d = mkdtempSync(join(tmpdir(), "local-asr-pin-"));
+    try {
+      const f = join(d, "dictation-local-asr");
+      writeFileSync(f, "not really a program\n");
+      const sha = createHash("sha256").update(readFileSync(f)).digest("hex");
+      const pin = localAsrPin(reg, "linux", "6.30.0", f);
+      expect(pin.line).toBe(`${reg.product.slug}-6.30.0-local-asr-linux-x86_64-musl 21 ${sha}`);
+      expect(localAsrPin(reg, "windows", "6.30.0", f).asset.endsWith("-windows-x64.exe")).toBe(true);
+      expect(localAsrPin(reg, "mac", "6.30.0", f).asset.endsWith("-macos-arm64")).toBe(true);
+      expect(() => localAsrPin(reg, "beos", "6.30.0", f)).toThrow(/--system/);
+      expect(() => localAsrPin(reg, "linux", "6.30", f)).toThrow(/X\.Y\.Z/);
+      writeFileSync(join(d, "empty"), "");
+      expect(() => localAsrPin(reg, "linux", "6.30.0", join(d, "empty"))).toThrow(/empty/);
+      // --out copies the helper under its release name, executable, and SHA256SUMS then covers it.
+      const out = join(d, "out");
+      const cli = Bun.spawnSync(["bun", "release/channels.ts", "local-asr-pin", "--system", "linux", "--version", "6.30.0", "--file", f, "--out", out], { cwd: ROOT });
+      expect(cli.exitCode).toBe(0);
+      expect(cli.stdout.toString()).toBe(`${pin.line}\n`);
+      expect(readdirSync(out)).toEqual([pin.asset]);
+      expect(sumsText(reg, out, "6.30.0")).toBe(`${sha}  ${pin.asset}\n`);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test("a registry without every system's helper asset, or with a switch that is not a boolean, is refused", () => {
+    const d = mkdtempSync(join(tmpdir(), "local-asr-reg-"));
+    try {
+      cpSync(join(ROOT, "packaging"), join(d, "packaging"), { recursive: true });
+      const toml = join(d, REGISTRY);
+      const text = readFileSync(toml, "utf8");
+      writeFileSync(toml, text.replace("offer = false", 'offer = "no"'));
+      expect(() => loadRegistry(d)).toThrow(/offer must be true or false/);
+      writeFileSync(toml, text.replace(/^windows = "\{slug\}-\{version\}-local-asr.*$/m, ""));
+      expect(() => loadRegistry(d)).toThrow(/\[assets\.local_asr\] windows missing/);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   });
 });

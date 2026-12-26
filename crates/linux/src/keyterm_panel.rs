@@ -690,6 +690,94 @@ impl Act {
 }
 
 /// Text cut to `n` characters with "…".
+/// A field as screen readers get it: its text, the caret and the selection, in characters.
+pub fn field_text(f: &Field) -> crate::atspi::Text {
+    let n = f.text().chars().count();
+    let caret = f.before_cursor().chars().count();
+    crate::atspi::Text { content: f.text(), caret, selection: f.all_selected().then_some((0, n)).filter(|_| n > 0), editable: true }
+}
+
+/// The panel as screen readers get it (item 912): the count, the add field (a text entry: its text, caret and
+/// selection) with its kinds and Add, the terms as a list whose rows read "term, kind, list, uses" (the visible ones,
+/// the selection marked), the status line and the buttons. The keyboard's place is the focus: the field, else the
+/// selected row (or the term being edited in place). `origin` is the panel's top-left corner on the screen.
+pub fn accessible(m: &Model, origin: (i32, i32)) -> crate::atspi::Tree {
+    use crate::atspi::{role, state, Obj, Tree};
+    let l = &m.lay;
+    let r = |x: &Rect| Some((x.x as i32, x.y as i32, x.w.ceil() as i32, x.h.ceil() as i32));
+    let mut t = Tree::new("panel", role::WINDOW, "Key terms", (origin.0, origin.1, l.w as i32, l.h as i32));
+    t.origin = origin;
+    let mut head = Obj::new("count", role::LABEL, m.s.header());
+    head.rect = r(&l.header);
+    t.push(0, head);
+    let mut f = Obj::new("field", role::ENTRY, "Add or search a key term");
+    f.rect = r(&l.field);
+    f.text = Some(field_text(&m.add));
+    f.set(state::EDITABLE, true).set(state::FOCUSABLE, true).set(state::SINGLE_LINE, true);
+    let fi = t.push(0, f);
+    for (i, k) in l.kinds.iter().enumerate() {
+        let mut o = Obj::new(format!("kind:{i}"), role::RADIO_BUTTON, add_kind_label(i));
+        o.rect = r(k);
+        o.set(state::CHECKABLE, true).set(state::CHECKED, m.add_kind == i);
+        o.actions = vec!["click"];
+        t.push(0, o);
+    }
+    let mut add = Obj::new("add", role::PUSH_BUTTON, "Add");
+    add.rect = r(&l.add);
+    add.actions = vec!["click"];
+    t.push(0, add);
+    let mut list = Obj::new("terms", role::LIST, "Key terms");
+    list.rect = r(&l.rows);
+    let li = t.push(0, list);
+    let sel = m.selected();
+    let mut focus = (m.focus == Focus::Field).then_some(fi);
+    for slot in 0..l.visible_rows() {
+        let v = m.top + slot;
+        let Some(row) = m.s.row(v) else { break };
+        let cells: Vec<String> = kp::COLUMNS.iter().map(|(k, _)| m.s.cell(v, k)).collect();
+        let mut o = Obj::new(format!("row:{}", row.term), role::LIST_ITEM, cells.join(", "));
+        o.rect = r(&l.row(slot));
+        o.set(state::SELECTABLE, true).set(state::SELECTED, sel == Some(v)).set(state::FOCUSABLE, true).set(state::READ_ONLY, !row.editable());
+        if let Some((ev, ef)) = &m.edit {
+            if *ev == v {
+                o.role = role::ENTRY;
+                o.name = row.term.clone();
+                o.text = Some(field_text(ef));
+                o.set(state::EDITABLE, true);
+            }
+        }
+        let oi = t.push(li, o);
+        if m.focus == Focus::Table && sel == Some(v) {
+            focus = Some(oi);
+        }
+    }
+    let (status, bad) = &m.s.status;
+    if !status.is_empty() {
+        let mut st = Obj::new("status", role::STATUS_BAR, status.clone());
+        st.rect = r(&l.status);
+        st.attributes.push(("tone", if *bad { "error".into() } else { "info".into() }));
+        t.push(0, st);
+    }
+    if m.s.pending.is_some() {
+        let mut c = Obj::new("cancel", role::PUSH_BUTTON, "Cancel");
+        c.rect = r(&l.cancel);
+        c.actions = vec!["click"];
+        t.push(0, c);
+    }
+    let (label, on) = m.action();
+    let mut a = Obj::new("action", role::PUSH_BUTTON, label);
+    a.rect = r(&l.action);
+    a.actions = vec!["click"];
+    a.set(state::SENSITIVE, on).set(state::ENABLED, on);
+    t.push(0, a);
+    let mut close = Obj::new("close", role::PUSH_BUTTON, "Close");
+    close.rect = r(&l.close);
+    close.actions = vec!["click"];
+    t.push(0, close);
+    t.focus = focus;
+    t
+}
+
 pub fn shorten(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>()) }
 }

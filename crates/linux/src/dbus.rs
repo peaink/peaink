@@ -197,6 +197,42 @@ impl Conn {
         Message::from_parts(bytes, &mut Vec::new()).map_err(|e| err("a message from the bus", e))
     }
 
+    /// The socket, for a caller's own `poll` (the accessibility bridge joins the windows' event loops this way).
+    pub fn fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.r.get_ref().as_raw_fd()
+    }
+
+    /// Whether a message is already read: kept by a call, or in the read buffer, where `poll` cannot see it.
+    pub fn pending(&self) -> bool {
+        !self.kept.is_empty() || !self.r.buffer().is_empty()
+    }
+
+    /// Whether [`Conn::try_message`] has something to give now: [`Conn::pending`], or bytes on the socket.
+    pub fn ready(&self) -> bool {
+        if self.pending() {
+            return true;
+        }
+        if self.broken {
+            return false;
+        }
+        let mut p = libc::pollfd { fd: self.fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd on our own socket, no wait.
+        unsafe { libc::poll(&mut p, 1, 0) > 0 }
+    }
+
+    /// The next message when one is there ([`Conn::ready`]), else None; never waits for a message that has not begun.
+    /// The bus closing the connection is an error.
+    pub fn try_message(&mut self) -> Result<Option<Message>, String> {
+        if let Some(m) = self.kept.pop_front() {
+            return Ok(Some(m));
+        }
+        if !self.ready() {
+            return Ok(None);
+        }
+        self.read(Some(Duration::from_millis(50))).map(Some)
+    }
+
     /// The next message: one kept by an earlier [`Conn::call`] first, then the socket's, waiting for ever.
     pub fn next_message(&mut self) -> Result<Message, String> {
         match self.kept.pop_front() {

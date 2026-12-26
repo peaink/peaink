@@ -1050,6 +1050,124 @@ fn is_synthetic(response_type: u8) -> bool {
     response_type & 0x80 != 0
 }
 
+/// The pill's number in the resident's screen-reader bridge (its menu is [`crate::menu::A11Y_WIN`]).
+pub const A11Y_WIN: u32 = 1;
+/// The rename field's name, for screen readers.
+pub const FIELD_WORD: &str = "名称";
+/// What a screen reader hears for the recording pill's state, after the name.
+pub const RECORDING_WORD: &str = "正在录音";
+/// The key-terms mark's name, for screen readers.
+pub const TERMS_WORD: &str = "关键词";
+
+/// The words a screen reader gets for the pill's tooltips (the resident's, in the seat's language).
+#[derive(Debug, Clone, Default)]
+pub struct Tips {
+    pub name: String,
+    pub chip: String,
+    pub terms: String,
+}
+
+/// The pill as screen readers get it (item 912), for a view drawn `w` x `h` at `origin` on the screen, titled `title`
+/// (the display name). Idle: the name (a click renames it), the style chip (it opens the styles) and the key-terms
+/// mark, as buttons. Rename: the field as an editable entry with its text, caret and selection (focused: it holds the
+/// keyboard, so the pill is the active window to a screen reader while it is open), then Save and Cancel. Recording, transcribing: the state and the lines as labels, and the cancel
+/// control. Done and failed: the message as a label. Nothing takes the focus but the rename field, and the X focus never
+/// moves: the person's own window keeps it. A done message holds the dictation's start, and is read only when
+/// the person moves to it (the resident announces "done" without it).
+pub fn accessible(view: &View, w: f32, h: f32, origin: (i32, i32), title: &str, tips: &Tips, fonts: &mut Fonts) -> crate::atspi::Tree {
+    use crate::atspi::{role, state, Obj, Text, Tree};
+    let mut t = Tree::new("pill", role::WINDOW, title, (origin.0, origin.1, w as i32, h as i32));
+    t.origin = origin;
+    let row = row_h(fonts) as i32;
+    let span = |a: f32, b: f32| Some((a as i32, 0, (b - a).ceil() as i32, row));
+    let button = |key: &str, name: &str, desc: &str, rect| {
+        let mut o = Obj::new(key, role::PUSH_BUTTON, name);
+        o.description = desc.to_string();
+        o.actions = vec!["click"];
+        o.rect = rect;
+        o
+    };
+    let label = |key: &str, name: &str| {
+        let mut o = Obj::new(key, role::LABEL, name);
+        o.rect = Some((0, 0, w as i32, h as i32));
+        o
+    };
+    match view {
+        View::Idle { name, chip } => {
+            let b = idle_boxes(name, chip, fonts);
+            t.push(0, button("name", name, &tips.name, span(b.name.0, b.name.1)));
+            let mut c = button("chip", chip, &tips.chip, span(b.chip.0, b.chip.1));
+            c.set(state::HAS_POPUP, true);
+            t.push(0, c);
+            t.push(0, button("terms", TERMS_WORD, &tips.terms, span(b.terms.0, b.terms.1)));
+        }
+        View::Rename { text, before, all, placeholder, hint } => {
+            let b = rename_boxes(text, placeholder, fonts);
+            let mut f = Obj::new("field", role::ENTRY, FIELD_WORD);
+            f.description = placeholder.clone();
+            let n = text.chars().count();
+            f.text = Some(Text { content: text.clone(), caret: before.chars().count(), selection: (*all && n > 0).then_some((0, n)), editable: true });
+            f.set(state::EDITABLE, true).set(state::FOCUSABLE, true).set(state::SINGLE_LINE, true);
+            f.rect = span(b.field.0, b.field.1);
+            let fi = t.push(0, f);
+            t.push(0, button("save", SAVE_WORD, "", span(b.save.0, b.save.1)));
+            t.push(0, button("cancel", CANCEL_WORD, "", span(b.cancel.0, b.cancel.1)));
+            if !hint.is_empty() {
+                t.push(0, label("hint", hint));
+            }
+            t.focus = Some(fi);
+            // The field holds the keyboard (an X grab, not the focus): to a screen reader the pill is the active
+            // window while it is open, or Orca would not follow the field (it ignores focus in inactive windows).
+            t.active = true;
+        }
+        View::Recording { name, engine, input, chips, stop, hint, .. } => {
+            let mut st = label("state", &format!("{name} {RECORDING_WORD}"));
+            st.description = engine.clone();
+            t.push(0, st);
+            if !input.is_empty() {
+                t.push(0, label("input", input));
+            }
+            let styles: Vec<String> = chips.iter().map(|(c, on)| if *on { format!("{c} ✓") } else { c.clone() }).collect();
+            if !styles.is_empty() {
+                t.push(0, label("styles", &styles.join("  ")));
+            }
+            for (k, l) in [("stop", stop), ("hint", hint)] {
+                if !l.is_empty() {
+                    t.push(0, label(k, l));
+                }
+            }
+        }
+        View::Busy { label: l } => {
+            t.push(0, label("state", l.trim_end_matches([' ', '·'])));
+        }
+        View::Done { text } => {
+            t.push(0, label("done", text));
+        }
+        View::Failed { text } => {
+            let mut o = label("failed", text);
+            o.role = role::STATUS_BAR;
+            t.push(0, o);
+        }
+    }
+    if let Some((x, y, side)) = cancel_box(view, w, fonts) {
+        t.push(0, button("cancel-dictation", CANCEL_WORD, "", Some((x as i32, y as i32, side as i32, side as i32))));
+    }
+    t
+}
+
+impl Pill {
+    /// This pill now, as screen readers get it ([`accessible`]).
+    pub fn accessible(&self, fonts: &mut Fonts, title: &str) -> crate::atspi::Tree {
+        let tips = Tips { name: self.name_tip.clone(), chip: self.chip_tip.clone(), terms: self.terms_tip.clone() };
+        accessible(&self.view, f32::from(self.w), f32::from(self.h), self.pos, title, &tips, fonts)
+    }
+
+    /// The view shown now.
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+}
+
 pub fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }

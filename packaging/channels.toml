@@ -58,6 +58,21 @@ gnome = "{slug}-{version}-linux-gnome.tar.gz"     # the GNOME bundle (linux/gnom
 gnome_extension = "{slug}-{version}-gnome-extension.zip" # the Shell extension alone, as gnome-extensions pack writes it
 [assets.all]
 sums = "SHA256SUMS"
+# The local speech engine's helper (crates/local-asr), one bare program per system, uploaded only while
+# [local_asr] offer is true. The app downloads it from its own version's release when someone chooses the engine;
+# the asset's name, size and SHA-256 are pinned in that app (crates/core/src/local_asr/helper.rs).
+[assets.local_asr]
+mac = "{slug}-{version}-local-asr-macos-arm64"
+windows = "{slug}-{version}-local-asr-windows-x64.exe"
+linux = "{slug}-{version}-local-asr-linux-x86_64-musl"
+licences = "{slug}-{version}-local-asr-THIRD-PARTY-LICENSES.md" # transcribe.cpp's notices (ggml, miniz, Silero VAD), from the Linux build
+
+# The local speech engine (stage 2): the owner's one switch. While `offer` is false a release builds no helper,
+# pins none and builds every app without the `local-asr` feature, exactly as before; true makes every system's
+# release build its helper first, pin it into that system's app (built with the feature) and upload it with the
+# release. Read by `bun release/channels.ts local-asr-plan` in the workflow's plan job.
+[local_asr]
+offer = false
 
 # The channels (I1, owner 2026-11-29). step: "package" runs before SHA256SUMS is written (its files are
 # signed with the rest); "publish" runs after the release's upload. authorised: the owner's recorded

@@ -149,6 +149,10 @@ impl dictation_core::gpt_chain::Shell for MacShell {
         let r = run_process(program, args, None, timeout, None);
         r.ok().then_some(r.stdout)
     }
+    #[cfg(feature = "local-asr")]
+    fn local_engine(&self) -> Option<Result<std::sync::Arc<dictation_core::local_asr::engine::LocalEngine>, Error>> {
+        super::local_engine::resolve()
+    }
 }
 
 pub use dictation_core::gpt_chain::{ffmpeg, Long, SINGLE_REQUEST_S};

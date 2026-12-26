@@ -18,6 +18,10 @@ mod key_feed;
 mod menu_helper;
 mod name;
 mod keyterm_panel;
+#[cfg(feature = "local-asr")]
+mod local_engine;
+#[cfg(feature = "local-asr")]
+mod engine_window;
 mod panel_keys;
 mod panel_launch;
 mod rename;
@@ -389,6 +393,10 @@ pub fn run(mut args: Vec<String>) -> i32 {
     if a.len() == 1 && a[0] == "--rename-helper" {
         return rename::run_helper();
     }
+    #[cfg(feature = "local-asr")]
+    if a.first().is_some_and(|x| x == "--engine-window") {
+        return engine_window::run_helper(&a[1..]);
+    }
     if a.len() == 1 && a[0] == "--keyterms-panel" {
         return keyterm_panel::run_helper();
     }
@@ -415,6 +423,8 @@ pub fn run(mut args: Vec<String>) -> i32 {
         Some("add") => return add(&a[1..]),
         Some("commit") => return commit(&a[1..]),
         Some("app") => return app_bundle::cli(&a[1..]),
+        #[cfg(feature = "local-asr")]
+        Some("local-engine") => return local_engine::cli(&a[1..]),
         _ => {}
     }
     if a.len() == 2 && a[0] == "--permissions-report" {

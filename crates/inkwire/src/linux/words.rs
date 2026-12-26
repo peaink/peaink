@@ -51,11 +51,20 @@ pub fn no_pill(name: &str) -> String {
 /// The `cancel` action, in the pill's menu (item 473: while recording, transcribing or polishing).
 pub const CANCEL: &str = "取消这段录音";
 pub const RENAME_HINT: &str = "点击改名";
+/// What a screen reader hears when a recording starts, when it stops, and when the text was typed (item 912; never
+/// the text itself).
+pub const A11Y_RECORDING: &str = "开始录音";
+pub const A11Y_STOPPED: &str = "录音结束";
+pub const A11Y_DONE: &str = "已输入";
 pub const RENAME_MENU: &str = "改名…";
 /// The settings folder's item (the core's English is `folders::MENU`): the folder picker, then a restart.
 pub const SETTINGS_FOLDER_MENU: &str = "设置文件夹…";
 /// The menu's way to the key-term panel (item 572), beside a click on the key-terms mark.
 pub const KEYTERMS_MENU: &str = "关键词…";
+/// The local speech engine's window (feature `local-asr`): Chinese for the seat, the core's English beside it, since the
+/// window itself is English for now.
+#[cfg(feature = "local-asr")]
+pub const ENGINE_MENU: &str = "本机语音识别（Speech on this computer）…";
 pub const CHIP_HINT: &str = "点击选择下一段的润色风格";
 /// The key-terms mark at the idle strip's right end (item 572): a click opens the key-term panel beneath the pill.
 pub const TERMS_HINT: &str = "关键词（Key terms）：点击查看、添加、修改";

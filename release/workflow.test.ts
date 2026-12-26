@@ -89,6 +89,8 @@ describe("the plan job's script", () => {
     expect(r.output).toContain("dry_run=true\n");
     const version = spawnSync("bun", ["release/check.ts", "version"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
     expect(r.output).toContain(`version=${version}\n`);
+    // The real channels.toml: the local speech engine stays out (stage 2, until the owner turns [local_asr] offer on).
+    expect(r.output).toContain("local_asr=off\n");
   });
 
   test("a dispatch with dry_run=false is refused before anything is built", () => {
@@ -267,4 +269,69 @@ describe("every commit and tag dated +0000 before anything is tagged or released
       } finally { done(); }
     }, 30_000); // git in throwaway repositories: slow under a loaded gate
   });
+});
+
+// The local speech engine (stage 2) stays out of every release until the owner turns packaging/channels.toml's
+// [local_asr] offer on: no helper built, pinned or uploaded, and every app built without the local-asr feature.
+describe("the local speech engine's release steps are off unless the plan says build", () => {
+  const ON = "needs.plan.outputs.local_asr == 'build'";
+  // Anything that builds, signs, pins, carries or gathers the helper, or builds an app with the feature.
+  const TOUCHES = /local-asr\/build\.sh|--local-asr\b|--features local-asr|local-asr-pin|local-asr-assets|mac-local-asr|local-asr-helper\.pin/;
+  const steps = Object.entries(wf.jobs).flatMap(([job, j]) => (j.steps ?? []).map((s) => ({ job, s })));
+  const touching = steps.filter(({ s }) => TOUCHES.test(`${s.run ?? ""}\n${JSON.stringify((s as any).with ?? {})}`));
+
+  test("the plan job reads the switch and passes it on as an output", () => {
+    expect(wf.jobs.plan.steps!.find((s) => s.id === "plan")!.run).toContain("bun release/channels.ts local-asr-plan");
+    expect((wf.jobs.plan as any).outputs.local_asr).toBe("${{ steps.plan.outputs.local_asr }}");
+  });
+
+  test("every step that touches the helper either runs only under the plan or checks LOCAL_ASR = build itself", () => {
+    expect(touching.length).toBeGreaterThanOrEqual(9);
+    for (const { job, s } of touching) {
+      const gated = (s.if ?? "").includes(ON);
+      const checks = s.env?.LOCAL_ASR === "${{ needs.plan.outputs.local_asr }}" && /\[ "\$LOCAL_ASR" (!=|=) build \]/.test(s.run ?? "");
+      expect({ job, step: label(s), gated: gated || checks }).toEqual({ job, step: label(s), gated: true });
+    }
+  });
+
+  test("each system builds its helper, and each helper is in the release, when the plan says build", () => {
+    for (const [job, sys] of [["build-linux", "linux"], ["build-windows", "windows"], ["build-mac", "mac"]]) {
+      const s = wf.jobs[job].steps!.find((x) => (x.run ?? "").includes(`release/local-asr/build.sh ${sys}`));
+      expect({ job, if: s?.if }).toEqual({ job, if: ON });
+    }
+    const sign = wf.jobs.sign.steps!.find((s) => (s.run ?? "").includes("--identifier \"$IDENTITY_RDNS.local-asr\""));
+    expect(sign?.run).toContain("local-asr-helper.pin");
+    // The helper is signed and its pin written before the bundle is signed, so the bundle's signature seals the pin.
+    expect(sign!.run!.indexOf("local-asr-helper.pin")).toBeLessThan(sign!.run!.lastIndexOf("bash release/sign-mac.sh \"$app\""));
+    const gather = wf.jobs.release.steps!.find((s) => (s.run ?? "").includes("local-asr-assets"))!.run!;
+    // Gathered before SHA256SUMS is written, so the sums and the attestations cover the helpers.
+    expect(gather.indexOf("local-asr-assets")).toBeLessThan(gather.indexOf("channels.ts sums"));
+  });
+
+  // The three build steps' own scripts, run with `bash` replaced by a recorder: off passes nothing new, build passes
+  // the helper (Linux, Windows) or the feature (the Mac, whose pin is written at signing).
+  const builds: [string, RegExp][] = [["build-linux", /release\/build-linux\.sh/], ["build-windows", /release\/build-windows\.sh/], ["build-mac", /packaging\/mac\/bundle\.sh/]];
+  const calls = (job: string, re: RegExp, plan: string) => {
+    const s = wf.jobs[job].steps!.find((x) => re.test(x.run ?? ""))!;
+    const d = mkdtempSync(join(tmpdir(), "release-local-asr-"));
+    try {
+      const rec = join(d, "calls");
+      const r = spawnSync("bash", ["-c", `bash() { printf '%s\\n' "$*" >> "$REC"; }; bun() { :; }\n${s.run}`], {
+        cwd: ROOT, encoding: "utf8", env: { ...process.env, REC: rec, LOCAL_ASR: plan, VERSION: "0.0.0", STORE: "false", RUNNER_TEMP: d },
+      });
+      expect(r.status).toBe(0);
+      return readFileSync(rec, "utf8").split("\n").find((l) => re.test(l))!;
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  };
+  for (const [job, re] of builds) {
+    test(`${job}: off builds exactly as before; build adds the helper or the feature`, () => {
+      const off = calls(job, re, "off");
+      expect(off).not.toMatch(/local-asr/);
+      const on = calls(job, re, "build");
+      expect(on).toMatch(job === "build-mac" ? / --features local-asr$/ : / --local-asr \S+\/local-asr\/dictation-local-asr(\.exe)?$/);
+      expect(on.startsWith(off)).toBe(true);
+    });
+  }
 });
