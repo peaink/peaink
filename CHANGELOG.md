@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.22.2](https://github.com/peaink/peaink/compare/v6.22.1...v6.22.2) - 2026-12-26
+
+### Fixed
+
+- *(dictation)* whole dictations on macOS 27, whose voice trigger muted the built-in mic ([#48](https://github.com/peaink/peaink/pull/48))
+
 ## [6.22.1](https://github.com/peaink/peaink/compare/v6.22.0...v6.22.1) - 2026-12-23
 
 ### Fixed

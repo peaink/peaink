@@ -5,4 +5,4 @@ members = ["crates/core", "crates/inkwire", "crates/linux", "crates/local-asr", 
 
 # The product's one version; every crate inherits it (version.workspace = true).
 [workspace.package]
-version = "6.22.1"
+version = "6.22.2"
