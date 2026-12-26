@@ -1,0 +1,35 @@
+[package]
+name = "dictation-local-asr"
+version.workspace = true
+edition = "2021"
+description = "The local speech engine's helper: Qwen3-ASR through transcribe.cpp in a process of its own, started by the app for a dictation and gone after an idle time"
+publish = false
+
+# Built only on purpose (release/local-asr/build.sh, the gates' local-asr tasks): no public package carries it yet
+# (stage 1 of the owner's 2026-12-25 approval, crates/local-asr/README.md). It is a
+# workspace member so it shares the one Cargo.lock, but nothing depends on it, so `cargo build -p dictation` and
+# `-p dictation-mac` never compile ggml.
+
+[[bin]]
+name = "dictation-local-asr"
+path = "src/main.rs"
+
+[dependencies]
+# The protocol and the WAV reader the app side uses (../core, feature local-asr): one definition for both ends.
+dictation-core = { path = "../core", features = ["local-asr"] }
+serde_json = "1"
+
+# transcribe.cpp (MIT; ggml MIT, miniz MIT, Silero VAD MIT, all vendored in the -sys crate) through its own Rust binding.
+# Pinned exactly: its family types are non-exhaustive and its -sys crate builds the C++ from source with CMake.
+# Metal on the Mac (the measured build, round 1b); the CPU backend on Windows and Linux for now.
+[target.'cfg(target_os = "macos")'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

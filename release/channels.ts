@@ -55,6 +55,8 @@ export interface Registry {
   tags: Record<string, string>;
   assets: Record<string, Record<string, string>>;
   channels: Channel[];
+  /** [local_asr] offer: the owner's switch for the local speech engine's helper (stage 2); false unless set. */
+  localAsrOffer: boolean;
 }
 export interface RenderInput {
   version: string;
@@ -117,7 +119,10 @@ export function loadRegistry(root: string): Registry {
   });
   const product = { ...(raw.product ?? {}), ...brandProduct(root) };
   slugOf = product.slug;
-  return { product, tags: raw.tags ?? {}, assets: raw.assets ?? {}, channels };
+  const offer = raw.local_asr?.offer ?? false;
+  if (typeof offer !== "boolean") throw new Error(`${REGISTRY}: [local_asr] offer must be true or false`);
+  for (const sys of LOCAL_ASR_SYSTEMS) if (!raw.assets?.local_asr?.[sys]) throw new Error(`${REGISTRY}: [assets.local_asr] ${sys} missing`);
+  return { product, tags: raw.tags ?? {}, assets: raw.assets ?? {}, channels, localAsrOffer: offer };
 }
 
 const VERSION = /^\d+\.\d+\.\d+$/;
@@ -206,6 +211,37 @@ export function msixPlan(product: Record<string, string>, storePublish: boolean)
   const what = `${missing.map((k) => `product.${k}`).join(", ")} empty in ${REGISTRY}`;
   if (storePublish) throw new Error(`MSSTORE_PUBLISH is 'true' but ${what}: fill the identity Partner Center assigned, or turn the Store job off`);
   return { build: false, reason: `${what} and the Store job off: no MSIX this release (the zip and every other file still ship)` };
+}
+
+/** The systems that have a local speech engine helper, each an [assets.local_asr] key. */
+export const LOCAL_ASR_SYSTEMS = ["mac", "windows", "linux"] as const;
+
+/**
+ * Whether a release builds, pins and uploads the local speech engine's helper (stage 2; owner's switch [local_asr]
+ * offer). "off": no helper is built and every app is built without the `local-asr` feature, so a release is exactly
+ * what it was before the engine existed; "build": each system's job builds its helper first and its app with the
+ * feature and the helper's pin. `override` is for a rehearsal of the on path only; the workflow never passes it.
+ */
+export function localAsrPlan(reg: Registry, override?: boolean): { build: boolean; reason: string } {
+  const offer = override ?? reg.localAsrOffer;
+  const why = override === undefined ? `[local_asr] offer = ${offer} in ${REGISTRY}` : `--offer ${override} (a rehearsal; ${REGISTRY} says ${reg.localAsrOffer})`;
+  return offer
+    ? { build: true, reason: `${why}: every system's helper is built, pinned into its app and uploaded` }
+    : { build: false, reason: `${why}: no helper, no pin, every app built without the local-asr feature` };
+}
+
+/**
+ * The pin a release writes into its app for one system's helper: `<asset> <bytes> <sha256>`, the line
+ * crates/core/src/local_asr/helper.rs parses (on Windows and Linux compiled in as DICTATION_LOCAL_ASR_HELPER_PIN, on
+ * the Mac the bundle's Contents/Resources/local-asr-helper.pin). The asset is the helper file itself, renamed.
+ */
+export function localAsrPin(reg: Registry, system: string, version: string, file: string): { asset: string; line: string } {
+  if (!(LOCAL_ASR_SYSTEMS as readonly string[]).includes(system)) throw new Error(`--system must be one of ${LOCAL_ASR_SYSTEMS.join(", ")}`);
+  if (!VERSION.test(version)) throw new Error(`--version must be X.Y.Z, got ${version}`);
+  const bytes = readFileSync(file);
+  if (bytes.length === 0) throw new Error(`${file} is empty`);
+  const asset = assetName(reg, `local_asr.${system}`, version);
+  return { asset, line: `${asset} ${bytes.length} ${createHash("sha256").update(bytes).digest("hex")}` };
 }
 
 /** Renders the chosen channels into `out/<channel>/<template path>`; returns the files written. */
@@ -467,6 +503,9 @@ export const SPEC = {
     check: { args: [], effect: "read-only: every template renders with --example and parses" },
     package: { args: ["--version X.Y.Z", "--assets DIR"], effect: "writes the .deb, .rpm and install.sh into DIR (needs nfpm)" },
     sums: { args: ["--version X.Y.Z", "--assets DIR"], effect: "writes DIR/SHA256SUMS over the registered assets present" },
+    "local-asr-plan": { args: ["[--offer true|false]"], effect: "read-only: prints build or off for the local speech engine's helper (the reason on stderr); --offer overrides the registry for a rehearsal" },
+    "local-asr-pin": { args: ["--system mac|windows|linux", "--version X.Y.Z", "--file HELPER", "[--out DIR]"], effect: "prints the helper's pin line; --out copies the helper into DIR under its release name" },
+    "local-asr-assets": { args: ["--version X.Y.Z"], effect: "read-only: prints the release names of every [assets.local_asr] file (the three helpers and their licences), one a line" },
     "msix-plan": { args: ["[--store-publish true|false]"], effect: "read-only: prints build or skip (the reason on stderr); exit 1 when the Store job is on and the identity is empty" },
     publish: { args: ["--version X.Y.Z", "--assets DIR", "[--channel ID]...", "[--dry-run]", "[--json]"], effect: "pushes the tap, submits the MSIX to the Store, syncs the signed apt and rpm repository to R2, checks the release's assets; each channel isolated; --dry-run prints the commands" },
     list: { args: ["[--json]"], effect: "read-only: channels, steps, authorisations, how a release gets there" },
@@ -514,6 +553,44 @@ async function main(argv: string[]): Promise<number> {
     const plan = msixPlan(loadRegistry(root).product, publish === "true");
     console.error(`release/channels: ${plan.reason}`);
     console.log(plan.build ? "build" : "skip");
+    return 0;
+  }
+  if (cmd === "local-asr-plan") {
+    const [offer] = flagValues(rest, "--offer");
+    if (offer !== undefined && offer !== "true" && offer !== "false") {
+      console.error("local-asr-plan: --offer must be true or false");
+      return 64;
+    }
+    const plan = localAsrPlan(loadRegistry(root), offer === undefined ? undefined : offer === "true");
+    console.error(`release/channels: ${plan.reason}`);
+    console.log(plan.build ? "build" : "off");
+    return 0;
+  }
+  if (cmd === "local-asr-pin" || cmd === "local-asr-assets") {
+    const [version] = flagValues(rest, "--version");
+    const reg = loadRegistry(root);
+    if (!version || !VERSION.test(version)) {
+      console.error(`${cmd} needs --version X.Y.Z`);
+      return 64;
+    }
+    if (cmd === "local-asr-assets") {
+      for (const key of Object.keys(reg.assets.local_asr)) console.log(assetName(reg, `local_asr.${key}`, version));
+      return 0;
+    }
+    const [system] = flagValues(rest, "--system");
+    const [file] = flagValues(rest, "--file");
+    if (!system || !file) {
+      console.error("local-asr-pin needs --system mac|windows|linux, --version X.Y.Z and --file HELPER");
+      return 64;
+    }
+    const pin = localAsrPin(reg, system, version, file);
+    const [out] = flagValues(rest, "--out");
+    if (out) {
+      mkdirSync(out, { recursive: true });
+      cpSync(file, join(out, pin.asset));
+      chmodSync(join(out, pin.asset), 0o755);
+    }
+    console.log(pin.line);
     return 0;
   }
   if (cmd === "render") {

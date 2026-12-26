@@ -103,6 +103,9 @@ pub struct Resident {
     x: Option<X>,
     fonts: Fonts,
     pill: Option<PillWin>,
+    /// Screen readers (item 912): the pill and its menu over AT-SPI. With X only; connected to the accessibility bus
+    /// only while a screen reader is on (until then one session-bus connection that listens, and nothing is built).
+    a11y: Option<dictation_linux::atspi::Bridge>,
     d: Dictation,
     templates: Vec<Template>,
     default_template: String,
@@ -401,6 +404,7 @@ impl Resident {
             cfg,
             kind,
             backend,
+            a11y: pill.as_ref().map(|_| dictation_linux::atspi::Bridge::new(dictation_core::brand::DISPLAY_NAME, log)),
             x,
             fonts,
             pill,
@@ -577,6 +581,11 @@ impl Resident {
         let panel_fd = self.panel.as_ref().map(|c| c.pidfd).filter(|fd| *fd >= 0);
         let panel_poll = self.panel.as_ref().is_some_and(|c| c.pidfd < 0);
         base.extend(panel_fd);
+        let a11y_fds: Vec<RawFd> = self.a11y.as_ref().map(|b| b.fds()).unwrap_or_default();
+        base.extend(&a11y_fds);
+        if self.a11y.as_ref().is_some_and(|b| b.pending()) {
+            self.a11y_requests();
+        }
         let first_key = base.len();
         base.extend(self.reader.fds());
         let mut fds: Vec<libc::pollfd> = base.into_iter().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
@@ -618,6 +627,8 @@ impl Resident {
                 }
             } else if Some(f.fd) == panel_fd {
                 self.reap_panel();
+            } else if a11y_fds.contains(&f.fd) {
+                self.a11y_requests();
             } else if self.hotplug.as_ref().is_some_and(|h| h.fd == f.fd) {
                 let ch = self.hotplug.as_ref().unwrap().drain();
                 if ch.input && self.gnome.is_none() {
@@ -1100,12 +1111,88 @@ impl Resident {
         }
         self.follow_panel();
         if self.view.as_ref().map(std::mem::discriminant) != Some(std::mem::discriminant(&v)) {
+            self.announce_view(&v);
             // A failure's reason, never a transcript (done shows the text).
             let why = if matches!(self.state, "failed" | "refused") { self.message.chars().take(60).collect::<String>() } else { String::new() };
             log(&format!("view: {} {why:?} template={}", self.state, self.template));
         }
         self.view = Some(v);
         self.sync_shown();
+        self.sync_a11y();
+    }
+
+    /// The pill to the screen-reader bridge, as it is now (hidden: gone). Built only while a screen reader is on, so a
+    /// recording's frames cost nothing without one.
+    fn sync_a11y(&mut self) {
+        let (Some(b), Some(pl)) = (self.a11y.as_mut(), self.pill.as_ref()) else { return };
+        if !b.live() {
+            return;
+        }
+        if pl.is_mapped() {
+            let t = pl.accessible(&mut self.fonts, &self.name);
+            b.set(dictation_linux::pill::A11Y_WIN, t, false);
+        } else {
+            b.remove(dictation_linux::pill::A11Y_WIN);
+        }
+    }
+
+    /// What a screen reader hears when the pill's state changes: its own short words, never the dictated text.
+    fn announce_view(&mut self, v: &View) {
+        let Some(b) = self.a11y.as_mut().filter(|b| b.live()) else { return };
+        let was_recording = matches!(self.view, Some(View::Recording { .. }));
+        let pill = dictation_linux::pill::A11Y_WIN;
+        match v {
+            View::Recording { .. } => b.announce(pill, words::A11Y_RECORDING, false),
+            View::Busy { label } => {
+                if was_recording {
+                    b.announce(pill, words::A11Y_STOPPED, false);
+                }
+                b.announce(pill, label.trim_end_matches([' ', '·']), false);
+            }
+            View::Done { .. } => b.announce(pill, words::A11Y_DONE, false),
+            View::Failed { text } => b.announce(pill, text, true),
+            View::Idle { .. } if was_recording => b.announce(pill, words::A11Y_STOPPED, false),
+            _ => {}
+        }
+    }
+
+    /// What a screen reader asked of the pill, done as the matching click would.
+    fn a11y_requests(&mut self) {
+        let Some(b) = self.a11y.as_mut() else { return };
+        let pill = dictation_linux::pill::A11Y_WIN;
+        for r in b.pump() {
+            match r {
+                dictation_linux::atspi::Request::Act { window, key, .. } if window == pill => match key.as_str() {
+                    "name" => self.begin_rename(dictation_linux::x11rb::CURRENT_TIME),
+                    "chip" | "terms" => {
+                        let Some((fx, fy, _, fh)) = self.pill.as_ref().map(|p| p.frame()) else { continue };
+                        if key == "chip" {
+                            self.menu(fx as i16, (fy + fh) as i16, dictation_linux::x11rb::CURRENT_TIME, true);
+                        } else {
+                            self.toggle_panel(dictation_linux::x11rb::CURRENT_TIME);
+                        }
+                    }
+                    "save" => self.end_rename(true, "a screen reader's press"),
+                    "cancel" => self.end_rename(false, "a screen reader's press"),
+                    "cancel-dictation" => {
+                        log("the pill's cancel control was pressed through a screen reader");
+                        self.act(Action::Cancel, "polished");
+                    }
+                    _ => {}
+                },
+                dictation_linux::atspi::Request::SetText { window, key, text, .. } if window == pill && key == "field" => {
+                    if self.editing.is_some() {
+                        let mut f = name_field::Field::new("");
+                        f.insert(&text);
+                        self.editing = Some(f);
+                        self.set_timer(Timer::RenameIdle, RENAME_IDLE);
+                        self.render_rename();
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.sync_a11y();
     }
 
     /// The pill on screen or not: in the tray (item 184) only while something happens (a
@@ -1277,6 +1364,7 @@ impl Resident {
             pl.show(x, &mut self.fonts, v.clone());
         }
         self.view = Some(v);
+        self.sync_a11y();
     }
 
     /// End the rename: save the field (Enter, a click outside, the idle timeout) or not (Esc, a
@@ -1639,6 +1727,8 @@ impl Resident {
         const RENAME: u32 = 10;
         const SETTINGS_FOLDER: u32 = 11;
         const KEYTERMS: u32 = 12;
+        #[cfg(feature = "local-asr")]
+        const ENGINE: u32 = 13;
         const TEMPLATE: u32 = 100;
         const REDO: u32 = 200;
         let (k1, k2) = (key_name(self.cfg.polished_key), key_name(self.cfg.raw_key));
@@ -1693,6 +1783,8 @@ impl Resident {
             items.push(Item::action(words::SETTINGS_FOLDER_MENU, SETTINGS_FOLDER, !busy && !recording));
             let shown = self.pill.as_ref().is_some_and(|p| p.is_mapped());
             items.push(Item::action(words::KEYTERMS_MENU, KEYTERMS, !busy && !recording && shown));
+            #[cfg(feature = "local-asr")]
+            items.push(Item::action(words::ENGINE_MENU, ENGINE, true));
             if self.p.seat.guide.is_some() {
                 items.push(Item::action("使用说明", GUIDE, true));
             }
@@ -1702,7 +1794,7 @@ impl Resident {
         if let Some(pl) = self.pill.as_mut() {
             pl.hide_tooltip(x);
         }
-        let chosen = Menu::run(x, &mut self.fonts, items, (at_x, at_y), time);
+        let chosen = Menu::run(x, &mut self.fonts, items, (at_x, at_y), time, self.a11y.as_mut());
         match chosen {
             Some(START) => {
                 self.act(Action::Start, "polished");
@@ -1728,6 +1820,8 @@ impl Resident {
             Some(RENAME) => self.begin_rename(x11rb_current_time()),
             Some(SETTINGS_FOLDER) => self.choose_settings_folder(),
             Some(KEYTERMS) => self.toggle_panel(x11rb_current_time()),
+            #[cfg(feature = "local-asr")]
+            Some(ENGINE) => super::local_engine::open_window(),
             Some(REDO_RAW) => {
                 self.reprocess("raw", Duration::from_millis(350));
             }

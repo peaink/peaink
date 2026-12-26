@@ -283,11 +283,23 @@ impl Config {
 
     /// config.toml read key by key: each setting checked on its own, so one wrong value costs only
     /// that setting.
+    /// config.toml with this PC's overlays as it is on disk now (the engine's screen reads its choice again after a
+    /// write; the resident reads it at each dictation through `folder`).
+    #[cfg(feature = "local-asr")]
+    pub fn folder_now(&self) -> dictation_core::layers::FolderConfig {
+        Self::settings_from(&self.settings_dir).1
+    }
+
     fn settings_from(state_dir: &std::path::Path) -> (Settings, dictation_core::layers::FolderConfig, Vec<String>, Result<(), String>) {
         use dictation_core::layers::{problem_at_key, FolderConfig, Known};
         use dictation_core::chatgpt::proxy;
         // config.toml with this PC's overlays (hosts\<computer>.toml, its drop-ins, config.local.toml).
-        let folder = match FolderConfig::load_for(state_dir, Known { scalars: SETTING_KEYS, tables: &[(proxy::TABLE, proxy::FIELDS)] }, &Self::computer()) {
+        // The local engine's [engine] table is known only to a build with the feature (a public build calls it unknown).
+        #[cfg(not(feature = "local-asr"))]
+        let tables: &[(&str, &[&str])] = &[(proxy::TABLE, proxy::FIELDS)];
+        #[cfg(feature = "local-asr")]
+        let tables: &[(&str, &[&str])] = &[(proxy::TABLE, proxy::FIELDS), (dictation_core::local_asr::choice::TABLE, dictation_core::local_asr::choice::FIELDS)];
+        let folder = match FolderConfig::load_for(state_dir, Known { scalars: SETTING_KEYS, tables }, &Self::computer()) {
             Ok(f) => f,
             Err(p) => return (Settings::default(), FolderConfig::default(), vec![format!("{p} (all settings at their defaults)")], Err(p.to_string())),
         };

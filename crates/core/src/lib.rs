@@ -37,6 +37,7 @@
 //! - [`layers`]: the settings folder: built-in defaults compiled in from `inkwire/examples/`, the person's
 //!   files layered over them (merge rules, versions, file:line:column problems), `config.toml`, `adopt`.
 //! - [`kept`]: a value built from files, kept until one of them changes (path, size, time).
+//! - [`digital_silence`]: stretches of exact zero samples in a recording (a muted input, not a quiet room).
 //! - [`idle_drop`]: a value shared while in use and briefly after, then dropped (the HTTP adapters' one agent).
 //! - [`queue`]: the file names and text of the queue the Mac writes for another machine to
 //!   type.
@@ -72,12 +73,15 @@ pub mod double_tap;
 pub mod env;
 pub mod folders;
 pub mod gpt_chain;
+pub mod digital_silence;
 pub mod idle_drop;
 pub mod keyterm_panel;
 pub mod keyterms;
 pub mod last_good;
 pub mod layers;
 pub mod kept;
+#[cfg(feature = "local-asr")]
+pub mod local_asr;
 #[cfg(feature = "opus")]
 pub mod opus;
 pub mod pill_spot;

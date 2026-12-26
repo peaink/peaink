@@ -12,6 +12,11 @@ publish = false
 name = "dictation-mac"  # tool/build.sh stages it as .build/release/dictation; deploy.sh installs it as Inkwire/inkwire until PR 6
 path = "src/main.rs"
 
+[features]
+# The local speech engine (dictation-core's local_asr: `dictation local-engine`, config.toml's [engine] in the dictation
+# path). Off in every public build: stage 1 of the owner's 2026-12-25 approval (crates/local-asr/README.md).
+local-asr = ["dictation-core/local-asr", "objc2-app-kit/NSProgressIndicator", "objc2-foundation/NSTimer", "objc2-foundation/NSDictionary"]
+
 [dependencies]
 dictation-core = { path = "../core", features = ["opus", "speech-server"] }
 serde = { version = "1", features = ["derive"] }

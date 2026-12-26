@@ -53,6 +53,13 @@ rc=0; tool/cargo-fast xwin test --locked --target "$TARGET" -p dictation -p dict
 gt_emit "wine:unit-tests" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
 [ "$rc" = 0 ] || exit "$rc"
 
+# The local speech engine's app side on Windows (dictation-core feature local-asr, off in public builds): its download,
+# protocol and engine tests, the engine's against a fake helper that is the test executable run again under Wine.
+gt_start
+rc=0; tool/cargo-fast xwin test --locked --target "$TARGET" -p dictation-core --features opus,local-asr local_asr || rc=$?
+gt_emit "wine:local-asr-tests" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
+[ "$rc" = 0 ] || exit "$rc"
+
 gt_start
 rc=0; tool/cargo-fast xwin build --locked --target "$TARGET" --profile fast -p dictation || rc=$?
 gt_emit "wine:build-exe" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
@@ -108,5 +115,22 @@ if command -v xvfb-run >/dev/null; then
 else
   echo "wine:keyterm-panel: skipped (no xvfb-run on this host)"
   gt_emit "wine:keyterm-panel" skip windows
+fi
+[ "$rc" = 0 ] || exit "$rc"
+
+# The local speech engine's window (stage 2; feature local-asr, so a build of its own in a target folder of its own,
+# never the exe the rest of this run tested): every demo screen's names, roles and keys through MSAA, and a picture of
+# each in light and dark; tool/test-engine-window-windows.sh says what it checks. DICTATION_ENGINE_SHOTS keeps them.
+gt_start
+if command -v xvfb-run >/dev/null; then
+  rc=0; CARGO_TARGET_DIR="$WS/target/local-asr-control" tool/cargo-fast xwin build --locked --target "$TARGET" --profile fast -p dictation --features local-asr || rc=$?
+  if [ "$rc" = 0 ]; then
+    WINEPREFIX="${KTP_WINEPREFIX:-$HOME/.cache/inkwire-wine/prefix-panel}" bash tool/test-engine-window-windows.sh "$WS/target/local-asr-control/$TARGET/fast/dictation.exe" || rc=$?
+    WINEPREFIX="${KTP_WINEPREFIX:-$HOME/.cache/inkwire-wine/prefix-panel}" wineserver -k 2>/dev/null || true
+  fi
+  gt_emit "wine:engine-window" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
+else
+  echo "wine:engine-window: skipped (no xvfb-run on this host)"
+  gt_emit "wine:engine-window" skip windows
 fi
 exit "$rc"

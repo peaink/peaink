@@ -149,9 +149,85 @@ fn close(x: &X, l: Level) {
     let _ = x.conn.destroy_window(l.win);
 }
 
+/// The menu as screen readers get it (item 912): a popup menu of items (radio items with their state, a submenu as a
+/// menu that is expanded while open, its items inside it, separators), the item under the keyboard or the pointer
+/// focused. Rectangles are relative to the first level's corner, `origin` on the screen.
+pub fn accessible(levels: &[(Vec<Item>, i32, i32, i32, i32, Option<usize>)]) -> crate::atspi::Tree {
+    use crate::atspi::{role, state, Obj, Tree};
+    let Some(first) = levels.first() else { return Tree::default() };
+    let origin = (first.1, first.2);
+    let mut t = Tree::new("menu", role::POPUP_MENU, "", (origin.0, origin.1, first.3, first.4));
+    t.origin = origin;
+    fn add(t: &mut Tree, levels: &[(Vec<Item>, i32, i32, i32, i32, Option<usize>)], li: usize, parent: usize, prefix: &str, origin: (i32, i32)) {
+        let (items, lx, ly, lw, _, hover) = &levels[li];
+        let mut top = 4;
+        for (i, it) in items.iter().enumerate() {
+            let h = it.height();
+            let rect = Some((lx - origin.0, ly - origin.1 + top, *lw, h));
+            top += h;
+            let (key, mut o) = match it {
+                Item::Separator => (format!("{prefix}sep:{i}"), Obj::new(format!("{prefix}sep:{i}"), role::SEPARATOR, "")),
+                Item::Action { label, radio, enabled, .. } => {
+                    let mut o = Obj::new(format!("{prefix}{label}"), if radio.is_some() { role::RADIO_MENU_ITEM } else { role::MENU_ITEM }, label.clone());
+                    if let Some(on) = radio {
+                        o.set(state::CHECKABLE, true).set(state::CHECKED, *on);
+                    }
+                    o.set(state::ENABLED, *enabled).set(state::SENSITIVE, *enabled).set(state::SELECTABLE, *enabled).set(state::FOCUSABLE, *enabled);
+                    o.actions = vec!["click"];
+                    (o.key.clone(), o)
+                }
+                Item::Sub { label, enabled, .. } => {
+                    let mut o = Obj::new(format!("{prefix}{label}"), role::MENU, label.clone());
+                    o.set(state::ENABLED, *enabled).set(state::SENSITIVE, *enabled).set(state::SELECTABLE, *enabled).set(state::FOCUSABLE, *enabled).set(state::HAS_POPUP, true).set(state::EXPANDABLE, true);
+                    o.actions = vec!["click"];
+                    (o.key.clone(), o)
+                }
+            };
+            o.rect = rect;
+            let open_sub = matches!(it, Item::Sub { .. }) && *hover == Some(i) && levels.len() > li + 1;
+            o.set(state::EXPANDED, open_sub).set(state::SELECTED, *hover == Some(i));
+            let idx = t.push(parent, o);
+            if *hover == Some(i) && levels.len() == li + 1 {
+                t.focus = Some(idx);
+            }
+            if open_sub {
+                add(t, levels, li + 1, idx, &format!("{key}/"), origin);
+                if levels[li + 1].5.is_none() {
+                    t.focus = Some(idx);
+                }
+            }
+        }
+    }
+    add(&mut t, levels, 0, 0, "", origin);
+    t
+}
+
+/// The menu's number in the resident's screen-reader bridge (the pill is 1).
+pub const A11Y_WIN: u32 = 2;
+
+fn tree_of(levels: &[Level]) -> crate::atspi::Tree {
+    accessible(&levels.iter().map(|l| (l.items.clone(), l.x, l.y, l.w, l.h, l.hover)).collect::<Vec<_>>())
+}
+
+/// The next enabled row from `from` in direction `d` (wrapping), for the arrow keys.
+fn step(items: &[Item], from: Option<usize>, d: i32) -> Option<usize> {
+    let n = items.len() as i32;
+    let mut i = from.map(|f| f as i32).unwrap_or(if d > 0 { -1 } else { n });
+    for _ in 0..n {
+        i = (i + d).rem_euclid(n);
+        if items[i as usize].enabled() {
+            return Some(i as usize);
+        }
+    }
+    None
+}
+
 impl Menu {
-    /// Show `items` at the pointer (root coordinates); the chosen id, or None.
-    pub fn run(x: &mut X, fonts: &mut Fonts, items: Vec<Item>, at: (i16, i16), time: u32) -> Option<u32> {
+    /// Show `items` at the pointer (root coordinates); the chosen id, or None. Escape closes it. `a11y`, when given,
+    /// shows it to screen readers and takes their presses; while a screen reader is on, the keyboard also works it
+    /// as a desktop menu does (Up and Down, Right or Return into a submenu, Left out of it, Return or Space to
+    /// choose). Without one the menu answers Escape alone, as before item 912.
+    pub fn run(x: &mut X, fonts: &mut Fonts, items: Vec<Item>, at: (i16, i16), time: u32, mut a11y: Option<&mut crate::atspi::Bridge>) -> Option<u32> {
         let first = open_level(x, fonts, items, at.0 as i32 + 1, at.1 as i32 + 1, Some(at.0 as i32))?;
         let mut levels = vec![first];
         draw(x, fonts, &levels[0]);
@@ -161,8 +237,89 @@ impl Menu {
         let _ = x.conn.flush();
         let opened = Instant::now();
         let mut chosen = None;
-        let escape = escape_keycode(x);
-        'outer: while let Ok(ev) = x.conn.wait_for_event() {
+        if let Some(b) = a11y.as_deref_mut() {
+            b.set(A11Y_WIN, tree_of(&levels), false);
+        }
+        // Hover `row` of level `li` (None: nothing), closing deeper levels; open its submenu when `open`.
+        fn hover(x: &X, fonts: &mut Fonts, levels: &mut Vec<Level>, li: usize, row: Option<usize>, open: bool) {
+            levels[li].hover = row;
+            draw(x, fonts, &levels[li]);
+            while levels.len() > li + 1 {
+                close(x, levels.pop().unwrap());
+            }
+            if let (Some(i), true) = (row, open) {
+                if let Item::Sub { items, .. } = &levels[li].items[i] {
+                    let top: i32 = 4 + levels[li].items[..i].iter().map(Item::height).sum::<i32>();
+                    let (lx, lw, ly) = (levels[li].x, levels[li].w, levels[li].y);
+                    if let Some(sub) = open_level(x, fonts, items.clone(), lx + lw - 2, ly + top - 4, Some(lx + 2)) {
+                        draw(x, fonts, &sub);
+                        levels.push(sub);
+                    }
+                }
+            }
+            let _ = x.conn.flush();
+        }
+        // Press `row` of level `li`: an action is chosen, a submenu opens with its first row under the keyboard.
+        fn press(x: &X, fonts: &mut Fonts, levels: &mut Vec<Level>, li: usize, row: usize) -> Option<u32> {
+            match &levels[li].items[row] {
+                Item::Action { id, enabled: true, .. } => Some(*id),
+                Item::Sub { enabled: true, .. } => {
+                    hover(x, fonts, levels, li, Some(row), true);
+                    if levels.len() > li + 1 {
+                        let first = step(&levels[li + 1].items, None, 1);
+                        hover(x, fonts, levels, li + 1, first, false);
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        let fd = x.fd();
+        'outer: loop {
+            let ev = match x.conn.poll_for_event() {
+                Ok(Some(ev)) => ev,
+                Ok(None) => {
+                    let _ = x.conn.flush();
+                    let extra: Vec<i32> = a11y.as_deref().map(|b| b.fds()).unwrap_or_default();
+                    let pending = a11y.as_deref().is_some_and(|b| b.pending());
+                    let mut fds: Vec<libc::pollfd> = std::iter::once(fd).chain(extra).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+                    // SAFETY: pollfds on sockets this process owns, alive across the call.
+                    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, if pending { 0 } else { -1 }) };
+                    if let Some(b) = a11y.as_deref_mut() {
+                        for r in b.pump() {
+                            let key = match &r {
+                                crate::atspi::Request::Act { key, .. } | crate::atspi::Request::Focus { key, .. } => key.clone(),
+                                _ => continue,
+                            };
+                            let t = tree_of(&levels);
+                            let Some(oi) = t.find(&key) else { continue };
+                            // The object's level is its depth below the window; its row is its place among its siblings.
+                            let mut li = 0;
+                            let mut p = t.objs[oi].parent;
+                            while let Some(pp) = p.filter(|&pp| pp != 0) {
+                                li += 1;
+                                p = t.objs[pp].parent;
+                            }
+                            let parent = t.objs[oi].parent.unwrap_or(0);
+                            let Some(row) = t.objs[parent].children.iter().position(|&c| c == oi) else { continue };
+                            if li >= levels.len() {
+                                continue;
+                            }
+                            if matches!(r, crate::atspi::Request::Act { .. }) {
+                                if let Some(id) = press(x, fonts, &mut levels, li, row) {
+                                    chosen = Some(id);
+                                    break 'outer;
+                                }
+                            } else {
+                                hover(x, fonts, &mut levels, li, Some(row), false);
+                            }
+                        }
+                        b.set(A11Y_WIN, tree_of(&levels), false);
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            };
             if x.handle_selection(&ev) {
                 continue;
             }
@@ -179,24 +336,9 @@ impl Menu {
                     // The deepest level under the pointer.
                     let Some(li) = (0..levels.len()).rev().find(|&i| { let l = &levels[i]; rx >= l.x && rx < l.x + l.w && ry >= l.y && ry < l.y + l.h }) else { continue };
                     let row = row_at(&levels[li], ry - levels[li].y);
-                    let hover = row.map(|r| r.0).filter(|&i| levels[li].items[i].enabled());
-                    if levels[li].hover != hover {
-                        levels[li].hover = hover;
-                        draw(x, fonts, &levels[li]);
-                        // Close deeper levels, open this row's submenu.
-                        while levels.len() > li + 1 {
-                            close(x, levels.pop().unwrap());
-                        }
-                        if let (Some(i), Some((_, top))) = (hover, row) {
-                            if let Item::Sub { items, .. } = &levels[li].items[i] {
-                                let (lx, lw, ly) = (levels[li].x, levels[li].w, levels[li].y);
-                                if let Some(sub) = open_level(x, fonts, items.clone(), lx + lw - 2, ly + top - 4, Some(lx + 2)) {
-                                    draw(x, fonts, &sub);
-                                    levels.push(sub);
-                                }
-                            }
-                        }
-                        let _ = x.conn.flush();
+                    let h = row.map(|r| r.0).filter(|&i| levels[li].items[i].enabled());
+                    if levels[li].hover != h {
+                        hover(x, fonts, &mut levels, li, h, true);
                     }
                 }
                 Event::ButtonPress(b) => {
@@ -219,10 +361,55 @@ impl Menu {
                         }
                     }
                 }
-                Event::KeyPress(k) if Some(k.detail) == escape => break 'outer,
-                Event::KeyPress(_) | Event::KeyRelease(_) => {}
+                Event::KeyPress(k) => {
+                    let keysym = x.keysym(k.detail, u16::from(k.state));
+                    // The deepest level with a row under the keyboard, else the deepest level.
+                    let li = (0..levels.len()).rev().find(|&i| levels[i].hover.is_some()).unwrap_or(levels.len() - 1);
+                    match keysym {
+                        0xff1b => break 'outer, // Escape
+                        // The other keys only while a screen reader is on, so nothing changes for anyone else
+                        // (item 912): the menu answered Escape alone before.
+                        _ if !a11y.as_deref().is_some_and(crate::atspi::Bridge::live) => {}
+                        0xff52 | 0xff54 => {
+                            // Up, Down
+                            let d = if keysym == 0xff52 { -1 } else { 1 };
+                            let r = step(&levels[li].items, levels[li].hover, d);
+                            hover(x, fonts, &mut levels, li, r, false);
+                        }
+                        0xff53 => {
+                            // Right: into a submenu
+                            if let Some(r) = levels[li].hover {
+                                if matches!(levels[li].items[r], Item::Sub { .. }) {
+                                    let _ = press(x, fonts, &mut levels, li, r);
+                                }
+                            }
+                        }
+                        0xff51 if li > 0 => {
+                            // Left: out of a submenu, its item under the keyboard again
+                            let r = levels[li - 1].hover;
+                            hover(x, fonts, &mut levels, li - 1, r, false);
+                        }
+                        0xff0d | 0xff8d | 0x20 => {
+                            // Return, keypad Enter, Space
+                            if let Some(r) = levels[li].hover {
+                                if let Some(id) = press(x, fonts, &mut levels, li, r) {
+                                    chosen = Some(id);
+                                    break 'outer;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Event::KeyRelease(_) => {}
                 _ => x.pending.push_back(ev.clone()),
             }
+            if let Some(b) = a11y.as_deref_mut() {
+                b.set(A11Y_WIN, tree_of(&levels), false);
+            }
+        }
+        if let Some(b) = a11y.as_deref_mut() {
+            b.remove(A11Y_WIN);
         }
         let _ = x.conn.ungrab_pointer(CURRENT_TIME);
         let _ = x.conn.ungrab_keyboard(CURRENT_TIME);
@@ -236,9 +423,3 @@ impl Menu {
 
 const CURRENT_TIME: u32 = x11rb::CURRENT_TIME;
 
-fn escape_keycode(x: &X) -> Option<u8> {
-    let s = x.conn.setup();
-    let (min, max) = (s.min_keycode, s.max_keycode);
-    let r = x.conn.get_keyboard_mapping(min, max - min + 1).ok()?.reply().ok()?;
-    r.keysyms.chunks(r.keysyms_per_keycode as usize).position(|c| c.first() == Some(&0xff1b)).map(|i| min + i as u8)
-}

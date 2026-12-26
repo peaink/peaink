@@ -1771,6 +1771,12 @@ impl Pill {
         let f = self.item(dictation_core::folders::MENU, Some("settings_folder"));
         Self::tip(&f, Some(&format!("Now: {} (choose a git clone of your settings or a folder in your cloud drive; the app restarts on it)", crate::config::get().config_dir.display())));
         menu.addItem(&f);
+        #[cfg(feature = "local-asr")]
+        {
+            let e = self.item(dictation_core::local_asr::screen::MENU, Some("engine_window"));
+            Self::tip(&e, Some("The optional speech engine that runs on this computer: choose it, download it, remove it"));
+            menu.addItem(&e);
+        }
         menu
     }
 }
@@ -1805,6 +1811,8 @@ fn picked(what: &str) {
         "history" => pc::open_editor_view("/polish", None, Some(format!("history={arg}"))),
         "edit" => pc::open_editor_view("/polish", None, None),
         "settings_folder" => super::folder_pick::choose(),
+        #[cfg(feature = "local-asr")]
+        "engine_window" => super::engine_window::open(),
         "keyterm" => pc::open_keyterms_view(Some(arg).filter(|a| !a.is_empty())),
         "reprocess" => {
             let t = Some(arg.to_string()).filter(|a| !a.is_empty());

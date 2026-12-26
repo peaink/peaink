@@ -29,6 +29,8 @@ pub mod dpapi;
 #[cfg(windows)]
 pub mod http;
 #[cfg(windows)]
+pub mod engine_window; // only with the local-asr feature (the file's own #![cfg])
+#[cfg(windows)]
 pub mod keyterm_panel;
 #[cfg(windows)]
 pub mod keys;

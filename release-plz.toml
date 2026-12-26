@@ -56,3 +56,9 @@ git_tag_name = "v{{ version }}"
 name = "dictation-linux"
 version_group = "product"
 git_tag_name = "v{{ version }}"
+
+# The local speech engine's helper (crates/local-asr): built only on purpose and shipped in no package yet (stage 1 of
+# the owner's 2026-12-25 approval), so release-plz leaves it alone. It still inherits the workspace version.
+[[package]]
+name = "dictation-local-asr"
+release = false

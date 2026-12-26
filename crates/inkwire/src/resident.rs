@@ -328,6 +328,12 @@ fn on_pill_click(x: i32, y: i32) {
         pill::open_keyterm_panel(x, y);
         return;
     }
+    #[cfg(feature = "local-asr")]
+    if id == crate::styles::MENU_ENGINE {
+        rest();
+        crate::local_engine::open_window();
+        return;
+    }
     if let Some(s) = id.checked_sub(crate::styles::MENU_STYLE).and_then(|i| crate::styles::current(&a.cfg).and_then(|(_, st, _)| st.list().get(i as usize).cloned())) {
         crate::styles::save(&a.cfg, &s.id);
         logf!("[polish] style picked from the menu: {}", s.id);

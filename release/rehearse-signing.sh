@@ -3,7 +3,8 @@
 # Inside one fresh ubuntu:24.04 container (the signing job's system) it builds the PKCS#11 module and rcodesign from
 # their locks, starts a stand-in for GitHub's OIDC token service (signer/test/mock-oidc.ts) and the signer Worker under
 # wrangler dev with throwaway keys (signer-local.sh), then signs exactly as the workflow's sign job does: a test
-# <display name>.app with rcodesign (sign-mac.sh), and a test .rpm, the apt and the rpm indexes with gpg through
+# <display name>.app with rcodesign (sign-mac.sh) after a test local speech engine helper (sign-mac.sh --identifier) whose pin
+# it then carries, and a test .rpm, the apt and the rpm indexes with gpg through
 # gnupg-pkcs11-scd (gpg-pkcs11.sh, linux-repo.sh). Back on the Mac, Apple's codesign checks the bundle and its
 # designated requirement, and verify-linux.sh installs from the signed repository with apt and dnf in fresh containers.
 # Also shows that a token for another ref is refused. release/README.md § Proving it locally.
@@ -32,7 +33,7 @@ if [ "${1:-}" = --inside ]; then
   [ -x /root/.bun/bin/bun ] || curl -fsSL https://bun.sh/install | bash -s "bun-v$BUN_VERSION" >/dev/null
   mkdir -p /work
   # The checkout's release tooling, without the host's build products.
-  tar -C /src --exclude node_modules --exclude target -cf - release tool/lib packaging/channels.toml | tar -C /work -xf -
+  tar -C /src --exclude node_modules --exclude target -cf - release tool/lib packaging/channels.toml packaging/templates | tar -C /work -xf -
   cd /work
   export CARGO_TARGET_DIR=/root/target
   bun release/tool.ts install node nfpm rcodesign --dir /work/bin > /out/tools.log 2>&1 || { tail -30 /out/tools.log; exit 1; }
@@ -48,9 +49,14 @@ if [ "${1:-}" = --inside ]; then
   # shellcheck disable=SC1090
   . "$env"
 
-  # The Mac bundle, as the sign job does it.
+  # The Mac bundle, as the sign job does it: the local speech engine's helper first (a bare program, as the sign job
+  # signs it while packaging/channels.toml's [local_asr] offer is true), its pin into the bundle, then the bundle.
   mkdir -p work && tar -C work -xf /out/unsigned-app.tar
   app="work/$BRAND_DISPLAY_NAME.app"
+  cp /out/unsigned-helper /out/helper
+  bash release/sign-mac.sh /out/helper "$MAC_CERT" --identifier "$IDENTITY_RDNS.rehearsal.local-asr" --runtime
+  mkdir -p "$app/Contents/Resources"
+  bun release/channels.ts local-asr-pin --system mac --version "$version" --file /out/helper > "$app/Contents/Resources/local-asr-helper.pin"
   bash release/sign-mac.sh "$app" "$MAC_CERT"
   tar -C work -cf /out/signed-app.tar "$BRAND_DISPLAY_NAME.app"
   cp "$MAC_CERT" /out/mac-codesign.pem
@@ -137,6 +143,9 @@ cat > "$b/Contents/Info.plist" <<EOF
 </plist>
 EOF
 tar -C "$out/unsigned" -cf "$out/unsigned-app.tar" "$BRAND_DISPLAY_NAME.app"
+# The local speech engine's helper stand-in: another bare arm64 Mach-O, unsigned.
+cc -o "$out/unsigned-helper" "$out/main.c"
+codesign --remove-signature "$out/unsigned-helper" 2>/dev/null || true
 
 echo "rehearse: signing in a fresh ubuntu:24.04 container (module, rcodesign, wrangler dev, gpg)"
 docker run --rm --cpus 6 --memory 8g -e BUN_VERSION="$bun_version" \
@@ -154,6 +163,16 @@ want="designated => $(bun "$here/requirement.ts" text "$IDENTITY_RDNS.rehearsal"
 got=$(codesign -d -r- "$a" 2>&1 | grep '^designated')
 [ "$got" = "$want" ] || die "designated requirement: got '$got', want '$want'"
 echo "ok      $got"
+echo "rehearse: the helper the container signed, and the bundle's pin naming it"
+codesign --verify --strict --verbose=2 "$out/helper"
+want="designated => $(bun "$here/requirement.ts" text "$IDENTITY_RDNS.rehearsal.local-asr" "$out/mac-codesign.pem")"
+got=$(codesign -d -r- "$out/helper" 2>&1 | grep '^designated')
+[ "$got" = "$want" ] || die "the helper's designated requirement: got '$got', want '$want'"
+info=$(codesign -dv "$out/helper" 2>&1)
+[[ $info == *'flags=0x10000(runtime)'* ]] || die "the helper has no hardened runtime"
+pin=$(bun "$here/channels.ts" local-asr-pin --system mac --version "$version" --file "$out/helper")
+[ "$(cat "$a/Contents/Resources/local-asr-helper.pin")" = "$pin" ] || die "the bundle's pin does not name the signed helper"
+echo "ok      $got; pin $pin"
 
 echo "rehearse: apt and dnf install from the signed repository in fresh containers"
 bash "$here/verify-linux.sh" --serve "$out/repo" "$version"

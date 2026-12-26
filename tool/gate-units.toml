@@ -55,6 +55,7 @@ runs = [
   "DICTATION_MAC_GATE_PROBE_S",   # crates/mac/tool/gate.sh's deadline for each probe
   "DICTATION_BIN_ARGS",           # double-tap-parity.ts's reference probe arguments
   "DICTATION_LINKER",             # the linker cargo-fast and build-static.sh use
+  "DICTATION_MIC_KEEPALIVE",      # off: no silence on the built-in speakers while recording (test-mic-cut-off.sh)
   # the settings and state folders: test-scratch.sh makes its own, a script without it would read the caller's
   "DICTATION_CONFIG_DIR", "DICTATION_STATE_DIR", "DICTATION_LOCAL_STATE_DIR", "DICTATION_LOG_PATH",
   "DICTATION_GPT_DICTATION_LOG", "DICTATION_GPT_RECORDINGS_DIR",
@@ -68,6 +69,7 @@ no_reuse = [
 
 [env.ignore]
 DICTATION_TEST_SHOTS = "the folder test-pill-placement.sh keeps its screenshots in"
+DICTATION_ENGINE_SHOTS = "the folder test-engine-window-mac.sh and test-engine-window-windows.sh keep their pictures of the engine window in"
 DICTATION_TEST_SCRATCH = "test-scratch.sh's scratch folder, made fresh for every suite (an outer one is put back after)"
 DICTATION_CARGO_JOBS = "how many jobs cargo-fast builds with"
 DICTATION_SCCACHE = "whether cargo-fast compiles through sccache, a cache that gives the same output"

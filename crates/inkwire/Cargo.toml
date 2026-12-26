@@ -22,6 +22,10 @@ toml = "1"
 # The Linux microphone backends measured against pw-record.
 audio-pipewire = ["dictation-linux/audio-pipewire"]
 audio-cpal = ["dictation-linux/audio-cpal"]
+# The local speech engine (dictation-core's local_asr: `dictation local-engine`, config.toml's [engine] in the dictation
+# path), on Windows and Linux. Off in every public build: stage 1 of the owner's 2026-12-25 approval
+# (crates/local-asr/README.md).
+local-asr = ["dictation-core/local-asr", "dictation-linux/local-asr", "dictation-win/local-asr"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dictation-linux = { path = "../linux" }

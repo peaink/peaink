@@ -265,6 +265,173 @@ fn request_in(method: &str, url: &str, headers: &[(&str, String)], body: Option<
     }
 }
 
+/// The local engine's model download (dictation-core's `local_asr::download::Fetch`, feature `local-asr`): a GET from
+/// byte `from` on a session of its own (a download outlives the shared session's idle time), redirects followed as
+/// WinHTTP does by default (the model host answers a pinned URL with a redirect to its storage), the body streamed to
+/// the caller, never held. Each read waits at most 60 s; the caller's cancel stops the body between reads.
+#[cfg(feature = "local-asr")]
+impl dictation_core::local_asr::download::Fetch for WinHttp {
+    fn get(&self, url: &str, from: u64) -> Result<(u16, Box<dyn Read + '_>), String> {
+        let (secure, host, port, path) = split_url(url)?;
+        let session = open_session();
+        if session.0.is_null() {
+            return Err(last_error("WinHttpOpen"));
+        }
+        unsafe {
+            let connect = H(WinHttpConnect(session.0, wide(&host).as_ptr(), port, 0));
+            if connect.0.is_null() {
+                return Err(last_error("WinHttpConnect"));
+            }
+            let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+            let req = H(WinHttpOpenRequest(connect.0, wide("GET").as_ptr(), wide(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags));
+            if req.0.is_null() {
+                return Err(last_error("WinHttpOpenRequest"));
+            }
+            if WinHttpSetTimeouts(req.0, 15_000, 15_000, 60_000, 60_000) == 0 {
+                return Err(last_error("WinHttpSetTimeouts"));
+            }
+            if from > 0 {
+                let hb = wide(&format!("Range: bytes={from}-\r\n"));
+                if WinHttpAddRequestHeaders(req.0, hb.as_ptr(), (hb.len() - 1) as u32, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE) == 0 {
+                    return Err(last_error("WinHttpAddRequestHeaders"));
+                }
+            }
+            if WinHttpSendRequest(req.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) == 0 {
+                return Err(last_error("WinHttpSendRequest"));
+            }
+            if WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
+                return Err(last_error("WinHttpReceiveResponse"));
+            }
+            let mut status: u32 = 0;
+            let mut len = 4u32;
+            if WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut status as *mut u32).cast(), &mut len, std::ptr::null_mut()) == 0 {
+                return Err(last_error("WinHttpQueryHeaders"));
+            }
+            Ok((status as u16, Box::new(Download { req, _connect: connect, _session: session })))
+        }
+    }
+}
+
+/// A download's body, read from its request handle; the handles close in field order when it is dropped.
+#[cfg(feature = "local-asr")]
+struct Download {
+    req: H,
+    _connect: H,
+    _session: H,
+}
+
+#[cfg(feature = "local-asr")]
+impl Read for Download {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut read = 0u32;
+        let n = buf.len().min(u32::MAX as usize) as u32;
+        if unsafe { WinHttpReadData(self.req.0, buf.as_mut_ptr().cast(), n, &mut read) } == 0 {
+            return Err(std::io::Error::other(last_error("WinHttpReadData")));
+        }
+        Ok(read as usize)
+    }
+}
+
+/// The computer's memory in whole GiB (rounded to the nearest), 0 when unknown; for the local engine's recommendation.
+#[cfg(feature = "local-asr")]
+/// Whether Windows' Smart App Control is enforcing (Windows 11): then it blocks every program that Microsoft's app
+/// intelligence cannot vouch for and that no certificate authority in the Trusted Root Program signed, and the local
+/// speech engine's downloaded helper is unsigned, so it could never start. Microsoft's own description: "Malware,
+/// Potentially Unwanted Apps (PUA), and unknown, unsigned code are blocked by default" (learn.microsoft.com, Smart App
+/// Control overview, 2026-09-30). The state is `VerifiedAndReputablePolicyState` under the code-integrity policy key:
+/// 0 off, 1 on, 2 evaluation (which blocks nothing). Unreadable means not on (older Windows has no such value).
+#[cfg(feature = "local-asr")]
+pub fn smart_app_control_on() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let key = wide("SYSTEM\\CurrentControlSet\\Control\\CI\\Policy");
+    let name = wide("VerifiedAndReputablePolicyState");
+    let (mut v, mut size) = (0u32, 4u32);
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut v as *mut u32).cast(), &mut size) };
+    r == 0 && v == 1
+}
+
+pub fn total_memory_gib() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
+        return 0;
+    }
+    (m.ullTotalPhys + (1 << 29)) >> 30
+}
+
+/// Ctrl-C (and Ctrl-Break) for `dictation local-engine`: the first sets `flag` (the download stops at its next chunk,
+/// what was fetched kept); a second ends the command (exit 130).
+#[cfg(feature = "local-asr")]
+pub fn on_ctrl_c(flag: &'static std::sync::atomic::AtomicBool) {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    static FLAG: std::sync::OnceLock<&'static std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
+    let _ = FLAG.set(flag);
+    unsafe extern "system" fn handler(kind: u32) -> i32 {
+        if kind > 1 {
+            return 0;
+        }
+        match FLAG.get() {
+            Some(f) if !f.swap(true, std::sync::atomic::Ordering::SeqCst) => 1,
+            _ => std::process::exit(130),
+        }
+    }
+    // SAFETY: registers a handler that only touches an atomic or exits.
+    unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
+}
+
+/// Ends the local engine's helper named in its pid file (`<pid>\n<path>\n`, dictation-core's `choice::PID_FILE`), only
+/// while that process still runs that program (a process id Windows has since given to another program is left
+/// alone), and waits up to 3 s for it to go: Windows cannot delete or replace a running program or a mapped model.
+/// True when no helper of ours runs any more.
+#[cfg(feature = "local-asr")]
+pub fn end_helper(pid_file: &std::path::Path) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    let Ok(text) = std::fs::read_to_string(pid_file) else { return true };
+    let mut l = text.lines();
+    let (Some(Ok(pid)), Some(path)) = (l.next().map(|p| p.trim().parse::<u32>()), l.next()) else { return true };
+    let want = std::path::Path::new(path.trim());
+    // SAFETY: plain Win32 calls on a handle this function opens and closes.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            let _ = std::fs::remove_file(pid_file);
+            return true;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ours = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0 && {
+            let got = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]));
+            got.to_string_lossy().eq_ignore_ascii_case(&want.to_string_lossy())
+        };
+        let mut gone = true;
+        if ours {
+            TerminateProcess(h, 1);
+            gone = WaitForSingleObject(h, 3000) == WAIT_OBJECT_0;
+        }
+        CloseHandle(h);
+        if gone {
+            let _ = std::fs::remove_file(pid_file);
+        }
+        gone
+    }
+}
+
+/// The bytes this user may still write on the volume holding `dir` (or its nearest existing parent).
+#[cfg(feature = "local-asr")]
+pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut d = dir;
+    while !d.exists() {
+        d = d.parent()?;
+    }
+    let w: Vec<u16> = d.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    let mut avail = 0u64;
+    (unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(avail)
+}
+
 // Run on Windows, and on Linux under Wine (inkwire/tool/windows-under-wine.sh, `moon run inkwire-windows:wine`):
 // WinHTTP against a one-request server on 127.0.0.1, so what goes over the wire is checked byte for byte.
 #[cfg(test)]

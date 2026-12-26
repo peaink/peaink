@@ -28,10 +28,15 @@ pub mod audio;
 pub mod audio_pipewire;
 #[cfg(all(target_os = "linux", feature = "audio-cpal"))]
 pub mod audio_cpal;
+pub mod atspi;
 #[cfg(target_os = "linux")]
 pub mod dbus;
 #[cfg(target_os = "linux")]
 pub mod draw;
+#[cfg(feature = "local-asr")]
+pub mod engine_screen;
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+pub mod engine_window;
 pub mod evdev;
 #[cfg(all(target_os = "linux", feature = "http"))]
 pub mod http;

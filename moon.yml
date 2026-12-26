@@ -100,6 +100,14 @@ tasks:
     options:
       cache: false
 
+  # A dictation from the built-in microphone stays whole under macOS 27's voice trigger (the speaker keep-alive),
+  # and a recording cut off by exact-zero samples says so in the log (2026-12-25).
+  test-mic-cut-off:
+    script: 'bash tool/test-mic-cut-off.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+
   # Probes never fall through into the daemon; the entry run loop drains the
   # main dispatch queue.
   test-entry:
@@ -344,6 +352,16 @@ tasks:
   # The settings folder (dictation-core layers, 2026-12-01): a fresh folder on the built-in defaults, the checkout's
   # own customizations byte-identical three ways (environment overrides, config adopt, config adopt --copy), adopt's
   # refusals and revert, the merge rules and file:line:column problems, all through the shipped binary.
+  # The local speech engine is in no public build (stage 1 of the owner's 2026-12-25 approval): none of its words in the
+  # shipped binary, its [engine] setting an unknown key; and the same build with --features local-asr (in a target
+  # folder of its own, so no other suite meets it) holds all of them, so the check cannot pass by looking for nothing.
+  # Stage 2: the same build's engine window (every demo screen's names, roles and keys through NSAccessibility, and a
+  # picture of each in light and dark; DICTATION_ENGINE_SHOTS keeps them).
+  test-local-asr-hidden:
+    script: 'CARGO_TARGET_DIR=target/local-asr-control bash tool/cargo-fast build -q --locked --profile fast -p dictation-mac --features local-asr && BIN_WITH=target/local-asr-control/fast/dictation-mac bash tool/test-local-asr-hidden.sh && BIN_WITH=target/local-asr-control/fast/dictation-mac bash tool/test-engine-window-mac.sh'
+    deps: ['~:build']
+    options:
+      cache: false
   test-settings-folder:
     script: 'bash tool/test-settings-folder.sh'
     deps: ['~:build']
@@ -484,6 +502,7 @@ tasks:
       - '~:test-pointer-watch'
       - '~:test-tap-retain'
       - '~:test-recorder-gate'
+      - '~:test-mic-cut-off'
       - '~:test-entry'
       - '~:test-hotkeys'
       - '~:test-live-keys-gate'
@@ -497,6 +516,7 @@ tasks:
       - '~:test-display-name'
       - '~:test-pill-placement'
       - '~:test-settings-folder'
+      - '~:test-local-asr-hidden'
       - '~:test-device-profiles'
       - '~:test-starter-settings'
       - '~:test-settings-reload'

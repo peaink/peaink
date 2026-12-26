@@ -125,6 +125,13 @@ pub fn transcribe(p: &Paths, kind: EngineKind, language: &str, wav: &Path) -> (R
     let bytes = std::fs::metadata(wav).map(|m| m.len()).unwrap_or(0);
     let levels = dictation_core::audio::wav_file_levels(wav).ok();
     let up = Upload { file: wav, bytes, levels: levels.as_ref() };
+    // The local engine when the person chose it in config.toml's [engine] (feature local-asr): it wins over the seat's
+    // own engine key, and a choice that cannot run fails with its message, never another engine.
+    #[cfg(feature = "local-asr")]
+    if let Some(local) = super::local_engine::resolve(p) {
+        let r = local.and_then(|e| transcriber::transcribe(&*e, &up));
+        return (r.map(|t| finish_text(p, &t).0), t0.elapsed().as_secs_f32());
+    }
     let r = match kind {
         EngineKind::Endpoint => with_endpoint(p, language, |ep| transcriber::transcribe(ep, &up)),
         EngineKind::ChatGpt => with_chatgpt(p, |g| transcriber::transcribe(g, &up)),

@@ -21,6 +21,8 @@
 # to "~", in both profiles.
 # MACOSX_DEPLOYMENT_TARGET=14.0: the retired Swift bridge's minimum, so every Mac the bridge ran on
 # still runs it. The Swift sources were retired on 2026-11-30 (tag inkwire-mac/v6.1.0 has them).
+# Arguments are passed to cargo (the release's bundle.sh passes `--features local-asr` only while
+# packaging/channels.toml's [local_asr] offer is true).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${DICTATION_PROFILE:-fast}" in
@@ -31,7 +33,7 @@ esac
 mkdir -p "$ROOT/.build/release" && touch "$ROOT/.build/build-started"
 cd "$ROOT"
 CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~" MACOSX_DEPLOYMENT_TARGET=14.0 \
-  bash "$ROOT/tool/cargo-fast" build --profile "$profile" -p dictation-mac --locked
+  bash "$ROOT/tool/cargo-fast" build --profile "$profile" -p dictation-mac --locked "$@"
 bin="$ROOT/.build/release/dictation"
 cp -f "$ROOT/target/$profile/dictation-mac" "$bin.tmp"
 # The staged copy carries no debug map (strip -S): in the fast profile the linker's object-file

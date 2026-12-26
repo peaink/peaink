@@ -38,9 +38,16 @@ pub struct Seat {
 }
 
 /// config.toml's `[seat]` table, beside `[builtin]` and `[files]` (dictation-core layers).
+#[cfg(not(feature = "local-asr"))]
 pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known {
     scalars: &[],
     tables: &[("seat", &["name", "guide"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS), (dictation_core::chatgpt::proxy::TABLE, dictation_core::chatgpt::proxy::FIELDS)],
+};
+/// The same, and the local engine's `[engine]` table (feature `local-asr`; a public build calls it an unknown key).
+#[cfg(feature = "local-asr")]
+pub const KNOWN: dictation_core::layers::Known = dictation_core::layers::Known {
+    scalars: &[],
+    tables: &[("seat", &["name", "guide"]), (dictation_core::placement::TABLE, dictation_core::placement::FIELDS), (dictation_core::chatgpt::proxy::TABLE, dictation_core::chatgpt::proxy::FIELDS), (dictation_core::local_asr::choice::TABLE, dictation_core::local_asr::choice::FIELDS)],
 };
 
 impl Seat {

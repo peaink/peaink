@@ -3,9 +3,11 @@
 # name from the machine that built it, then the PII gate on it. Run inside a Linux machine from the
 # workspace root:
 #
-#   bash linux/build-static.sh [PACKAGE [BINARY]]      default: inkwire inkwire
+#   bash linux/build-static.sh [PACKAGE [BINARY [FEATURES]]]      default: inkwire inkwire, no features
 #   bash linux/build-static.sh inkwire-validate-live-linux validate-live-linux
 #
+# FEATURES: Cargo features, comma-separated; the release passes local-asr only while packaging/channels.toml's
+# [local_asr] offer is true (release/build-linux.sh --local-asr).
 # DICTATION_PROFILE: fast (the default; tests) or release (what ships, attached to inkwire-linux/v*).
 # Output: target/x86_64-unknown-linux-musl/<profile>/<BINARY>, and one line "pii-check: 0 matches".
 #
@@ -27,6 +29,7 @@ set -euo pipefail
 WS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 PKG="${1:-dictation}"
 BIN="${2:-$PKG}"
+FEATURES="${3:-}"
 P="${DICTATION_PROFILE:-fast}"
 case "$P" in fast | release) ;; *) echo "build-static.sh: DICTATION_PROFILE must be fast or release, not $P" >&2; exit 64 ;; esac
 TARGET=x86_64-unknown-linux-musl
@@ -39,7 +42,9 @@ case "$rustv" in "rustc $RUST "*) ;; *) die "RUSTUP_TOOLCHAIN=$RUST gave '$rustv
 [ "$P" = fast ] || export DICTATION_LINKER=default
 cd "$WS"
 . "$WS/linux/build-env.sh"
-tool/cargo-fast build -q --locked --profile "$P" -p "$PKG" --target "$TARGET"
+features=()
+[ -z "$FEATURES" ] || features=(--features "$FEATURES")
+tool/cargo-fast build -q --locked --profile "$P" -p "$PKG" --target "$TARGET" ${features[@]+"${features[@]}"}
 out="target/$TARGET/$P/$BIN"
 ls -l "$out"
 echo "build-static: $rustv, linker ${DICTATION_LINKER:-mold where installed}, sha256 $(sha256sum "$out" | cut -d' ' -f1)"

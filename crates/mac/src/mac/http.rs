@@ -322,6 +322,26 @@ impl Http for Ureq {
     }
 }
 
+/// The local engine's model download (dictation-core's `local_asr::download::Fetch`, feature `local-asr`): a GET from
+/// byte `from` through an agent of its own (a download outlives the shared agent's idle time), redirects followed (the
+/// model host answers a pinned URL with a redirect to its storage), the body streamed to the caller, never held. The
+/// connection and the start of the answer are bounded (10 s, 60 s) and the whole body by 4 h (ureq has no idle limit per
+/// read, so a stalled connection ends there at the latest; the part is kept and the next download resumes it); the
+/// caller's cancel stops the body between reads.
+#[cfg(feature = "local-asr")]
+impl dictation_core::local_asr::download::Fetch for Ureq {
+    fn get(&self, url: &str, from: u64) -> Result<(u16, Box<dyn Read + '_>), String> {
+        let agent = new_agent();
+        let mut req = agent.get(url).config().timeout_recv_response(Some(Duration::from_secs(60))).timeout_recv_body(Some(Duration::from_secs(4 * 3600))).build();
+        if from > 0 {
+            req = req.header("Range", format!("bytes={from}-"));
+        }
+        let resp = req.call().map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        Ok((status, Box::new(resp.into_body().into_reader())))
+    }
+}
+
 /// One POST through `agent`, its streamed body sent with its `Content-Length`.
 fn post_with(agent: &ureq::Agent, url: &str, headers: &[(&str, String)], body: Body, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
     let mut req = agent.post(url).config().timeout_global(Some(timeout)).build();

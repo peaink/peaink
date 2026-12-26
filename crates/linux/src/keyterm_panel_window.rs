@@ -27,7 +27,7 @@
 
 use crate::draw::{rgb, Canvas, Fonts, Rgb};
 use crate::keyterm_panel::{self as km, Act, Focus, Hit, Model, Rect, Spec, COMMIT_WAIT_S, IDLE_TIMEOUT_S, SOURCE};
-use crate::name_field::Key;
+use crate::name_field::{Field, Key};
 use crate::x11::{OldClipboard, X};
 use dictation_core::keyterm_panel::{self as kp, Saved, Session};
 use std::io::Write;
@@ -293,7 +293,14 @@ struct Win {
     touched: Instant,
     /// The probe's presses: X times far apart, so no two are a double click unless asked.
     probe_time: u32,
+    /// Screen readers (item 912): the panel's tree after every draw; their presses come back as clicks.
+    a11y: crate::atspi::Bridge,
+    /// What was last announced: the status line.
+    said: String,
 }
+
+/// The panel's number in its process's screen-reader bridge.
+const A11Y_WIN: u32 = 1;
 
 /// The work area (x, y, w, h) of the monitor the pill is on.
 fn area_for(x: &X, spec: &Spec) -> (i32, i32, i32, i32) {
@@ -315,6 +322,51 @@ impl Win {
     fn draw(&mut self) {
         let cv = render(&self.m, &mut self.fonts);
         crate::pill::put(&self.x, self.win, self.gc, &cv);
+        self.speak();
+    }
+
+    /// The tree to the screen-reader bridge, and the status line announced when it changes (an error assertively).
+    /// The panel holds the keyboard by a grab, never the X focus: its field or row is the screen reader's focus.
+    fn speak(&mut self) {
+        let mut t = km::accessible(&self.m, self.pos);
+        // While it holds the keyboard (its grab) the panel is the active window to a screen reader, which follows focus
+        // only in the active window; the X focus never moves.
+        t.active = self.grabbed;
+        self.a11y.set(A11Y_WIN, t, true);
+        let (status, bad) = self.m.s.status.clone();
+        if status != self.said {
+            if !status.is_empty() {
+                self.a11y.announce(A11Y_WIN, &status, bad);
+            }
+            self.said = status;
+        }
+    }
+
+    /// What a screen reader asked for, done as the matching click (at the object's middle) or edit; false: close.
+    fn requests(&mut self) -> bool {
+        for r in self.a11y.pump() {
+            self.touched = Instant::now();
+            let tree = km::accessible(&self.m, self.pos);
+            match r {
+                crate::atspi::Request::Act { key, .. } | crate::atspi::Request::Focus { key, .. } => {
+                    let Some((x, y, w, h)) = tree.find(&key).and_then(|i| tree.objs[i].rect) else { continue };
+                    self.probe_time = self.probe_time.wrapping_add(10_000);
+                    let a = self.m.press((x + w / 2) as f32, (y + h / 2) as f32, self.probe_time);
+                    if !self.act(a) {
+                        return false;
+                    }
+                }
+                crate::atspi::Request::SetText { key, text, .. } if key == "field" => {
+                    self.m.add = Field::with_cap("", dictation_core::keyterms::MAX_CHARS);
+                    let a = self.m.paste(&text);
+                    if !self.act(a) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
     }
 
     /// Takes the keyboard and the pointer (a press elsewhere closes the panel); tries for a second,
@@ -590,6 +642,7 @@ impl Win {
 
     /// An edit in a cell is saved and committed, the window goes, a commit in flight is waited for.
     fn finish(&mut self) {
+        self.a11y.remove(A11Y_WIN);
         if let Some(sv) = self.m.closing() {
             self.commit(sv);
         }
@@ -688,6 +741,8 @@ pub fn run(session: Session, opts: Options) -> i32 {
         toggle: opts.toggle,
         touched: Instant::now(),
         probe_time: 0,
+        a11y: crate::atspi::Bridge::new(dictation_core::brand::DISPLAY_NAME, |_| {}),
+        said: String::new(),
         x,
     };
     w.pos = w.place();
@@ -747,8 +802,14 @@ pub fn run(session: Session, opts: Options) -> i32 {
             (w.log)("[keyterm-panel] untouched for 15 minutes: closing");
             break;
         }
-        let mut fds = [libc::pollfd { fd: x_fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: w.wake, events: libc::POLLIN, revents: 0 }];
-        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, idle_left.as_millis().min(i32::MAX as u128) as i32 + 1) };
+        // X, the pill's lines, the commits' wake, then the screen-reader bridge's sockets (none while no screen reader).
+        let mut fds: Vec<libc::pollfd> = [x_fd, 0, w.wake].into_iter().chain(w.a11y.fds()).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+        let wait = if w.a11y.pending() { 0 } else { idle_left.as_millis().min(i32::MAX as u128) as i32 + 1 };
+        // SAFETY: pollfds for descriptors this process owns, alive across the call.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) };
+        if !w.requests() {
+            break;
+        }
         if n <= 0 {
             continue;
         }

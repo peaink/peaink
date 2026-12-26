@@ -21,6 +21,8 @@
 
 pub mod control;
 pub mod engine;
+#[cfg(feature = "local-asr")]
+pub mod local_engine;
 pub mod paths;
 pub mod resident;
 pub mod speech;
@@ -55,7 +57,8 @@ const HELP: &str = concat!("{cmd}: voice input through the speech endpoint (", d
 ");
 
 fn spec() -> serde_json::Value {
-    json!({
+    #[allow(unused_mut)]
+    let mut v = json!({
         "name": format!("{} (Linux)", dictation_core::brand::identity::NAME), "version": crate::VERSION,
         "commands": [
             {"name": "(none)", "about": "toggle recording in the running pill; starts it if needed"},
@@ -97,7 +100,13 @@ fn spec() -> serde_json::Value {
         "gpt_proxy": "proxy mode: DICTATION_GPT_PROXY_URL and DICTATION_GPT_PROXY_KEY_FILE together (either set makes the pair the whole setting), else config.toml [gpt_proxy] url and key_file in ~/.config/dictation (key_file: ~/ is home, a relative path the settings folder). Each ChatGPT transcription goes to that URL as the same multipart upload with Authorization: Bearer <the key file's key>; no ChatGPT sign-in is read, refreshed or locked, a 401 is a plain error, polish is off. The key file must be 0600 (owner only). Half set is a configuration error (exit 78 from gpt-dictate status and version)",
         "seat": "config.toml [seat] in ~/.config/dictation: name (the command, process and window name and the folder name under ~/.cache, ~/.local/state and $XDG_RUNTIME_DIR; default dictation; install.sh writes the name it installs under) and guide (the page the pill's 使用说明 item opens; none by default)",
         "exit_codes": {"0": "ok", "1": "not running, busy, network or server", "2": "sign-in needed, or the server is too old", "3": "nothing heard", "64": "usage", "70": "internal", "78": "proxy mode misconfigured (half set, or its key file unreadable or not 0600)"}
-    })
+    });
+    #[cfg(feature = "local-asr")]
+    if let Some(c) = v["commands"].as_array_mut() {
+        c.push(serde_json::json!({"name": "local-engine", "args": ["list [--json] | status [--json] | download <model> [--json] | use <model> | stop-using | update-helper | remove <model> | transcribe <model> [--idle-s N] <recording.wav>..."], "about": "the local speech engine (built only with the local-asr feature)"}));
+        c.push(serde_json::json!({"name": "engine-window", "args": ["[--demo NAME] [--appearance light|dark] [--shot FILE.png] [--dump]"], "about": "the local speech engine's window (the pill menu's 本机语音识别 item) in a process of its own; read by screen readers through AT-SPI (the same steps in a terminal: local-engine help); --demo draws a named screen reading and writing nothing, --shot writes its image, --dump prints every element with its role, name, state and the focus order, then the AT-SPI tree (built only with the local-asr feature)"}));
+    }
+    v
 }
 
 fn has(args: &[String], f: &str) -> bool {
@@ -156,6 +165,8 @@ pub fn main(mut args: Vec<String>) -> i32 {
             return 0;
         }
         "transcribe" => return cmd_transcribe(&p, &args[1..]),
+        #[cfg(feature = "local-asr")]
+        "local-engine" => return local_engine::cli(&p, &args[1..]),
         "orca-speech" => return speech::cli(p, &args[1..]),
         // One raw line to the running pill's socket (tests and diagnosis): `ctl template clean`.
         "ctl" => return send(&p, &args[1..].join(" "), false),
@@ -180,6 +191,8 @@ pub fn main(mut args: Vec<String>) -> i32 {
         "commit" => return shared_cli(|_| engine::commit_cli(&p, &args[1..]), false),
         "pick-folder" => return pick_folder(args.get(1).map(String::as_str)),
         "--keyterms-panel" => return keyterm_panel(&p),
+        #[cfg(feature = "local-asr")]
+        "engine-window" => return local_engine::window(&p, &args[1..]),
         "keyterms" => {
             // Without --file the chain is read as the app reads it (dictation-core layers::keyterm_lists).
             let chain = engine::resolved(&p, dictation_core::layers::Kind::Keyterms);
@@ -516,9 +529,16 @@ fn cmd_transcribe(p: &Paths, args: &[String]) -> i32 {
     let bytes = std::fs::metadata(wav).map(|m| m.len()).unwrap_or(0);
     let levels = dictation_core::audio::wav_file_levels(wav).ok();
     let up = dictation_core::transcriber::Upload { file: wav, bytes, levels: levels.as_ref() };
-    let r = match kind {
-        engine::EngineKind::Endpoint => engine::with_endpoint(p, &cfg.language, |ep| dictation_core::transcriber::transcribe(ep, &up)),
-        engine::EngineKind::ChatGpt => engine::with_chatgpt(p, |g| dictation_core::transcriber::transcribe(g, &up)),
+    #[cfg(feature = "local-asr")]
+    let local = local_engine::resolve(p);
+    #[cfg(not(feature = "local-asr"))]
+    let local: Option<Result<String, dictation_core::transcriber::Error>> = None;
+    #[cfg(feature = "local-asr")]
+    let local = local.map(|l| l.and_then(|e| dictation_core::transcriber::transcribe(&*e, &up)));
+    let r = match (local, kind) {
+        (Some(r), _) => r,
+        (None, engine::EngineKind::Endpoint) => engine::with_endpoint(p, &cfg.language, |ep| dictation_core::transcriber::transcribe(ep, &up)),
+        (None, engine::EngineKind::ChatGpt) => engine::with_chatgpt(p, |g| dictation_core::transcriber::transcribe(g, &up)),
     };
     match r {
         Ok(text) => {

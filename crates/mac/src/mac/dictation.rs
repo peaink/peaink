@@ -320,6 +320,7 @@ fn start_mic() {
                 return feed(Input::MicFailed("The input changed while the recording started. Double-tap again.".into()));
             }
             let opus = if opus_tail::uploads_opus() { OpusTail::start(&path).map(Arc::new) } else { None };
+            let note = h.note().map(str::to_string);
             with(|e| {
                 if let Some(r) = e.rec.as_mut() {
                     r.handle = Some(h);
@@ -333,6 +334,9 @@ fn start_mic() {
                 ENGINE.with(|e| e.try_borrow().ok().and_then(|g| g.as_ref().and_then(|e| e.rec.as_ref().filter(|r| r.id == sampler_id).and_then(|r| r.handle.as_ref()?.meters()))))
             });
             log(&format!("[gpt-dictate] recording id={id} ({trigger}) front={front} cap={}s {fp_before}->{}", max_record_s() as i64, super::counters::footprint_bare()));
+            if let Some(n) = note {
+                log(&format!("[gpt-dictate] id={id}: {n}"));
+            }
         }
     });
 }
@@ -379,6 +383,12 @@ fn new_job(job: u64) {
     let chunks = dictation_core::chunk_join::plan_default(r.seconds).len().max(1);
     pill::show_transcribing(&r.id, r.seconds, r.input.as_deref(), chunks);
     log(&format!("[gpt-dictate] id={} stopped after {:.1}s ({}); meter: {}; transcribing {}", r.id, r.seconds, if r.side == Side::Left { "left ⌥⌥" } else { "right ⌥⌥" }, pill::meter_summary(), footprint_tag()));
+    if let Some(z) = r.handle.as_ref().and_then(|h| h.digital_silence()) {
+        // Exact zeros never come from a live microphone: the input was muted under the recording, and the transcript
+        // holds only what was heard before (2026-12-25: macOS's voice trigger muted the built-in microphone).
+        let mark = if z.cut_off() { "*** " } else { "" };
+        log(&format!("[gpt-dictate] {mark}id={}: {}{}", r.id, z.sentence(), if z.cut_off() { "; the microphone was muted under the recording, so the transcript holds only what came before" } else { "" }));
+    }
     let ticks = pill::take_meter_trace();
     let trace_id = r.id.clone();
     let _ = std::thread::Builder::new().name("inkwire-meter-trace".into()).spawn(move || pill_model::write_trace(&gpt::recordings_dir().join("meter"), &trace_id, &ticks));
