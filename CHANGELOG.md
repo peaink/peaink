@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.23.0](https://github.com/peaink/peaink/compare/v6.22.2...v6.23.0) - 2026-12-27
+
+### Added
+
+- *(dictation)* three-finger trackpad press on the Mac; Linux screen-reader follow-up ([#50](https://github.com/peaink/peaink/pull/50))
+
 ## [6.22.2](https://github.com/peaink/peaink/compare/v6.22.1...v6.22.2) - 2026-12-26
 
 ### Fixed
