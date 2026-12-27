@@ -375,7 +375,18 @@ pub fn apply(hotkeys: Vec<Hotkey>, reason: &str) {
             }
         ));
     });
+    APPLIED.store(true, Ordering::Relaxed);
+    // The trackpad's three-finger click may press one of these by id.
+    super::trackpad::hotkeys_changed();
 }
+
+/// Whether a set of hotkeys has been applied in this process.
+static APPLIED: AtomicBool = AtomicBool::new(false);
+
+pub fn applied() -> bool {
+    APPLIED.load(Ordering::Relaxed)
+}
+
 
 /// One trigger notification per enabled entry (`hk::trigger_name`), in place of the last set's.
 /// A post presses the entry exactly as its chord does (debounce, multi-press, copy, app scope).
@@ -402,19 +413,94 @@ fn register_triggers(r: &mut Registry) {
 
 /// A trigger notification arrived (main thread): the entry is pressed as by its chord.
 fn triggered(id: &str) {
+    trigger(id, "notification");
+}
+
+/// Presses the enabled entry `id` exactly as its chord and its trigger notification do (the copy,
+/// multi-press, debounce and app scope all apply), from the main thread; `by` names what pressed it
+/// in the log. False when no enabled entry has that id, or it is outside its apps.
+pub fn trigger(id: &str, by: &str) -> bool {
     let key = REG.with(|c| {
         let r = c.borrow();
         let n = r.all.iter().position(|h| h.enabled && h.id == id)? as u32 + 1;
         Some((n, r.active.contains_key(&n)))
     });
     match key {
-        None => log(&format!("[hotkey] trigger {} names no enabled entry -- ignored", hk::trigger_name(id))),
-        Some((_, false)) => log(&format!("[hotkey] {id} triggered by notification outside its apps -- ignored")),
+        None => {
+            log(&format!("[hotkey] {by} names {id}, but no enabled entry has that id -- ignored (trigger {})", hk::trigger_name(id)));
+            false
+        }
+        Some((_, false)) => {
+            log(&format!("[hotkey] {id} triggered by {by} outside its apps -- ignored"));
+            false
+        }
         Some((n, true)) => {
-            log(&format!("[hotkey] {id} triggered by notification"));
+            log(&format!("[hotkey] {id} triggered by {by}"));
             pressed(n);
+            true
         }
     }
+}
+
+/// Presses tap `tap` of the enabled entry `id` at once, as if its chord had been pressed that many times, but
+/// without running the earlier taps' commands (the trackpad's three-finger click with `presses = N`; main thread).
+/// When the entry copies the selection, this press makes that copy itself (a chord's later taps reuse the first
+/// tap's copy; here there is none). A reading still running from an earlier tap is stopped as a later tap stops
+/// it, and the press counts as tap `tap` for a chord pressed right after it. False when no enabled entry has that id, it is outside
+/// its apps, or it has no command for that tap.
+pub fn trigger_press(id: &str, by: &str, tap: usize) -> bool {
+    if tap <= 1 {
+        return trigger(id, by);
+    }
+    let plan = REG.with(|cell| {
+        let r = &mut *cell.borrow_mut();
+        let Some(n) = r.all.iter().position(|h| h.enabled && h.id == id).map(|n| n as u32 + 1) else {
+            return Err(format!("[hotkey] {by} names {id}, but no enabled entry has that id -- ignored"));
+        };
+        let Some(h) = r.active.get(&n).cloned() else {
+            return Err(format!("[hotkey] {id} press {tap} by {by} outside its apps -- ignored"));
+        };
+        if h.command(tap).is_none() {
+            return Err(format!("[hotkey] {id} has no command for press {tap} (by {by}) -- ignored"));
+        }
+        r.last_fire.insert(h.id.clone(), now());
+        r.tap_count.insert(h.id.clone(), tap);
+        bump(Counter::Hotkey);
+        if r.on_fire.is_some() {
+            return Ok((h, true));
+        }
+        if let Some(&pid) = r.tap_pid.get(&h.id) {
+            // Whatever an earlier tap still runs, as a later tap of the chord stops it.
+            unsafe { libc::kill(-pid, libc::SIGTERM) };
+            log(&format!("[hotkey] {} press {tap}: stopped the earlier tap (pid {pid})", h.id));
+        }
+        Ok((h, false))
+    });
+    match plan {
+        Err(m) => {
+            log(&m);
+            false
+        }
+        Ok((h, probe)) => {
+            log(&format!("[hotkey] {} press {tap} by {by}", h.id));
+            if probe {
+                REG.with(|cell| {
+                    if let Some(f) = cell.borrow().on_fire.as_ref() {
+                        f(&h, tap)
+                    }
+                });
+            } else {
+                let copy = h.copy_selection;
+                run(h, tap, copy);
+            }
+            true
+        }
+    }
+}
+
+/// Whether an enabled entry `id` has a command for tap `tap` (main thread): what the trackpad's profile can run.
+pub fn has_press(id: &str, tap: usize) -> bool {
+    REG.with(|c| c.borrow().all.iter().any(|h| h.enabled && h.id == id && h.command(tap.max(1)).is_some()))
 }
 
 /// The registry another app reads (FloatingClock's tips, hotkey-health's live check): what is
@@ -560,12 +646,16 @@ fn pressed(id: u32) {
             }
         }),
         Some(Action::Choose(h)) => show_chooser(&h),
-        Some(Action::Run(h, tap)) => run(h, tap),
+        Some(Action::Run(h, tap)) => {
+            let copy = h.copy_selection && tap == 1;
+            run(h, tap, copy)
+        }
         Some(Action::Chain(h)) => run_chain(h),
     }
 }
 
-fn run(h: Hotkey, tap: usize) {
+/// Runs tap `tap`'s command; `copy`: copy the selection first (a first tap, or a direct press of a later one).
+fn run(h: Hotkey, tap: usize, copy: bool) {
     let Some(cmd) = h.command(tap).map(<[String]>::to_vec) else {
         return;
     };
@@ -575,7 +665,6 @@ fn run(h: Hotkey, tap: usize) {
     } else {
         front
     };
-    let copy = h.copy_selection && tap == 1;
     std::thread::spawn(move || {
         if copy {
             post(KC_C, hk::FLAG_COMMAND);
@@ -1178,6 +1267,7 @@ pub fn probe(a: &[String]) -> i32 {
         }
     };
     let choose = value("--choose").and_then(|s| s.parse::<usize>().ok());
+    let presses = value("--press").unwrap_or_default();
     let registry_out = value("--registry-out").map(PathBuf::from);
     sys::on_main(move || {
         REG.with(|c| {
@@ -1206,6 +1296,13 @@ pub fn probe(a: &[String]) -> i32 {
             !r.failed.is_empty()
         });
         let _ = std::io::Write::flush(&mut std::io::stdout());
+        // `--press ID:N,...`: each entry pressed as the trackpad's `presses = N` presses it, in order.
+        for p in presses.split(',').filter(|p| !p.is_empty()) {
+            let (id, n) = p.rsplit_once(':').unwrap_or((p, "1"));
+            let ok = trigger_press(id, "probe", n.parse().unwrap_or(1));
+            println!("press {id}:{n} {}", if ok { "ran" } else { "ignored" });
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
         let _ = sys::add_timer(seconds, 0.0, move || {
             std::process::exit(if failed { 1 } else { 0 })
         });

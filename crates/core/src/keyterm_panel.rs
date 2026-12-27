@@ -1100,7 +1100,7 @@ mod tests {
     #[test]
     fn the_kind_menu_filters_the_list_and_combines_with_the_search() {
         let d = scratch("kindfilter");
-        std::fs::write(d.join("keyterms.toml"), entries(&[("Siobhan Nguyen", "name"), ("ClickHouse", "term"), ("Claire Holt", "name"), ("Tailscale", "term"), ("rowan@example.org", "email")])).unwrap();
+        std::fs::write(d.join("keyterms.toml"), entries(&[("Siobhan Nguyen", "name"), ("ClickHouse", "term"), ("Clazmor Quell", "name"), ("Tailscale", "term"), ("rowan@example.org", "email")])).unwrap();
         let mut cfg = FolderConfig::default();
         cfg.builtin.insert(LKind::Keyterms, false);
         let mut s = Session::new(resolve(LKind::Keyterms, &d, &d, &cfg, &|_| None), Box::new(|_| 0));
@@ -1109,7 +1109,7 @@ mod tests {
         assert_eq!((add_kind(0), add_kind(1), add_kind(2), add_kind(3), add_kind(4)), (None, Some(Kind::Name), Some(Kind::Term), Some(Kind::Email), None));
         // Name, Term, Email: only that kind; the header keeps the totals, the status says how many.
         s.set_add_kind(1);
-        assert_eq!(shown(&s), vec!["Claire Holt", "Siobhan Nguyen"]);
+        assert_eq!(shown(&s), vec!["Clazmor Quell", "Siobhan Nguyen"]);
         assert_eq!(s.status, ("2 of 5 shown: names".to_string(), false));
         assert_eq!(s.header(), header);
         s.set_add_kind(3);
@@ -1118,18 +1118,18 @@ mod tests {
         // Both apply: the kind and the typed text.
         s.set_add_kind(2);
         s.set_query("cl");
-        assert_eq!(shown(&s), vec!["ClickHouse"], "Claire Holt matches but is a name");
+        assert_eq!(shown(&s), vec!["ClickHouse"], "Clazmor Quell matches but is a name");
         assert_eq!(s.status, ("1 of 5 shown: terms matching \u{201C}cl\u{201D}".to_string(), false));
         // A duplicate the menu hides is still named, with its kind.
-        s.set_query("claire holt");
+        s.set_query("clazmor quell");
         assert!(s.is_empty());
-        assert_eq!(s.status, ("Already listed: \u{201C}Claire Holt\u{201D} (mine, a name)".to_string(), true));
+        assert_eq!(s.status, ("Already listed: \u{201C}Clazmor Quell\u{201D} (mine, a name)".to_string(), true));
         s.set_query("Siobhan Nguen");
         assert!(s.status.0.contains("sounds like \u{201C}Siobhan Nguyen\u{201D} (a name)") && s.status.1, "{:?}", s.status);
         // Auto shows all again, and the search alone.
         s.set_add_kind(0);
         s.set_query("cl");
-        assert_eq!(shown(&s), vec!["Claire Holt", "ClickHouse"]);
+        assert_eq!(shown(&s), vec!["Clazmor Quell", "ClickHouse"]);
         assert_eq!(s.status.0, "2 listed terms match \u{201C}cl\u{201D}");
         s.set_query("");
         assert_eq!((s.len(), s.status.0.as_str()), (5, ""));
@@ -1138,7 +1138,7 @@ mod tests {
         assert!(s.add("Quinn Abara", s.kind).is_some());
         assert_eq!(s.panel.rows[s.panel.find("Quinn Abara").unwrap()].kind, Kind::Name);
         assert_eq!(s.kind, Some(Kind::Name));
-        assert_eq!(shown(&s), vec!["Claire Holt", "Quinn Abara", "Siobhan Nguyen"]);
+        assert_eq!(shown(&s), vec!["Clazmor Quell", "Quinn Abara", "Siobhan Nguyen"]);
     }
 
     #[test]

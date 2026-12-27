@@ -237,6 +237,11 @@ pub fn on_will_sleep(f: impl Fn() + 'static) {
     on_workspace_note("NSWorkspaceWillSleepNotification", move |_| f());
 }
 
+/// `f` on the main queue whenever the Mac has woken from sleep (NSWorkspaceDidWakeNotification).
+pub fn on_did_wake(f: impl Fn() + 'static) {
+    on_workspace_note("NSWorkspaceDidWakeNotification", move |_| f());
+}
+
 /// `f(bundle id)` on the main queue whenever an app becomes frontmost
 /// (NSWorkspaceDidActivateApplicationNotification's NSWorkspaceApplicationKey).
 pub fn on_app_activated(f: impl Fn(String) + 'static) {

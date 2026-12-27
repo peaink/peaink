@@ -634,6 +634,13 @@ pub mod demo {
 
     pub const NAMES: &[&str] = &["choose", "choose-8gb-larger", "downloading", "paused", "network-failed", "disk-full", "downloaded", "in-use", "removed", "helper-update", "cannot-run-processor", "cannot-run-memory"];
 
+    /// A download that moves: its job's thread takes the bar from 0 to 100 % in [`LIVE_SECONDS`] and ends as a
+    /// finished download, through the same progress, `tick` and redraw as a real one (only the network and the disk
+    /// are left out). Not in [`NAMES`], so no picture set includes it; the Linux screen-reader test hears the
+    /// window's every-10 % announcement with it.
+    pub const LIVE: &str = "downloading-live";
+    pub const LIVE_SECONDS: u64 = 12;
+
     struct DemoHost {
         gib: u64,
         cpu: Cpu,
@@ -708,6 +715,7 @@ pub mod demo {
                 h.gib = 8;
                 job = Some(312_000_000);
             }
+            LIVE => h.gib = 8,
             "paused" => {
                 h.states = Mutex::new([State::Partial { done: 312_000_000, total: small }, State::Missing]);
                 h.gib = 8;
@@ -762,6 +770,32 @@ pub mod demo {
             let total = small + 9_500_000;
             let shared = Arc::new(Mutex::new(Shared { progress: Progress { done, total }, phase: "", result: None }));
             s.job = Some(Job { kind: JobKind::Get(&catalog::QWEN3_ASR_0_6B), cancel: Arc::new(AtomicBool::new(false)), shared, handle: None, seen: Progress { done, total } });
+        }
+        if name == LIVE {
+            let total = small + 9_500_000;
+            let shared = Arc::new(Mutex::new(Shared { progress: Progress { done: 0, total }, phase: "", result: None }));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (sh, c) = (shared.clone(), cancel.clone());
+            let handle = std::thread::Builder::new()
+                .name("demo-download".into())
+                .spawn(move || {
+                    let mut result = Ok(());
+                    for step in 1..=100u64 {
+                        std::thread::sleep(std::time::Duration::from_millis(LIVE_SECONDS * 10));
+                        if c.load(std::sync::atomic::Ordering::Relaxed) {
+                            result = Err(Failure::Cancelled);
+                            break;
+                        }
+                        if let Ok(mut s) = sh.lock() {
+                            s.progress = Progress { done: total * step / 100, total };
+                        }
+                    }
+                    if let Ok(mut s) = sh.lock() {
+                        s.result = Some(result);
+                    }
+                })
+                .ok();
+            s.job = Some(Job { kind: JobKind::Get(&catalog::QWEN3_ASR_0_6B), cancel, shared, handle, seen: Progress { done: 0, total } });
         }
         Some(s)
     }
@@ -1121,5 +1155,12 @@ pub(crate) mod tests {
         assert!(demo::session("downloading", "App").unwrap().view().progress.is_some());
         assert!(demo::session("disk-full", "App").unwrap().view().notice.unwrap().text.starts_with("Not enough room"));
         assert!(demo::session("nope", "App").is_none());
+        assert!(!demo::NAMES.contains(&demo::LIVE), "the live download stays out of the picture sets");
+        // The live download moves on its own thread: after a few of its steps the bar is past 0.
+        let mut live = demo::session(demo::LIVE, "App").unwrap();
+        let start = live.view().progress.unwrap().fraction;
+        std::thread::sleep(std::time::Duration::from_millis(demo::LIVE_SECONDS * 10 * 5));
+        assert!(live.tick(), "the bar moved");
+        assert!(live.view().progress.unwrap().fraction > start);
     }
 }

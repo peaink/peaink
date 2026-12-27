@@ -1,4 +1,4 @@
-# devices.toml -- your choices for the device profiles: a button on a USB device that runs a dictation action. The
+# devices.toml -- your choices for the device profiles: a button on a USB device, or the trackpad's three-finger click, that runs an action. The
 # profiles themselves are the app's public catalog (`dictation config init --example devices` copies it to read);
 # every one is off until you turn it on here, by its id. Settings that differ per computer go in
 # hosts/<computer>.toml under [devices].
@@ -9,3 +9,10 @@ schema = 1
 
 # Or turn it on and make its button only start a dictation (one of toggle, start, stop, cancel).
 # device = [{ id = "dji-mic-mini-2s", enabled = true, action = "start" }]
+
+# The trackpad (macOS): three fingers press it down until it clicks, and one of your hotkeys runs as if pressed (the
+# entry's id in hotkeys.toml); without hotkey it toggles a dictation. Several profiles on: one list,
+# device = [{ id = "dji-mic-mini-2s", enabled = true }, { id = "trackpad-three-finger-click", enabled = true }].
+# device = [{ id = "trackpad-three-finger-click", enabled = true, hotkey = "<entry id>" }]
+# One gesture as that entry's third press at once (its repeated presses run different commands):
+# device = [{ id = "trackpad-three-finger-click", enabled = true, hotkey = "<entry id>", presses = 3 }]

@@ -1,4 +1,4 @@
-# devices.toml -- device profiles: a button on a USB device that runs one of the app's actions.
+# devices.toml -- device profiles: a button on a USB device, or the trackpad's three-finger click, that runs one of the app's actions.
 #
 # This file is the public, reviewed catalog. It is also the built-in default every binary compiles in, and the
 # Linux packages build their hwdb remap from it (release/device-hwdb.ts). Your own choices go in devices.toml in
@@ -27,8 +27,17 @@
 #   product      the USB product id, as a whole number
 #   page         the HID usage page of the button's event (0x0C is the Consumer page)
 #   usage        the HID usage within that page
-#   gesture      "press": one press runs the action once (the only gesture so far)
+#   gesture      "press": one press of the device's button runs the action once; or "three-finger-click": three
+#                fingers press any trackpad down until it clicks (macOS), and the action runs on the release.
+#                A three-finger-click profile names no vendor, product, page, usage or linux_key
 #   action       "toggle", "start", "stop" or "cancel": the dictation action a press runs
+#   hotkey       three-finger-click only: the id of an entry in your hotkeys.toml that the gesture presses instead
+#                of action, exactly as the entry's keys do. Turn the trackpad on that way with one line:
+#                  device = [{ id = "trackpad-three-finger-click", enabled = true, hotkey = "<entry id>" }]
+#   presses      with hotkey only: which press of that entry one gesture stands for, 1 to 9. 1 (the default) is one
+#                press of its keys, so gestures in quick succession go through the entry's repeated presses; 2 or more
+#                runs that press's command at once (copying the selection first if the entry copies), without the
+#                earlier presses' commands
 #   linux_key    Linux only: the spare key ("prog1" to "prog4") the packages' hwdb file remaps this usage to, on this
 #                device only, so the desktop never sees the original key
 #   enabled      true: the profile is on. Every catalog profile is false; turn it on in your settings (above)
@@ -73,4 +82,28 @@ Windows: while the receiver is connected and this profile is on, Volume Up from 
 because Windows cannot tell which device it came from. Volume Down and mute still work, and the volume is never \
 changed to make up for it.
 Linux: the button does nothing while the app is not running.
+"""
+
+[[device]]
+id = "trackpad-three-finger-click"
+name = "Trackpad: three fingers press it down until it clicks (macOS)"
+gesture = "three-finger-click"
+action = "toggle"
+enabled = false     # off by default, like every catalog profile: one line in your settings turns it on (above)
+notes = """
+macOS only so far, on the built-in trackpad and any external one, including one connected later. Rest three \
+fingers on the trackpad and press until it clicks; the action runs when you let go. You feel the trackpad's own \
+haptic click, as with any click.
+The click never reaches the app under the pointer, so it neither clicks there nor clears your selection: a \
+hotkey that copies the selection first (copy_selection) still finds the text selected.
+Instead of the dictation action, it can press one of your hotkeys exactly as its keys do (the copy, repeated \
+presses and app scope included): add hotkey = "<the entry's id in hotkeys.toml>" to the line that turns it on, \
+and presses = 2 or 3 to make one gesture that entry's second or third press at once.
+These never run it: a light three-finger tap, a three-finger swipe or drag, a press that turns into a drag, one-, \
+two-, four- and five-finger clicks, and a resting palm. Anything that is not the gesture reaches the app as it \
+came; with three finger drag on (in the system's pointer control settings), a drag \
+starts once your fingers move a few millimetres.
+The app reads the trackpad through a private macOS framework for multitouch (no public interface counts \
+fingers system-wide) and needs no permission beyond the ones it already has. If a macOS version lacks \
+the framework, the app logs that and the gesture stays off; nothing else changes.
 """

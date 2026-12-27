@@ -227,7 +227,10 @@ impl Menu {
     /// shows it to screen readers and takes their presses; while a screen reader is on, the keyboard also works it
     /// as a desktop menu does (Up and Down, Right or Return into a submenu, Left out of it, Return or Space to
     /// choose). Without one the menu answers Escape alone, as before item 912.
-    pub fn run(x: &mut X, fonts: &mut Fonts, items: Vec<Item>, at: (i16, i16), time: u32, mut a11y: Option<&mut crate::atspi::Bridge>) -> Option<u32> {
+    ///
+    /// The pick comes with the X server time of the last key or button event the menu saw (the pick's own), for
+    /// whatever the pick opens to tell the window manager when the person asked for it.
+    pub fn run(x: &mut X, fonts: &mut Fonts, items: Vec<Item>, at: (i16, i16), time: u32, mut a11y: Option<&mut crate::atspi::Bridge>) -> Option<(u32, u32)> {
         let first = open_level(x, fonts, items, at.0 as i32 + 1, at.1 as i32 + 1, Some(at.0 as i32))?;
         let mut levels = vec![first];
         draw(x, fonts, &levels[0]);
@@ -237,6 +240,7 @@ impl Menu {
         let _ = x.conn.flush();
         let opened = Instant::now();
         let mut chosen = None;
+        let mut last = time;
         if let Some(b) = a11y.as_deref_mut() {
             b.set(A11Y_WIN, tree_of(&levels), false);
         }
@@ -322,6 +326,11 @@ impl Menu {
             };
             if x.handle_selection(&ev) {
                 continue;
+            }
+            match &ev {
+                Event::KeyPress(k) => last = k.time,
+                Event::ButtonPress(b) | Event::ButtonRelease(b) => last = b.time,
+                _ => {}
             }
             match &ev {
                 Event::Expose(e) => {
@@ -417,7 +426,7 @@ impl Menu {
             close(x, l);
         }
         let _ = x.conn.flush();
-        chosen
+        chosen.map(|id| (id, last))
     }
 }
 

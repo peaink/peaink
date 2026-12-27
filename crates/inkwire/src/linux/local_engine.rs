@@ -92,10 +92,20 @@ impl cli::Host for Linux {
 }
 
 /// The pill menu's local speech engine item: starts `<seat> engine-window` and returns at once (a process of its own;
-/// a second start finds the window's lock held and leaves). The child is reaped on a small thread.
-pub fn open_window() {
+/// a second start finds the window's lock held and leaves). The child is reaped on a small thread. `pick_time`, the
+/// X server time of the menu pick, goes to the window as a startup notification ID (`…_TIME<time>`), so the window
+/// manager focuses the window the person just asked for (xfwm4 does anyway; mutter's focus-stealing prevention
+/// wants the time).
+pub fn open_window(pick_time: Option<u32>) {
     let Ok(exe) = std::env::current_exe() else { return };
-    match std::process::Command::new(&exe).arg("engine-window").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn() {
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("engine-window").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    // Never a launcher's ID this process was given at its own start (it is spent); only this pick's.
+    cmd.env_remove("DESKTOP_STARTUP_ID").env_remove("XDG_ACTIVATION_TOKEN");
+    if let Some(t) = pick_time.filter(|&t| t != 0) {
+        cmd.env("DESKTOP_STARTUP_ID", format!("{}-engine-window-{}_TIME{t}", dictation_core::brand::identity::NAME, std::process::id()));
+    }
+    match cmd.spawn() {
         Ok(mut child) => {
             log(&format!("[local-asr] engine window opened (pid {})", child.id()));
             let _ = std::thread::Builder::new().name("engine-window-reap".into()).stack_size(32 * 1024).spawn(move || {

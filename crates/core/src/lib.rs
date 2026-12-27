@@ -86,6 +86,7 @@ pub mod local_asr;
 pub mod opus;
 pub mod pill_spot;
 pub mod placement;
+pub mod trackpad;
 pub mod tray;
 pub mod polish;
 pub mod polish_models;

@@ -111,6 +111,13 @@ glob = "tool/fixtures/matcher/*.expected"
 format = "lines"
 grammar = "^(?:arm \\S+ +t=\\d+ until=\\d+|cancel \\S+ +t=\\d+|fire(?:-if-word-start)? \\S+ +t=\\d+ erase=\\d+(?: boundary='.')?)$"
 
+# The trackpad's touch sequences (tool/test-trackpad.sh; the format `dictation trackpad record` writes): numbers and a few
+# fixed words, never text.
+[[templates.kind]]
+glob = "tool/fixtures/trackpad/*.jsonl"
+format = "lines"
+grammar = '^\{"t":\d+,(?:"start":\{"three_finger_drag":(?:true|false)(?:,"button_state":(?:true|false))?\}|"frame":\{"pad":\d+,"touches":\[(?:\{"id":-?\d+(?:,"[a-z_]+":-?[0-9.]+)*\}(?:,\{"id":-?\d+(?:,"[a-z_]+":-?[0-9.]+)*\})*)?\]\}|"button":\{"pad":\d+,"pressed":-?\d+,"released":-?\d+\}|"mouse":\{"type":"[a-z]+"(?:,"[a-z_][a-z_0-9]*":-?[0-9.]+)*\}|"verdict":"[A-Za-z]+")\}$'
+
 # A fake server written as code: the value rules apply (hosts, addresses, phones, paths, keys); words in code do not.
 [[templates.kind]]
 glob = "tool/fixtures/**/*.ts"
