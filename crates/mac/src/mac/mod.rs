@@ -51,6 +51,7 @@ mod vnc;
 mod recorder;
 mod route;
 mod devices;
+mod trackpad;
 mod dictation;
 mod dictation_probes;
 mod voice;
@@ -412,6 +413,7 @@ pub fn run(mut args: Vec<String>) -> i32 {
     match a.first().map(String::as_str) {
         Some("snippets") => return snippets_cli::cli(&a[1..]),
         Some("hotkeys") => return hotkeys::cli(&a[1..]),
+        Some("trackpad") => return trackpad::cli(&a[1..]),
         Some("custom-spelling") => return custom_spelling(&a[1..]),
         Some("orca-speech") => return orca_speech::cli(&a[1..]),
         Some("keyterms") => return keyterms(&a[1..]),

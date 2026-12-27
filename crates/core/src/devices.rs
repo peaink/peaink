@@ -16,9 +16,14 @@
 //!   [`Buttons`] allocates nothing per value, so a device that sends a value a millisecond costs no
 //!   memory over time.
 //!
-//! Only one gesture exists, `press`: the receivers this was written for send a single down and up
-//! for a press and a hold alike, and a double press can unlink a transmitter, so nothing is ever
-//! put on a double press or a hold.
+//! A device's button has one gesture, `press`: the receivers this was written for send a single down
+//! and up for a press and a hold alike, and a double press can unlink a transmitter, so nothing is
+//! ever put on a double press or a hold.
+//!
+//! The trackpad's three-finger click (2026-12-26) is a profile too, so it is switched on and off the
+//! same way: `gesture = "three-finger-click"`, no device named (it works on every trackpad), and
+//! either a dictation action or `hotkey`, the id of a `hotkeys.toml` entry it presses exactly as
+//! that entry's chord does. The gesture itself is [`crate::trackpad`]; only the Mac reads it so far.
 
 use crate::layers::Problem;
 use std::collections::BTreeSet;
@@ -30,11 +35,25 @@ pub const LIST: &str = "device";
 /// The dictation action a button runs: item 473's named actions ([`crate::actions`]), by the same names.
 pub use crate::actions::Action;
 
-/// How the button is pressed. Only `press` exists (see the module's notes).
+/// How the button is pressed: `press` for a USB device's button (see the module's notes), or
+/// `three-finger-click` for the trackpad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     /// One press runs the action once, on the press (the value going from 0 to non-zero).
     Press,
+    /// Three fingers press any trackpad down until it clicks ([`crate::trackpad`], macOS): the action
+    /// runs on the release, and the click never reaches the app under the pointer. The profile names
+    /// no device, usage or Linux key.
+    ThreeFingerClick,
+}
+
+impl Gesture {
+    pub fn name(self) -> &'static str {
+        match self {
+            Gesture::Press => "press",
+            Gesture::ThreeFingerClick => "three-finger-click",
+        }
+    }
 }
 
 /// The spare Linux key a profile's usage is remapped to by the packages' hwdb file, on that device
@@ -97,6 +116,13 @@ pub struct Profile {
     pub usage: u16,
     pub gesture: Gesture,
     pub action: Action,
+    /// The id of a `hotkeys.toml` entry the gesture presses instead of `action`, exactly as that
+    /// entry's chord and its trigger notification do (macOS; `three-finger-click` only so far).
+    pub hotkey: Option<String>,
+    /// Which press of that entry one gesture stands for: 1 (the default) presses it as its chord does once, so
+    /// repeated gestures go through the entry's multi-press; 2 or more runs that press's command at once (the
+    /// owner's Option-S, S, S: `presses = 3`), without the earlier presses' commands.
+    pub presses: u8,
     pub linux_key: Option<LinuxKey>,
     pub enabled: bool,
     pub notes: String,
@@ -110,7 +136,7 @@ impl Profile {
 }
 
 /// The fields a `[[device]]` entry may hold (the layers' merge drops and reports any other).
-pub const FIELDS: [&str; 12] = ["id", "name", "vendor", "product", "page", "usage", "gesture", "action", "linux_key", "enabled", "notes", "origin"];
+pub const FIELDS: [&str; 14] = ["id", "name", "vendor", "product", "page", "usage", "gesture", "action", "hotkey", "presses", "linux_key", "enabled", "notes", "origin"];
 
 /// Every profile of a merged `devices.toml`, the disabled ones included (in file order), or every
 /// problem found. A profile must name its device, usage, gesture and action; ids are unique; two
@@ -144,9 +170,16 @@ pub fn parse(text: &str) -> Result<Vec<Profile>, Vec<String>> {
     let mut ids = BTreeSet::new();
     let mut buttons = BTreeSet::new();
     let mut keys = BTreeSet::new();
+    let mut trackpad = None;
     for p in &out {
         if !ids.insert(p.id.as_str()) {
             errors.push(format!("{LIST} \"{}\": the id is listed twice", p.id));
+        }
+        if p.enabled && p.gesture == Gesture::ThreeFingerClick {
+            if let Some(other) = trackpad.replace(p.id.as_str()) {
+                errors.push(format!("{LIST} \"{}\": the enabled profile \"{other}\" already uses the three-finger click", p.id));
+            }
+            continue;
         }
         if p.enabled && !buttons.insert((p.vendor, p.product, p.page, p.usage)) {
             errors.push(format!("{LIST} \"{}\": another enabled profile already uses {} page 0x{:02X} usage 0x{:02X}", p.id, p.device_label(), p.page, p.usage));
@@ -204,19 +237,64 @@ fn profile(e: &Table) -> Result<Profile, Vec<String>> {
     }
     let name = s("name", false, &mut errs);
     let notes = s("notes", false, &mut errs);
-    let vendor = n16("vendor", &mut errs);
-    let product = n16("product", &mut errs);
-    let page = n16("page", &mut errs);
-    let usage = n16("usage", &mut errs);
     let gesture = match s("gesture", true, &mut errs).as_str() {
         "press" => Some(Gesture::Press),
+        "three-finger-click" => Some(Gesture::ThreeFingerClick),
         "" => None,
         g => {
-            errs.push(format!("gesture \"{g}\" is not known (only \"press\": a hold sends the same event, and a double press can unlink a wireless transmitter)"));
+            errs.push(format!("gesture \"{g}\" is not known: \"press\" (a device's button: a hold sends the same event, and a double press can unlink a wireless transmitter) or \"three-finger-click\" (the trackpad)"));
             None
         }
     };
-    let action = match s("action", true, &mut errs).as_str() {
+    // A trackpad gesture works on every trackpad: it names no device, usage or Linux key.
+    let on_device = gesture != Some(Gesture::ThreeFingerClick);
+    let (mut vendor, mut product, mut page, mut usage) = (0, 0, 0, 0);
+    if on_device {
+        vendor = n16("vendor", &mut errs);
+        product = n16("product", &mut errs);
+        page = n16("page", &mut errs);
+        usage = n16("usage", &mut errs);
+    } else {
+        for k in ["vendor", "product", "page", "usage", "linux_key"] {
+            if e.contains_key(k) {
+                errs.push(format!("{k} does not apply to the three-finger click, which works on every trackpad"));
+            }
+        }
+    }
+    let hotkey = match s("hotkey", false, &mut errs) {
+        h if h.is_empty() => {
+            if e.contains_key("hotkey") {
+                errs.push("hotkey must name a hotkeys.toml entry by its id".to_string());
+            }
+            None
+        }
+        h => {
+            if on_device {
+                errs.push(format!("hotkey \"{h}\": only the three-finger click can press a hotkey so far; a device's button runs a dictation action"));
+            }
+            Some(h)
+        }
+    };
+    let presses = match e.get("presses") {
+        None => 1,
+        Some(Value::Integer(n)) if (1..=9).contains(n) => {
+            if hotkey.is_none() {
+                errs.push("presses applies only with hotkey: which press of that entry the gesture stands for".to_string());
+            }
+            *n as u8
+        }
+        Some(Value::Integer(n)) => {
+            errs.push(format!("presses = {n}: one of 1 to 9 (which press of the hotkey the gesture stands for)"));
+            1
+        }
+        Some(other) => {
+            errs.push(format!("presses must be a whole number (found {})", other.type_str()));
+            1
+        }
+    };
+    // With a hotkey the action is not used, so it may be left out (the catalog's stays).
+    let action = match s("action", hotkey.is_none(), &mut errs).as_str() {
+        "" if hotkey.is_some() => Some(Action::Toggle),
         "" => None,
         a => Action::parse(a).or_else(|| {
             errs.push(format!("action \"{a}\" is not known: one of {}", Action::ALL.map(Action::name).join(", ")));
@@ -239,7 +317,7 @@ fn profile(e: &Table) -> Result<Profile, Vec<String>> {
         }
     };
     match (gesture, action, errs.is_empty()) {
-        (Some(gesture), Some(action), true) => Ok(Profile { id, name, vendor, product, page, usage, gesture, action, linux_key, enabled, notes }),
+        (Some(gesture), Some(action), true) => Ok(Profile { id, name, vendor, product, page, usage, gesture, action, hotkey, presses, linux_key, enabled, notes }),
         _ => Err(errs),
     }
 }
@@ -256,7 +334,13 @@ pub fn problems(m: &crate::layers::Merged) -> Vec<Problem> {
 /// The (vendor, product) pairs an adapter matches on: the enabled profiles' devices. Empty means the
 /// adapter registers nothing (no HID manager, no hook, no device opened).
 pub fn wanted(profiles: &[Profile]) -> BTreeSet<(u16, u16)> {
-    profiles.iter().filter(|p| p.enabled).map(|p| (p.vendor, p.product)).collect()
+    profiles.iter().filter(|p| p.enabled && p.gesture == Gesture::Press).map(|p| (p.vendor, p.product)).collect()
+}
+
+/// The enabled three-finger click profile, if any ([`parse`] allows at most one). The Mac reads the
+/// trackpad only while there is one; the other systems do not read it yet.
+pub fn trackpad(profiles: &[Profile]) -> Option<&Profile> {
+    profiles.iter().find(|p| p.enabled && p.gesture == Gesture::ThreeFingerClick)
 }
 
 /// The most buttons one device can bind (a device has a handful; this keeps [`Buttons`] fixed-size).
@@ -286,7 +370,7 @@ impl Buttons {
     pub fn for_device(profiles: &[Profile], vendor: u16, product: u16) -> Option<Buttons> {
         let mut rows = [None; MAX_BUTTONS];
         let mut n = 0;
-        for p in profiles.iter().filter(|p| p.enabled && p.vendor == vendor && p.product == product).take(MAX_BUTTONS) {
+        for p in profiles.iter().filter(|p| p.enabled && p.gesture == Gesture::Press && p.vendor == vendor && p.product == product).take(MAX_BUTTONS) {
             rows[n] = Some(Row { page: p.page, usage: p.usage, linux_code: p.linux_key.map(LinuxKey::code), action: p.action, down: false });
             n += 1;
         }
@@ -428,7 +512,62 @@ mod tests {
         assert_eq!(start[0].action, Action::Start);
         assert_eq!(start[0].usage, 0xE9);
         let new = merged("schema = 1\n[[device]]\nid = \"pedal\"\nvendor = 1\nproduct = 2\npage = 12\nusage = 205\ngesture = \"press\"\naction = \"cancel\"\n").unwrap();
-        assert_eq!(new.len(), 2, "a new id is a new profile");
+        assert_eq!(new.len(), catalog().len() + 1, "a new id is a new profile");
+    }
+
+    const ENABLE_TRACKPAD: &str = "device = [{ id = \"trackpad-three-finger-click\", enabled = true, hotkey = \"read-aloud\" }]\n";
+
+    #[test]
+    fn the_catalog_holds_the_trackpad_row_off() {
+        let c = catalog();
+        let t = c.iter().find(|p| p.id == "trackpad-three-finger-click").expect("the trackpad row");
+        assert_eq!((t.gesture, t.action, t.hotkey.as_deref(), t.linux_key, t.enabled), (Gesture::ThreeFingerClick, Action::Toggle, None, None, false));
+        assert!(trackpad(&c).is_none(), "off: the Mac reads no trackpad");
+        for must in ["haptic", "three finger drag", "selection", "macOS"] {
+            assert!(t.notes.contains(must), "the notes say {must}: {}", t.notes);
+        }
+    }
+
+    #[test]
+    fn one_line_turns_the_trackpad_on_with_a_hotkey_and_opens_no_device() {
+        let on = merged(ENABLE_TRACKPAD).unwrap();
+        let t = trackpad(&on).expect("on");
+        assert_eq!((t.hotkey.as_deref(), t.action), (Some("read-aloud"), Action::Toggle));
+        assert!(wanted(&on).is_empty(), "no USB device is opened for it");
+        assert!(Buttons::for_device(&on, 0, 0).is_none());
+        let both = merged("[[device]]\nid = \"trackpad-three-finger-click\"\nenabled = true\n[[device]]\nid = \"dji-mic-mini-2s\"\nenabled = true\n").unwrap();
+        assert!(trackpad(&both).is_some() && wanted(&both) == BTreeSet::from([(0x2CA3, 0x4011)]), "both on: each its own way");
+        let toggle = merged("device = [{ id = \"trackpad-three-finger-click\", enabled = true }]\n").unwrap();
+        assert_eq!(trackpad(&toggle).map(|t| (t.action, t.hotkey.clone())), Some((Action::Toggle, None)), "without a hotkey: the catalog's dictation action");
+    }
+
+    #[test]
+    fn trackpad_profiles_are_checked() {
+        let e = merged("schema = 1\n[[device]]\nid = \"tp\"\ngesture = \"three-finger-click\"\nvendor = 1\nlinux_key = \"prog2\"\nhotkey = \"x\"\n").unwrap_err().join("\n");
+        for must in ["vendor does not apply", "linux_key does not apply"] {
+            assert!(e.contains(must), "{must}: {e}");
+        }
+        let e = merged("schema = 1\n[[device]]\nid = \"dji-mic-mini-2s\"\nhotkey = \"x\"\n").unwrap_err().join("\n");
+        assert!(e.contains("only the three-finger click can press a hotkey"), "{e}");
+        let e = merged("[[device]]\nid = \"trackpad-three-finger-click\"\nenabled = true\n[[device]]\nid = \"tp2\"\ngesture = \"three-finger-click\"\naction = \"toggle\"\n").unwrap_err().join("\n");
+        assert!(e.contains("already uses the three-finger click"), "{e}");
+        let e = parse("schema = 1\n[[device]]\nid = \"tp\"\ngesture = \"three-finger-click\"\naction = \"toggle\"\n[[device]]\nid = \"tp\"\ngesture = \"three-finger-click\"\naction = \"toggle\"\nenabled = false\n").unwrap_err().join("\n");
+        assert!(e.contains("listed twice"), "{e}");
+        let own = merged("schema = 1\n[[device]]\nid = \"mine\"\ngesture = \"three-finger-click\"\nhotkey = \"y\"\n").unwrap();
+        assert_eq!(trackpad(&own).and_then(|p| p.hotkey.clone()).as_deref(), Some("y"), "a profile of one's own needs no action when it presses a hotkey");
+        assert_eq!(trackpad(&own).map(|p| p.presses), Some(1), "one press by default: the entry's own multi-press");
+    }
+
+    #[test]
+    fn presses_names_which_press_of_the_hotkey_one_gesture_is() {
+        let third = merged("device = [{ id = \"trackpad-three-finger-click\", enabled = true, hotkey = \"read-aloud\", presses = 3 }]\n").unwrap();
+        assert_eq!(trackpad(&third).map(|p| (p.hotkey.as_deref(), p.presses)), Some((Some("read-aloud"), 3)));
+        for (bad, must) in [("presses = 0", "one of 1 to 9"), ("presses = 10", "one of 1 to 9"), ("presses = \"3\"", "whole number")] {
+            let e = merged(&format!("device = [{{ id = \"trackpad-three-finger-click\", enabled = true, hotkey = \"x\", {bad} }}]\n")).unwrap_err().join("\n");
+            assert!(e.contains(must), "{bad}: {e}");
+        }
+        let e = merged("device = [{ id = \"trackpad-three-finger-click\", enabled = true, presses = 2 }]\n").unwrap_err().join("\n");
+        assert!(e.contains("presses applies only with hotkey"), "{e}");
     }
 
     #[test]

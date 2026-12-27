@@ -345,7 +345,20 @@ pub fn run(host: Option<(Arc<dyn screen::Host>, std::path::PathBuf)>, name: &str
     w.win = win;
     w.gc = gc;
     w.size = (ww, wh);
+    // Startup notification: a launcher's ID (the pill menu's pick, or a desktop launcher's) gives the window the
+    // time of the click that opened it, so the window manager focuses it the way it would any window the person just
+    // asked for. Started from a terminal there is none, and mutter leaves the focus where it is ("… is ready").
+    let startup = startup_id();
+    if let Some(id) = &startup {
+        let _ = w.x.conn.change_property8(PropMode::REPLACE, win, w.x.atoms._NET_STARTUP_ID, w.x.atoms.UTF8_STRING, id.as_bytes());
+        if let Some(t) = startup_time(id) {
+            let _ = w.x.conn.change_property32(PropMode::REPLACE, win, w.x.atoms._NET_WM_USER_TIME, AtomEnum::CARDINAL, &[t]);
+        }
+    }
     let _ = w.x.conn.map_window(win);
+    if let Some(id) = &startup {
+        startup_done(&w.x, win, id);
+    }
     let _ = w.x.flush();
     log("[local-asr] engine window open");
     let fd = w.x.fd();
@@ -412,4 +425,30 @@ pub fn run(host: Option<(Arc<dyn screen::Host>, std::path::PathBuf)>, name: &str
     w.s.close();
     log("[local-asr] engine window closed");
     0
+}
+
+/// The startup notification ID a launcher passed (`DESKTOP_STARTUP_ID`, or `XDG_ACTIVATION_TOKEN`, which mutter also
+/// takes from an X11 window's `_NET_STARTUP_ID`).
+fn startup_id() -> Option<String> {
+    ["DESKTOP_STARTUP_ID", "XDG_ACTIVATION_TOKEN"].iter().find_map(|v| dictation_core::env::var_os(v).map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty()))
+}
+
+/// The X server time an ID carries after `_TIME` (the startup-notification spec's convention), if any.
+fn startup_time(id: &str) -> Option<u32> {
+    id.rsplit_once("_TIME").and_then(|(_, t)| t.parse().ok()).filter(|&t| t != 0)
+}
+
+/// Tells the window manager the launch is complete: the spec's `remove:` message to the root window, in 20-byte
+/// client messages (the first `_NET_STARTUP_INFO_BEGIN`, the rest `_NET_STARTUP_INFO`).
+fn startup_done(x: &crate::x11::X, win: u32, id: &str) {
+    let quoted = id.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut bytes = format!("remove: ID=\"{quoted}\"").into_bytes();
+    bytes.push(0);
+    for (i, chunk) in bytes.chunks(20).enumerate() {
+        let mut data = [0u8; 20];
+        data[..chunk.len()].copy_from_slice(chunk);
+        let kind = if i == 0 { x.atoms._NET_STARTUP_INFO_BEGIN } else { x.atoms._NET_STARTUP_INFO };
+        let ev = ClientMessageEvent::new(8, win, kind, data);
+        let _ = x.conn.send_event(false, x.root, EventMask::PROPERTY_CHANGE, ev);
+    }
 }

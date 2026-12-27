@@ -399,7 +399,16 @@ pub fn diff(old: Option<&Tree>, new: Option<&Tree>) -> Vec<Change> {
                 out.push(Change::State { key: n.objs[f].key.clone(), state: state::FOCUSED, on: true });
             }
         }
-        (Some(_), None) => out.push(Change::WindowRemoved),
+        (Some(o), None) => {
+            // A window that held the keyboard deactivates before it goes, as toolkits' windows do: Orca clears its
+            // focus on the active window's deactivation and ignores window:destroy, so it does not stay on an object
+            // that is gone when the person's own window does not announce itself again (GTK's does, when the grab
+            // ends).
+            if o.active {
+                out.push(Change::Activate(false));
+            }
+            out.push(Change::WindowRemoved);
+        }
         (Some(o), Some(n)) => {
             if o.active != n.active && !n.active {
                 out.push(Change::Activate(false));
@@ -517,6 +526,15 @@ mod tests {
         assert!(c.contains(&Change::Value { key: "progress".into(), value: 0.5 }));
         assert!(c.contains(&Change::State { key: "button:Download".into(), state: state::SENSITIVE, on: false }));
         assert_eq!(c.last(), Some(&Change::State { key: "button:Download".into(), state: state::FOCUSED, on: false }));
+    }
+
+    #[test]
+    fn a_window_that_held_the_keyboard_deactivates_before_it_goes() {
+        let mut t = sample();
+        t.active = true;
+        assert_eq!(diff(Some(&t), None), vec![Change::Activate(false), Change::WindowRemoved]);
+        t.active = false;
+        assert_eq!(diff(Some(&t), None), vec![Change::WindowRemoved]);
     }
 
     #[test]

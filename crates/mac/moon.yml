@@ -59,6 +59,8 @@ tasks:
       - 'inkwire:test-snippets-reconcile'
       - 'inkwire:test-display-name'
       - 'inkwire:test-device-profiles'
+      - 'inkwire:test-trackpad'
+      - 'inkwire:test-trackpad-owner-check'
       - 'inkwire:test-settings-folder'
       - 'inkwire:test-settings-reload'
       - 'inkwire:test-hotkeys-last-good'

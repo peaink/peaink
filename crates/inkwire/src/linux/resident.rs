@@ -1794,8 +1794,10 @@ impl Resident {
         if let Some(pl) = self.pill.as_mut() {
             pl.hide_tooltip(x);
         }
-        let chosen = Menu::run(x, &mut self.fonts, items, (at_x, at_y), time, self.a11y.as_mut());
-        match chosen {
+        let picked = Menu::run(x, &mut self.fonts, items, (at_x, at_y), time, self.a11y.as_mut());
+        #[cfg(feature = "local-asr")]
+        let pick_time = picked.map(|(_, t)| t).unwrap_or(time);
+        match picked.map(|(id, _)| id) {
             Some(START) => {
                 self.act(Action::Start, "polished");
             }
@@ -1821,7 +1823,7 @@ impl Resident {
             Some(SETTINGS_FOLDER) => self.choose_settings_folder(),
             Some(KEYTERMS) => self.toggle_panel(x11rb_current_time()),
             #[cfg(feature = "local-asr")]
-            Some(ENGINE) => super::local_engine::open_window(),
+            Some(ENGINE) => super::local_engine::open_window(Some(pick_time)),
             Some(REDO_RAW) => {
                 self.reprocess("raw", Duration::from_millis(350));
             }

@@ -273,7 +273,7 @@ impl Bridge {
         }
     }
 
-    /// The window `id` closed.
+    /// The window `id` closed (one that held the keyboard deactivates first: [`diff`]).
     pub fn remove(&mut self, id: u32) {
         if let Some(i) = self.wins.iter().position(|w| w.id == id) {
             if self.live.is_some() {

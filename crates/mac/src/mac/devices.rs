@@ -107,6 +107,11 @@ fn catalog_devices() -> BTreeSet<(u16, u16)> {
     devices::parse(layers::builtin::DEVICES).map(|p| p.iter().map(|p| (p.vendor, p.product)).collect()).unwrap_or_default()
 }
 
+/// The settings folder's profiles, for `--probe-trackpad` (the resident's own reader).
+pub fn load_for_probe() -> Vec<Profile> {
+    load().unwrap_or_default()
+}
+
 /// The profiles of the settings folder, merged over the catalog; a problem keeps the last good list.
 fn load() -> Option<Vec<Profile>> {
     let r = crate::config::resolved(Kind::Devices);
@@ -138,6 +143,7 @@ fn wanted_of(profiles: &[Profile]) -> BTreeSet<(u16, u16)> {
 /// thread). Unchanged devices keep their open; a remapped action takes effect at once.
 pub fn sync() {
     let Some(profiles) = load() else { return };
+    super::trackpad::sync(&profiles);
     let wanted = wanted_of(&profiles);
     let same = STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.wanted == wanted));
     if same {

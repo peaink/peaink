@@ -54,6 +54,8 @@ pub fn dispatch(a: &Args) -> Option<i32> {
     let has = |f: &str| a.iter().any(|x| x == f);
     Some(if has("--probe-devices") {
         super::devices::probe()
+    } else if has("--probe-trackpad") {
+        super::trackpad::probe(after(a, "--probe-trackpad"))
     } else if has("--probe-mic-button") {
         mic_button(after(a, "--probe-mic-button"))
     } else if has("--probe-option-double-tap") {

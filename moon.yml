@@ -375,6 +375,21 @@ tasks:
     deps: ['~:build']
     options:
       cache: false
+  # The trackpad's three-finger click (crates/mac/src/mac/trackpad.rs) through --probe-trackpad: off as shipped, the one
+  # settings line, config check, every recorded or synthetic touch sequence in tool/fixtures/trackpad fires as named,
+  # 200,000 frames with no growth. No trackpad is read and no mouse tap made in a test run.
+  test-trackpad:
+    script: 'bash tool/test-trackpad.sh'
+    deps: ['~:build']
+    options:
+      cache: false
+  # The person's check of the three-finger click (tool/trackpad-owner-check.sh) run whole against recorded gestures:
+  # pass, fail, r, s, q, the early stop and --short, with the framework's own output present. No trackpad is read.
+  test-trackpad-owner-check:
+    script: 'bash tool/test-trackpad-owner-check.sh'
+    deps: ['~:build']
+    options:
+      cache: false
 
   # The public starter-settings template (examples/starter-settings/, 2026-12-02): examples only, clean as a settings
   # folder, schemas equal to `add --schema`, a .gitignore that keeps per-computer and app-written files out, and
@@ -518,6 +533,8 @@ tasks:
       - '~:test-settings-folder'
       - '~:test-local-asr-hidden'
       - '~:test-device-profiles'
+      - '~:test-trackpad'
+      - '~:test-trackpad-owner-check'
       - '~:test-starter-settings'
       - '~:test-settings-reload'
       - '~:test-hotkeys-last-good'
