@@ -50,6 +50,8 @@ tools = [
   "rebase", "backoff", "chezmoi", "noreply", "ulid",
   "refactoring", "kokoro", "urls", "runbook", "lookahead", "pycache", "toolchains", "gitignore", "nohup", "youtube",
   "cloudflare", "runtimes", "gitleaks", "doctests", "slsa", "maxdepth", "mindepth", "substr",
+  # generic public technology names: an operating system facility, a browser's developer tools, a public browser
+  "keychain", "devtools", "firefox",
 ]
 
 # Keys and the platform words that name them in comments.

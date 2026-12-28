@@ -2,6 +2,8 @@
 # software rendering), in Ubuntu's session mode and desktop names as on the laptop it stands in for.
 # LD_PRELOAD is emptied: OrbStack puts its Rosetta shim in the user manager's environment, and with it GIO's
 # query_exists() is false for files that exist, so the Shell finds no extension ("Missing metadata.json").
+# Its Wayland socket has a name of its own: OrbStack (seen with 2.3.2, 2026-12-27) runs a display server in every machine
+# as wayland-0, so an unnamed Shell became wayland-1 and the test's windows opened on OrbStack's.
 [Unit]
 Description=Test GNOME Shell (headless Wayland)
 PartOf=test-gnome-session.target
@@ -9,4 +11,4 @@ Before=graphical-session.target
 
 [Service]
 Environment=LD_PRELOAD= XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME XDG_SESSION_DESKTOP=ubuntu GNOME_SHELL_SESSION_MODE=ubuntu
-ExecStart=/usr/bin/gnome-shell --headless --wayland --virtual-monitor 1280x800
+ExecStart=/usr/bin/gnome-shell --headless --wayland --wayland-display=test-gnome --virtual-monitor 1280x800

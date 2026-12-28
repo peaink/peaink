@@ -599,9 +599,9 @@ fn clipboard_memory(a: &Args) -> i32 {
     let mut stages = vec![("start", kib())];
     let mut copied = String::new();
     let outcome = objc2::rc::autoreleasepool(|_| -> Result<(), i32> {
-        let Save::Held(hold) = keeper.save(SAVE_CAP_BYTES) else { return Err(fail("the image was not saved", 2)) };
+        let Save::Held(mut hold) = keeper.save(SAVE_CAP_BYTES) else { return Err(fail("the image was not saved", 2)) };
         stages.push(("saved", kib()));
-        let ours = hold.write_paste_item("x", &pb);
+        let ours = keeper.write(&mut hold, "x", &pb, SAVE_CAP_BYTES).map_err(|why| fail(&why, 2))?;
         stages.push(("pasting", kib()));
         match scenario {
             "bridge-died" => {}
@@ -801,12 +801,39 @@ impl Poster for NoPost {
 ///   empty       an empty clipboard comes back empty
 ///   image       a 1 MB image comes back byte-identical
 ///   user-copied another app copies after the paste: the newer copy stays
+///   copied-while-saving  another app copies once the clipboard is saved, before the text is on it: the newer copy
+///               comes back, not the saved one
+///   copied-between-pastes  the same between two pastes of one delivery (a snippet's or a hotkey chain's)
 ///   not-posted  the Cmd+V cannot be posted: the dictation stays on the clipboard
 ///   orca-unseen the paste is kept on purpose (Orca never showed it): the dictation stays
 ///   over-cap    the person's clipboard is over the cap: pasted all the same, the dictation stays
 fn dictation_paste(a: &Args) -> i32 {
+    /// Two pastes of one delivery with another app's copy between them.
+    fn copied_between_pastes(pb: &objc2_app_kit::NSPasteboard, keeper: &Keeper, copy: &dyn Fn() -> Result<String, i32>, hash: &dyn Fn() -> Result<String, i32>) -> i32 {
+        let Save::Held(mut hold) = keeper.save(SAVE_CAP_BYTES) else { return fail("the clipboard was not saved", 2) };
+        if let Err(why) = keeper.write(&mut hold, "the first paste", pb, SAVE_CAP_BYTES) {
+            return fail(&why, 2);
+        }
+        let copied = match copy() {
+            Ok(h) => h,
+            Err(c) => return c,
+        };
+        let ours = match keeper.write(&mut hold, "the second paste", pb, SAVE_CAP_BYTES) {
+            Ok(cc) => cc,
+            Err(why) => return fail(&why, 2),
+        };
+        let pasted = pasteboard::string(pb).as_deref() == Some("the second paste");
+        let line = hold.restore(ours).map_or("clipboard restored by the keeper".into(), |w| format!("clipboard not restored: {w}"));
+        std::thread::sleep(Duration::from_millis(300));
+        let right = pasted && hash() == Ok(copied);
+        sys::pasteboard_release_globally(pb);
+        println!("after: {line}");
+        println!("scenario copied-between-pastes: clipboard {} (the newer copy, back after the second paste)", if right { "right" } else { "WRONG" });
+        i32::from(!right)
+    }
+
     let scenario = arg(a, "--scenario").unwrap_or("text");
-    if !["text", "empty", "image", "user-copied", "not-posted", "orca-unseen", "over-cap"].contains(&scenario) {
+    if !["text", "empty", "image", "user-copied", "copied-while-saving", "copied-between-pastes", "not-posted", "orca-unseen", "over-cap"].contains(&scenario) {
         return fail(&format!("unknown scenario {scenario}"), 2);
     }
     let name = format!("com.vanjobber.dictation.probe-dictation-paste-{}", sys::getpid());
@@ -834,9 +861,21 @@ fn dictation_paste(a: &Args) -> i32 {
         Ok(h) => h,
         Err(c) => return c,
     };
-    let keeper = Keeper::new(Some(&name));
+    let mut keeper = Keeper::new(Some(&name));
+    if scenario == "copied-while-saving" {
+        // The other app: a process of its own, once, as soon as the first save is answered.
+        let (me, name, once) = (me.clone(), name.clone(), std::sync::Once::new());
+        keeper.on_saved = Some(Box::new(move || {
+            once.call_once(|| {
+                let _ = run::output(std::process::Command::new(&me).args(["--probe-pasteboard-helper", "copy", &name]));
+            })
+        }));
+    }
     keeper.prepare();
     std::thread::sleep(Duration::from_millis(300));
+    if scenario == "copied-between-pastes" {
+        return copied_between_pastes(&pb, &keeper, &|| helper(&["copy", &name]), &|| helper(&["hash", &name]));
+    }
     let text = "This is the dictation 你好";
     let cap = if scenario == "over-cap" { 1 } else { SAVE_CAP_BYTES };
     let mut rec = Recorder::default();
@@ -859,12 +898,14 @@ fn dictation_paste(a: &Args) -> i32 {
         Err(c) => return c,
     };
     let still_text = pasteboard::string(&pb).as_deref() == Some(text);
+    let newer_copy = pasteboard::string(&pb).as_deref() == Some("copied elsewhere"); // what the helper's "copy" writes
     sys::pasteboard_release_globally(&pb);
     let cmd_v = rec.0.first().is_some_and(|l| l == "key=9 down flags=0x100000 tag=inkwire source=private");
     println!("saved: {saved}");
     println!("after: {line}");
     let (right, want) = match scenario {
         "user-copied" => (posted && now == copied && line.starts_with("clipboard not restored"), "the newer copy"),
+        "copied-while-saving" => (posted && pasted_item && newer_copy, "the newer copy, back after the paste"),
         "not-posted" => (!posted && still_text, "the dictation, nothing posted"),
         "orca-unseen" => (posted && still_text, "the dictation, kept"),
         "over-cap" => (posted && still_text && saved.starts_with("not saved"), "the dictation, the clipboard over the cap"),

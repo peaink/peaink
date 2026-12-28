@@ -19,7 +19,9 @@
 #                                                           starts the user service
 #   ~/.local/share/gnome-shell/extensions/<uuid>/           the extension, as `gnome-extensions install`
 #                                                           left it in pack.sh (its schema compiled), copied
-#   org.gnome.shell enabled-extensions                      <uuid> added (and taken out of disabled-extensions)
+#   org.gnome.shell enabled-extensions                      <uuid> added (and taken out of disabled-extensions);
+#                                                           <kit>/shell-lists-not-set-before-install says which of
+#                                                           the two the person had never set, for the uninstall
 # Why the extension needs
 # one log out and in: GNOME Shell on Wayland loads a new extension's code only when it starts
 # ("Wayland sessions can not restart GNOME Shell while the user is logged in", gjs.guide); the installer
@@ -43,6 +45,7 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 conf=${XDG_CONFIG_HOME:-$HOME/.config}
 bin=$HOME/.local/bin/$name
 kit=$data/$name
+unset_before=$kit/shell-lists-not-set-before-install
 unit=$conf/systemd/user/$name.service
 activation=$data/dbus-1/services/$bus.service
 ext=$data/gnome-shell/extensions/$uuid
@@ -82,14 +85,31 @@ list_add() {
   gsettings set org.gnome.shell "$1" "$({ gsettings get org.gnome.shell "$1" | strv_lines; echo "$uuid"; } | lines_strv)"
   changed=1
 }
-# Take the uuid out; a list left equal to the schema's default is reset, so dconf keeps no key we made.
+# Whether the person has never set the list (gsettings cannot tell that from a list set to its default). Without an
+# answer it counts as set, so it is left alone.
+list_unset() {
+  [[ $(gjs -c "const Gio = imports.gi.Gio; print(new Gio.Settings({schema_id: 'org.gnome.shell'}).get_user_value('$1') === null)" 2>/dev/null) == true ]]
+}
+# At the first install, before the lists are touched: which of them were not set.
+record_unset() {
+  local key
+  [[ ! -e $unset_before ]] && ! list_has enabled-extensions && ! list_has disabled-extensions || return 0
+  for key in enabled-extensions disabled-extensions; do if list_unset "$key"; then echo "$key"; fi; done >"$unset_before.new.$$"
+  mv -f "$unset_before.new.$$" "$unset_before"
+}
+# Take the uuid out. A list that is empty then, and was not set before the install, is reset, so no key we made stays;
+# also when the uuid is out already: a running Shell takes it out itself as it disables the extension, and leaves an
+# empty list. Any other list keeps what the person put in it, an empty one they set included.
 list_remove() {
-  list_has "$1" || return 0
-  local now default
+  local now had=1
+  list_has "$1" || had=0
   now=$(gsettings get org.gnome.shell "$1" | strv_lines | { grep -vxF "$uuid" || true; } | lines_strv)
-  default=$(XDG_CONFIG_HOME=/nonexistent DCONF_PROFILE=/nonexistent gsettings get org.gnome.shell "$1" 2>/dev/null | strv_lines | lines_strv || true)
-  if [[ $now == "$default" ]]; then gsettings reset org.gnome.shell "$1"; else gsettings set org.gnome.shell "$1" "$now"; fi
-  say "removed $uuid from org.gnome.shell $1"
+  if [[ $now == '[]' ]] && grep -qxF "$1" "$unset_before" 2>/dev/null; then
+    gsettings reset org.gnome.shell "$1"
+  elif ((had)); then
+    gsettings set org.gnome.shell "$1" "$now"
+  fi
+  ((had == 0)) || say "removed $uuid from org.gnome.shell $1"
 }
 
 bus_reload() { busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig >/dev/null 2>&1 || true; }
@@ -212,6 +232,7 @@ else
   changed=1 relogin=1
   say "installed $ext"
 fi
+record_unset
 list_add enabled-extensions
 list_remove disabled-extensions
 [[ $(gsettings get org.gnome.shell disable-user-extensions) == false ]] || say "warning: org.gnome.shell disable-user-extensions is true: no user extension runs until it is false" >&2

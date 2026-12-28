@@ -44,6 +44,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/tool/lib/inkwire-bin.sh"
 . "$ROOT/tool/lib/test-scratch.sh" # the binary writes only into this run's scratch folders, never the live bridge's
 inkwire_bin_resolve "$ROOT" || exit 1
+. "$ROOT/tool/lib/clipboard-lock.sh"
 
 # The bounds (INVENTED-FALLBACK-OK: test thresholds, not display values): the pill's process after a close within
 # CLOSE_SLACK_KIB of before; the open panel's helper under OPEN_MAX_KIB (measured 19 MB, 2026-12-12).
@@ -55,6 +56,8 @@ PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; }
 check() { if [ "$1" = true ]; then pass "$2"; else fail "$2 (${3:-})"; fi; }
+# The clipboard for one section: no other suite uses it meanwhile (lib/clipboard-lock.sh). Not free = this suite fails.
+clip_section() { clip_lock test-keyterm-panel || { fail "$CLIP_LOCK_WHY"; exit 1; }; }
 G() { git -c user.name=fixture -c user.email=fixture@example.com -c core.hooksPath=/dev/null "$@"; }
 
 # The main screen's height (points): this suite's pill and panel stay in its bottom-left corner, clear of the top-centre
@@ -176,9 +179,12 @@ echo "== 4. live search and paste (item 644)"
 setup "$W/c"
 printf 'schema = 1\n[[keyterm]]\nterm = "Siobhan Nguyen"\nkind = "name"\n[[keyterm]]\nterm = "深圳市"\nkind = "term"\n' >> "$W/c/cfg/keyterms.toml"
 G -C "$W/c/cfg" commit -qam "search fixture"
+clip_section
 clip_before="$(pbpaste | shasum)"
 run_search() { envs "$W/c"; script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel > "$W/search.jsonl" 2> "$W/search.err" || true; }
 run_search 'sort term asc' 'type c' 'type CLICKH' 'type click house' 'type 圳' 'type Siobhan Nguen' 'type ' 'paste Tailsc' 'paste Siobhan Wynne'
+clip_after="$(pbpaste | shasum)"
+clip_unlock
 check "$(j search "[r[0] for r in L[1]['rows']] == ['ClickHouse','o.fairweather@example.com','Tailscale'] and L[1]['matches'] == ['Starts','Contains','Contains']")" "one letter: the terms it starts or is inside" "$(j search "[[r[0] for r in L[1]['rows']], L[1]['matches']]")"
 check "$(j search "[r[0] for r in L[2]['rows']] == ['ClickHouse'] and L[2]['status'].startswith('1 listed term matches')")" "any case, narrowed on each keystroke" "$(j search "L[2]['status']")"
 check "$(j search "L[3]['matches'] == ['Same'] and L[3]['status'].startswith('Already listed') and L[3]['error']")" "a duplicate is named before it is added" "$(j search "L[3]['status']")"
@@ -187,7 +193,7 @@ check "$(j search "[r[0] for r in L[5]['rows']] == ['Siobhan Nguyen'] and L[5]['
 check "$(j search "len(L[6]['rows']) == len(L[0]['rows']) and L[6]['status'] == ''")" "an empty field shows the whole list"
 check "$(j search "L[7]['paste_taken'] and L[7]['field'] == 'Tailsc' and [r[0] for r in L[7]['rows']] == ['Tailscale']")" "⌘V pastes into the add field, and the paste searches" "$(j search "[L[7]['field'], L[7]['paste_taken']]")"
 check "$(j search "L[8]['field'] == 'Siobhan Wynne' and 'Siobhan Nguyen' in [r[0] for r in L[8]['rows']]")" "a pasted name shows its sound-alike" "$(j search "[L[8]['field'], L[8]['rows'], L[8]['status']]")"
-check "$([ "$(pbpaste | shasum)" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the paste test"
+check "$([ "$clip_after" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the paste test"
 
 echo "== 5. read from outside, as validate-live's panel runs read the person's panel (item 644)"
 # validate-live's helper (read only here: every click it is asked for is refused by its guard, pid 1 is never in front)
@@ -268,10 +274,14 @@ echo "== 7b. a paste pressed at once: never lost (item 668)"
 run_paste() { # name delay first second extra-env...: `first` then `second` sent at once, `delay` s after the open
   local name="$1" d="$2" a="$3" b="$4"; shift 4
   envs "$W/t"
+  clip_section
   { echo '{"x": 24, "bottom": 430, "w": 420}'; sleep "$d"; echo "$a"; echo "$b"; sleep 1.6; echo 'sort term asc'; echo clip-restore; sleep 0.2; echo close; } |
     env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$@" "${KP_BIN:-$BIN}" --keyterms-panel > "$W/$name.jsonl" 2> "$W/$name.err" || true
+  clip_unlock
 }
+clip_section
 clip_before="$(pbpaste | shasum)"
+clip_unlock
 run_paste paste-at-once 0 'cmdv Brot' 'keys li'
 check "$(j paste-at-once "L[-1]['field'] == 'Brotli' and [r[0] for r in L[-1]['rows']] == ['Brotli']")" "⌘V pressed at once, keys typed right after it: the paste then the keys, in order, and the search narrowed" "$(j paste-at-once "[x['field'] for x in L]")"
 for d in 0 0.1 0.3 0.6; do
@@ -282,7 +292,10 @@ run_paste typed-then-paste 0 'keys Br' 'cmdv otli' DICTATION_KEYTERM_PANEL_TEST_
 check "$(j typed-then-paste "L[-1]['field'] == 'Brotli'")" "keys then ⌘V at once, while the field drops what it gets: the paste waits its turn behind the keys" "$(j typed-then-paste "[x['field'] for x in L]")"
 run_paste paste-control 0 'cmdv Brot' 'keys li' DICTATION_KEYTERM_PANEL_TEST_DROP_S=0.8 DICTATION_KEYTERM_PANEL_NO_GATE=1
 check "$(j paste-control "L[-1]['field'] == ''")" "the control (no gate): the early ⌘V is lost, so the drop above is real" "$(j paste-control "[x['field'] for x in L]")"
-check "$([ "$(pbpaste | shasum)" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the at-once pastes"
+clip_section
+clip_after="$(pbpaste | shasum)"
+clip_unlock
+check "$([ "$clip_after" = "$clip_before" ] && echo true || echo false)" "the clipboard is put back after the at-once pastes"
 
 echo "== 8. the bundled layout: the panel's helper run from the app bundle as the cask installs it (item 644)"
 # validate-live's --panel-app runs the live panel from such a bundle (tool/validate-live/scratch-app.sh); here, ad hoc

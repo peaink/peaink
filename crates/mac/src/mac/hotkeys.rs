@@ -897,8 +897,14 @@ fn chain(
                         }
                     }
                 }
-                let Some(h) = hold.as_ref() else { break };
-                ours = h.write_paste_item(&text, &pb);
+                let Some(h) = hold.as_mut() else { break };
+                ours = match super::snippets_live::keeper().write(h, &text, &pb, SAVE_CAP_BYTES) {
+                    Ok(cc) => cc,
+                    Err(why) => {
+                        failure = Some(format!("{at}: {why} -- not pasted rather than lose it"));
+                        break;
+                    }
+                };
                 if !post(KC_V, hk::FLAG_COMMAND) {
                     failure = Some(format!("{at}: could not post Cmd+V"));
                     break;

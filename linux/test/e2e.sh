@@ -139,6 +139,14 @@ check "the log says yes" bash -c "grep 'clipboard restored=' $HOME/.cache/sample
 printf 'OLD CLIP' | xclip -selection clipboard -i
 clip_dictation
 check "text still comes back" bash -c '[[ $(xclip -o -selection clipboard) == "OLD CLIP" ]]'
+# Another program copies while the pill is saving its clipboard (2026-12-27: the pill then put the older text back).
+for sel in CLIPBOARD PRIMARY; do
+  "$KIT" copy-while-read --selection $sel --old 'OLD CLIP' --new 'NEWER COPY' >"$W/copier.txt" & copier=$!
+  wait_for 5 grep -q ready "$W/copier.txt"
+  clip_dictation
+  check "$sel: a copy made while it was being saved comes back, not the older one" bash -c "[[ \$(xclip -o -selection ${sel,,}) == 'NEWER COPY' ]]"
+  kill "$copier" 2>/dev/null; wait "$copier" 2>/dev/null || true
+done
 
 echo "== the display name (2026-11-29)"
 renaming() { "$BIN" --status | jq -e .renaming >/dev/null; }

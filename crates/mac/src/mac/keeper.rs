@@ -7,6 +7,10 @@
 //!   "restore <changeCount>" -> restores iff the clipboard is still at it: "restored" | "kept: <why>"
 //!   "keep"                  -> "kept": exits without restoring (a dictation whose text stays on the clipboard)
 //!   end of input            -> restores iff still at the last "pasting" changeCount
+//! A copy another program makes between the save and the write is kept (2026-12-27): the bridge reads the clipboard's
+//! changeCount before a save and again just before it writes, and when the two differ it saves again ([`Keeper::write`]).
+//! macOS has no compare-and-write, so a copy that lands between that last read and the write, two calls apart, is still
+//! lost; Windows, X11 and GNOME Shell do both in one step.
 //! Each keeper is the leader of its own process group, so launchd's kill of a dead shell's
 //! group leaves it alive to put the clipboard back. Every keeper is reaped by a thread that
 //! waits on it, so none is left a zombie however its hold ends.
@@ -23,6 +27,9 @@ use std::time::Duration;
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a clipboard that keeps changing is saved again before the text is written all the same, the latest save
+/// the one put back (the same number on every system).
+const SAVE_TRIES: usize = 5;
 
 /// The keeper's side. Never returns.
 pub fn run_keeper(pb_name: Option<&str>) -> ! {
@@ -160,16 +167,18 @@ impl PipedChild {
 /// The user's clipboard, saved in a keeper until `restore` or until this is dropped.
 pub struct Hold {
     child: PipedChild,
+    /// The clipboard's changeCount this delivery knows: before the save, then after its own latest write.
+    at: isize,
     pub bytes: usize,
     pub sizes: String,
 }
 
 impl Hold {
     /// Puts `text` on the clipboard as this delivery's paste item and tells the keeper.
-    pub fn write_paste_item(&self, text: &str, pb: &NSPasteboard) -> isize {
-        let cc = pasteboard::set_transient(text, pb);
-        self.child.send(&format!("pasting {cc}"));
-        cc
+    fn put(&mut self, text: &str, pb: &NSPasteboard) -> isize {
+        self.at = pasteboard::set_transient(text, pb);
+        self.child.send(&format!("pasting {}", self.at));
+        self.at
     }
 
     /// Restores iff the clipboard is still at `cc`. None = restored; else why not.
@@ -220,7 +229,10 @@ pub enum Save {
 /// Starts keepers ahead (one idle) and hands one to each save.
 pub struct Keeper {
     args: Vec<String>,
+    pasteboard: Option<String>,
     idle: Arc<Mutex<Option<PipedChild>>>,
+    /// The probes' seam: runs after each save is answered, before anything is written. None in the app.
+    pub on_saved: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Keeper {
@@ -230,7 +242,7 @@ impl Keeper {
         if let Some(p) = pasteboard {
             args.extend(["--pasteboard".to_string(), p.to_string()]);
         }
-        Keeper { args, idle: Arc::new(Mutex::new(None)) }
+        Keeper { args, pasteboard: pasteboard.map(str::to_string), idle: Arc::new(Mutex::new(None)), on_saved: None }
     }
 
     fn spawn(args: &[String]) -> Option<PipedChild> {
@@ -248,7 +260,27 @@ impl Keeper {
         }
     }
 
+    /// Puts `text` on the clipboard as this delivery's paste item; the changeCount to restore at. When another program
+    /// has copied since `hold` saved (or since this delivery's last paste), that copy is the person's clipboard now, so
+    /// it is saved in `hold`'s place first. Err = the newer copy could not be saved: nothing was written.
+    pub fn write(&self, hold: &mut Hold, text: &str, pb: &NSPasteboard, cap: usize) -> Result<isize, String> {
+        for _ in 1..SAVE_TRIES {
+            if pasteboard::change_count(pb) == hold.at {
+                break;
+            }
+            // The old keeper ends with its Hold and restores nothing: the clipboard is past every count it knows.
+            match self.save(cap) {
+                Save::Held(h) => *hold = h,
+                Save::OverCap(sizes) => return Err(format!("another program copied meanwhile, and its copy is over the {} MB cap [{sizes}]", cap >> 20)),
+                Save::Failed(why) => return Err(format!("another program copied meanwhile, and its copy was not saved: {why}")),
+            }
+        }
+        Ok(hold.put(text, pb))
+    }
+
     pub fn save(&self, cap: usize) -> Save {
+        // Read before the keeper reads: a copy made while it does counts as newer.
+        let at = pasteboard::change_count(&pasteboard::open(self.pasteboard.as_deref()));
         let ready = self.idle.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|c| !c.exited());
         let child = ready.or_else(|| Self::spawn(&self.args));
         // The next keeper starts once this save is answered, off this thread.
@@ -278,7 +310,7 @@ impl Keeper {
                     match w.next() {
                         Some("saved") => {
                             let bytes = w.next().and_then(|b| b.parse().ok()).unwrap_or(0);
-                            Save::Held(Hold { child, bytes, sizes: w.next().unwrap_or("").to_string() })
+                            Save::Held(Hold { child, at, bytes, sizes: w.next().unwrap_or("").to_string() })
                         }
                         Some("overcap") => Save::OverCap(r.trim_start_matches("overcap ").to_string()),
                         _ => {
@@ -290,6 +322,9 @@ impl Keeper {
             }
         };
         std::thread::spawn(next);
+        if let (Save::Held(_), Some(f)) = (&result, &self.on_saved) {
+            f();
+        }
         result
     }
 }

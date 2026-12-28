@@ -48,6 +48,7 @@ fail() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; }
 skip() { SKIP=$((SKIP+1)); printf '  SKIP  %s\n' "$1"; }
 
 . "$ROOT/tool/lib/live-keys-gate.sh"
+. "$ROOT/tool/lib/clipboard-lock.sh"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/inkwire-hotkeys.XXXXXX")"
 PROBE_PID="" SWALLOW_PID="" WITNESS_PID="" TE_PID="" TE_TITLE="" TE_WAS_RUNNING=1 HELPER="" FRONT_BEFORE=""
@@ -73,6 +74,7 @@ close_throwaway() {  # only the window this run opened, and TextEdit only if thi
 }
 cleanup() {
   stop_probes
+  clip_unlock
   close_throwaway
   lkg_unlock   # after the front is put back: that is the step another test must not overlap
   rm -rf "$WORK"
@@ -660,7 +662,9 @@ live_checks() {
   stop_probes
 
   # paste_output: a witness holding Cmd+V records the clipboard at the paste; the
-  # chain must then restore the clipboard (compared by hash, never printed).
+  # chain must then restore the clipboard (compared by hash, never printed). No other suite may use the clipboard
+  # between the two reads (lib/clipboard-lock.sh).
+  clip_lock test-hotkeys || { fail "paste_output: $CLIP_LOCK_WHY"; LIVE_STATUS="aborted: $CLIP_LOCK_WHY"; return 0; }
   CLIP_BEFORE="$(pbpaste 2>/dev/null | shasum | cut -c1-16)"
   printf 'schema = 1\n[[hotkey]]\nid = "witness-v"\nkeys = "cmd+v"\nrun = ["/bin/sh", "-c", "pbpaste > %s"]\n' "$WORK/pasted" > "$WORK/witness-v.toml"
   "$BIN" --probe-hotkeys --file "$WORK/witness-v.toml" --seconds 5 --run >"$WORK/witness-v.out" 2>&1 &
@@ -678,6 +682,7 @@ live_checks() {
     fail "paste_output (pasted '$(cat "$WORK/pasted" 2>/dev/null)', clipboard restored: $([ "$CLIP_BEFORE" = "$CLIP_AFTER" ] && echo yes || echo NO))"
   fi
   stop_probes
+  clip_unlock
 
   # The chooser: --choose 2 picks the second choice instead of showing the menu.
   : > "$MARKER"
@@ -699,6 +704,7 @@ if live_gate; then
   done0=$((PASS + FAIL))
   live_checks
   stop_probes
+  clip_unlock   # a stop inside the clipboard section leaves it held until here
   ran=$((PASS + FAIL - done0))
   if [ -z "$LIVE_STATUS" ]; then
     # Real input after the last press, before its result was read, may have disturbed it.

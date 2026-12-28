@@ -7,9 +7,10 @@
 //     profile uses it; every profile is off by default, so out of the box no device key is bound);
 //   - the pill, as a top-bar indicator fed by the daemon's State(state, message) signal;
 //   - the paste: on Deliver(job, text) it saves the clipboard's text, sets CLIPBOARD and PRIMARY
-//     from the compositor (St.Clipboard: no wl-copy popup, no flicker), presses Ctrl+V, or
+//     from the compositor (St.Clipboard: no wl-copy popup, no flicker; a copy another program makes
+//     meanwhile is saved instead, so it is never lost), presses Ctrl+V, or
 //     Ctrl+Shift+V when the focused window is a terminal (global.display.focus_window), with a
-//     virtual keyboard, puts the old text back after 600 ms if the clipboard still holds ours,
+//     virtual keyboard, puts the old text back after 600 ms if nobody has copied since,
 //     and answers Delivered(job, ok, error);
 //   - the cancel control (item 473): a button after the pill's words while a dictation records, transcribes or is
 //     polished, which calls Cancel. Its symbol and label are the daemon's (Status: cancel_symbol, cancel_label,
@@ -45,6 +46,9 @@ const SETTLE_MS = 150;
 /// The spare keys a device profile may use (dictation-core src/devices.rs LinuxKey: prog1 to prog4).
 const DEVICE_KEYS = [1, 2, 3, 4];
 const RESTORE_MS = 600;
+/// How often a clipboard that keeps changing is saved again before the text goes on all the same, the latest save the
+/// one put back (the same number on every system).
+const SAVE_TRIES = 5;
 
 export default class DictationExtension extends Extension {
     enable() {
@@ -102,6 +106,7 @@ export default class DictationExtension extends Extension {
         const seat = Clutter.get_default_backend().get_default_seat();
         this._keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         this._timeouts = new Set();
+        this._watchClipboard();
     }
 
     disable() {
@@ -116,6 +121,9 @@ export default class DictationExtension extends Extension {
             this._proxy.disconnect(this._ownerId);
         for (const id of this._timeouts ?? [])
             GLib.source_remove(id);
+        if (this._selectionId)
+            global.display.get_selection().disconnect(this._selectionId);
+        this._selectionId = null;
         for (const [a, id] of this._placeIds ?? [])
             a.disconnect(id);
         this._placeIds = null;
@@ -263,13 +271,35 @@ export default class DictationExtension extends Extension {
             this._keyboard.notify_keyval(t, k, Clutter.KeyState.RELEASED);
     }
 
+    /// Counts every change of CLIPBOARD, whoever makes it. The Shell makes them all on this thread, so a count compared
+    /// and a text set in one callback have nothing in between.
+    _watchClipboard() {
+        this._copies = 0;
+        this._selectionId = global.display.get_selection().connect('owner-changed', (_s, type) => {
+            if (type === Meta.SelectionType.SELECTION_CLIPBOARD)
+                this._copies++;
+        });
+    }
+
+    /// The clipboard's text, to put back: read again while another program copies during the read.
+    _saveClipboard(clipboard, done, tries = SAVE_TRIES) {
+        const at = this._copies;
+        clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c, old) => {
+            if (this._copies !== at && tries > 1)
+                this._saveClipboard(clipboard, done, tries - 1);
+            else
+                done(old);
+        });
+    }
+
     _deliver(job, text) {
         const clipboard = St.Clipboard.get_default();
         const answer = (ok, error) => this._proxy.DeliveredRemote(job, ok, error ?? '', () => {});
         // The IM may hold a half-typed pinyin word: reset it so the paste does not commit it too.
         Main.inputMethod?.reset?.();
-        clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c, old) => {
+        this._saveClipboard(clipboard, old => {
             clipboard.set_text(St.ClipboardType.CLIPBOARD, text);
+            const ours = this._copies;
             clipboard.set_text(St.ClipboardType.PRIMARY, text);
             const win = global.display.focus_window;
             const cls = win?.get_wm_class() ?? win?.get_gtk_application_id() ?? '';
@@ -282,11 +312,9 @@ export default class DictationExtension extends Extension {
                     return;
                 }
                 this._later(RESTORE_MS, () => {
-                    clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c2, now) => {
-                        if (now === text && old)
-                            clipboard.set_text(St.ClipboardType.CLIPBOARD, old);
-                        answer(true, '');
-                    });
+                    if (this._copies === ours && old)
+                        clipboard.set_text(St.ClipboardType.CLIPBOARD, old);
+                    answer(true, '');
                 });
             });
         });

@@ -150,3 +150,8 @@ reason = "the product's own key feature named in prose, which a maintainer's hot
 path = "examples/hotkeys.toml"
 line_sha256 = "b1113436c8afc33440de40b6b9eb8f25f7740f0cd5aed5f38e8e50ca592fadbf"
 reason = "the CLI's own usage line, which a hotkeys file's header comment repeats"
+
+[[exact.reviewed_lines]]
+path = "examples/devices.toml"
+line_sha256 = "d1461b676946360256b15c46deb1d6ff34337af1ea3fcbdaa7112278f9a39014"
+reason = "an ordinary clause of common words in the catalog's own comment on how devices are opened; it names no person, account, host or path"
