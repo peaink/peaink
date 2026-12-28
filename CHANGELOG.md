@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.23.1](https://github.com/peaink/peaink/compare/v6.23.0...v6.23.1) - 2026-12-28
+
+### Fixed
+
+- *(dictation)* keep a copy made while the app saves the clipboard; GNOME uninstall leaves no empty setting ([#52](https://github.com/peaink/peaink/pull/52))
+
 ## [6.23.0](https://github.com/peaink/peaink/compare/v6.22.2...v6.23.0) - 2026-12-27
 
 ### Added
