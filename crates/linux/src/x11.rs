@@ -5,7 +5,8 @@
 //! 1. save the clipboard: every target its owner offers, byte for byte ([`X::save_selection`];
 //!    an image, a file list and the HTML beside a copied passage too, as Mac and Windows do), and
 //!    the selection's text;
-//! 2. own CLIPBOARD and PRIMARY with the dictation;
+//! 2. own CLIPBOARD and PRIMARY with the dictation, each only if nobody has copied since it was saved; else it is
+//!    saved again first, so the newer copy is the one put back ([`X::save_and_own`]; until 2026-12-27 it was lost);
 //! 3. Ctrl+V, or Ctrl+Shift+V when the focused window's WM_CLASS is a terminal, Orca or VS Code
 //!    (held modifiers released first, xdotool's `--clearmodifiers`);
 //! 4. after 0.6 s for the app to read it, put the saved targets back on CLIPBOARD (served by
@@ -27,6 +28,7 @@ use std::collections::VecDeque;
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEvent, SelectionEventMask};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::Event;
@@ -54,6 +56,9 @@ const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_V: u32 = 0x0076;
 const STEP_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How often a selection that keeps changing is saved again before the dictation goes on all the same, the latest save
+/// the one put back (the same number on every system).
+const SAVE_TRIES: usize = 5;
 
 pub struct X {
     pub conn: RustConnection,
@@ -64,6 +69,11 @@ pub struct X {
     owner: Window,
     /// What we serve for CLIPBOARD and PRIMARY while we own them.
     owned: Vec<(Atom, Served)>,
+    /// How often another program has taken CLIPBOARD and PRIMARY: its copies, counted from XFixes' events, which come
+    /// for a second copy by the same window too (the owner alone would not tell).
+    copies: Vec<(Atom, u32)>,
+    /// The server has XFixes. Without it only a change of the owner's window is seen.
+    xfixes: bool,
     /// INCR transfers in flight: (requestor, property, target type, format, bytes left).
     incr: Vec<(Window, Atom, Atom, u8, Vec<u8>)>,
     /// Events for the main loop that arrived while a delivery waited.
@@ -140,8 +150,14 @@ impl X {
         let root = conn.setup().roots[screen].root;
         let owner = conn.generate_id().map_err(err)?;
         conn.create_window(0, owner, root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE)).map_err(err)?;
+        let xfixes = conn.xfixes_query_version(5, 0).map_err(err)?.reply().is_ok();
+        if xfixes {
+            for sel in [atoms.CLIPBOARD, AtomEnum::PRIMARY.into()] {
+                conn.xfixes_select_selection_input(owner, sel, SelectionEventMask::SET_SELECTION_OWNER).map_err(err)?;
+            }
+        }
         conn.flush().map_err(err)?;
-        Ok(X { conn, screen, root, atoms, owner, owned: Vec::new(), incr: Vec::new(), pending: VecDeque::new(), keymap: None })
+        Ok(X { conn, screen, root, atoms, owner, owned: Vec::new(), copies: Vec::new(), xfixes, incr: Vec::new(), pending: VecDeque::new(), keymap: None })
     }
 
     pub fn flush(&self) -> Result<(), String> {
@@ -165,6 +181,15 @@ impl X {
         match ev {
             Event::SelectionRequest(r) => {
                 self.serve(r);
+                true
+            }
+            Event::XfixesSelectionNotify(n) => {
+                if n.subtype == SelectionEvent::SET_SELECTION_OWNER && n.owner != self.owner {
+                    match self.copies.iter_mut().find(|(s, _)| *s == n.selection) {
+                        Some((_, k)) => *k += 1,
+                        None => self.copies.push((n.selection, 1)),
+                    }
+                }
                 true
             }
             Event::SelectionClear(c) => {
@@ -286,6 +311,58 @@ impl X {
             self.owned.push((selection, what));
         }
         Ok(got)
+    }
+
+    fn owner_of(&self, selection: Atom) -> Result<Window, String> {
+        Ok(self.conn.get_selection_owner(selection).map_err(err)?.reply().map_err(err)?.owner)
+    }
+
+    /// What tells one state of `selection` from a later one: the copies counted so far, and its owner.
+    fn stamp(&mut self, selection: Atom) -> Result<(u32, Window), String> {
+        // The reply comes after every event the server sent before it, so the count is up to date.
+        let owner = self.owner_of(selection)?;
+        self.pump(Duration::ZERO)?;
+        Ok((self.copies.iter().find(|(s, _)| *s == selection).map_or(0, |(_, k)| *k), owner))
+    }
+
+    /// [`X::own_served`] (`what` None: [`X::disown`]) if nobody has copied since `at`; false if someone has. The server
+    /// is grabbed from the comparison to the change, so no other program can copy in between.
+    fn set_if(&mut self, selection: Atom, what: Option<Served>, at: (u32, Window)) -> Result<bool, String> {
+        self.conn.grab_server().map_err(err)?;
+        let done = self.set_if_grabbed(selection, what, at);
+        let ungrabbed = self.conn.ungrab_server().map_err(err).map(|_| ()).and_then(|_| self.flush());
+        let done = done?;
+        ungrabbed.map(|_| done)
+    }
+
+    fn set_if_grabbed(&mut self, selection: Atom, what: Option<Served>, at: (u32, Window)) -> Result<bool, String> {
+        let now = self.stamp(selection)?;
+        // An owner that has left is no newer copy: what was saved is still the person's.
+        let newer = if self.xfixes { now.0 != at.0 } else { now.1 != at.1 && now.1 != x11rb::NONE };
+        if newer {
+            return Ok(false);
+        }
+        match what {
+            Some(w) => self.own_served(selection, w),
+            None => self.disown(selection).map(|_| true),
+        }
+    }
+
+    /// `save` the selection, then own it with `text`: what was saved, and the stamp with ours on it for the put-back.
+    /// When another program copies in between, its copy is saved instead ([`SAVE_TRIES`]).
+    fn save_and_own<T>(&mut self, selection: Atom, text: &[u8], save: impl Fn(&mut X) -> T) -> Result<(T, (u32, Window)), String> {
+        for _ in 1..SAVE_TRIES {
+            let at = self.stamp(selection)?;
+            let saved = save(self);
+            if self.set_if(selection, Some(Served::Text(text.to_vec())), at)? {
+                return Ok((saved, self.stamp(selection)?));
+            }
+        }
+        let saved = save(self);
+        if !self.own(selection, text)? {
+            return Err("another program holds the clipboard".into());
+        }
+        Ok((saved, self.stamp(selection)?))
     }
 
     /// Give up `selection` (no owner: empty), as it was before we took it.
@@ -532,45 +609,36 @@ impl X {
 
     /// Paste `text` where the user is typing (module header). A short description for the log.
     pub fn deliver(&mut self, text: &str) -> Result<Delivery, String> {
-        let old = self.save_selection(self.atoms.CLIPBOARD);
-        let primary = u32::from(AtomEnum::PRIMARY);
-        let old_primary = self.selection_text(primary).unwrap_or(OldClipboard::NotText);
+        let (clipboard, primary) = (self.atoms.CLIPBOARD, u32::from(AtomEnum::PRIMARY));
         let bytes = text.as_bytes();
-        if !self.own(self.atoms.CLIPBOARD, bytes)? {
-            return Err("another program holds the clipboard".into());
-        }
-        let _ = self.own(primary, bytes);
+        let (old, ours) = self.save_and_own(clipboard, bytes, |x| x.save_selection(clipboard))?;
+        // PRIMARY is a courtesy (middle click): a dictation is pasted without it.
+        let old_primary = self.save_and_own(primary, bytes, |x| x.selection_text(primary).unwrap_or(OldClipboard::NotText)).ok();
         let class = self.active_class();
         let shift = TERMINAL_CLASSES.contains(&class.as_str());
         self.pump(Duration::from_millis(150))?;
         self.chord(shift)?;
         // Let the app read the clipboard.
         self.pump(Duration::from_millis(600))?;
-        let clipboard = self.atoms.CLIPBOARD;
-        let restored = match (old, self.owns(clipboard)) {
-            (_, false) => "no (another program copied meanwhile)".to_string(),
-            (Saved::Whole(w), true) => {
-                self.own_served(clipboard, w)?;
-                "yes".into()
-            }
-            (Saved::TextOnly(t, why), true) => {
-                self.own(clipboard, &t)?;
-                format!("yes, text only ({why})")
-            }
+        let (back, said) = match old {
+            Saved::Whole(w) => (Some(Some(w)), "yes".to_string()),
+            Saved::TextOnly(t, why) => (Some(Some(Served::Text(t))), format!("yes, text only ({why})")),
             // "was-empty" first, the word every harness since 6.3.0 looks for.
-            (Saved::Empty, true) => {
-                self.disown(clipboard)?;
-                "was-empty (left empty)".into()
-            }
-            (Saved::Not(why), true) => format!("no ({why})"),
+            Saved::Empty => (Some(None), "was-empty (left empty)".into()),
+            Saved::Not(why) => (None, format!("no ({why})")),
         };
+        let still_ours = self.owns(clipboard)
+            && match back {
+                Some(what) => self.set_if(clipboard, what, ours)?,
+                None => true,
+            };
+        let restored = if still_ours { said } else { "no (another program copied meanwhile)".into() };
         // The person's selection text too (middle click), on the same rule. An empty or
         // non-text selection keeps the dictation, the latest text selected (Mac and Windows have
         // no PRIMARY to compare with).
-        if let (OldClipboard::Text(t), true) = (&old_primary, self.owns(primary)) {
+        if let (Some((OldClipboard::Text(t), ours)), true) = (old_primary, self.owns(primary)) {
             if !t.is_empty() {
-                let t = t.clone();
-                let _ = self.own(primary, &t);
+                let _ = self.set_if(primary, Some(Served::Text(t)), ours);
             }
         }
         Ok(Delivery { class, chord: if shift { "ctrl+shift+v" } else { "ctrl+v" }, restored })

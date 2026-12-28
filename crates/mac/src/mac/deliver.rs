@@ -128,7 +128,7 @@ pub struct Request<'a> {
 pub fn deliver(req: &Request, pb: &NSPasteboard, keeper: &Keeper, poster: &mut dyn Poster, focus: &dyn Focus, start: &Start) -> Report {
     let Request { text, send_return, return_delay } = *req;
     let mut r = Report::default();
-    let hold = match keeper.save(SAVE_CAP_BYTES) {
+    let mut hold = match keeper.save(SAVE_CAP_BYTES) {
         Save::Held(h) => h,
         Save::OverCap(sizes) => {
             r.lines.push(format!("abort: the clipboard is over the cap [{sizes}]; nothing pasted"));
@@ -140,7 +140,13 @@ pub fn deliver(req: &Request, pb: &NSPasteboard, keeper: &Keeper, poster: &mut d
         }
     };
     r.lines.push(format!("saved {} bytes in the keeper", hold.bytes));
-    let cc = hold.write_paste_item(text, pb);
+    let cc = match keeper.write(&mut hold, text, pb, SAVE_CAP_BYTES) {
+        Ok(cc) => cc,
+        Err(why) => {
+            r.lines.push(format!("abort: {why}; nothing pasted"));
+            return r;
+        }
+    };
     if !poster.press(KC_V, CGEventFlags::MaskCommand) {
         r.lines.push(format!("could not post Cmd+V; clipboard {}", hold.restore(cc).map_or("restored".into(), |w| format!("not restored: {w}"))));
         return r;
@@ -195,11 +201,16 @@ pub struct DictationPaste {
 
 pub fn paste_dictation(text: &str, pb: &NSPasteboard, keeper: &Keeper, cap: usize, poster: &mut dyn Poster) -> DictationPaste {
     let (hold, saved) = match keeper.save(cap) {
-        Save::Held(h) => {
-            let cc = h.write_paste_item(text, pb);
-            let saved = format!("saved {} bytes in the keeper", h.bytes);
-            (Some((h, cc)), saved)
-        }
+        Save::Held(mut h) => match keeper.write(&mut h, text, pb, cap) {
+            Ok(cc) => {
+                let saved = format!("saved {} bytes in the keeper", h.bytes);
+                (Some((h, cc)), saved)
+            }
+            Err(why) => {
+                pasteboard::set_string(pb, text);
+                (None, format!("not saved: {why}, so the text stays on the clipboard"))
+            }
+        },
         Save::OverCap(sizes) => {
             pasteboard::set_string(pb, text);
             (None, format!("not saved: the clipboard is over {} MB [{sizes}], so the text stays on it", cap >> 20))

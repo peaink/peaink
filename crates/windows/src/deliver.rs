@@ -13,7 +13,8 @@
 //! copied; Windows synthesizes them again from the ones that are (CF_BITMAP from CF_DIB,
 //! CF_METAFILEPICT from CF_ENHMETAFILE, whose bits are copied). Over [`SAVE_CAP_BYTES`] only the
 //! text is kept, the old behaviour; and when another program copied between the paste and the
-//! restore, its copy is left alone, as on Linux.
+//! restore, its copy is left alone, as on Linux. A copy made between the save and the write is kept too: the sequence
+//! number is compared in the same open as the write and the restore, so nothing can land in between ([`save_and_set`]).
 //!
 //! One delivery thread owns the clipboard (a message-only window as its owner), so the
 //! receiver and dictation never interleave.
@@ -37,6 +38,8 @@ const CF_ENHMETAFILE: u32 = 14;
 
 /// The largest clipboard saved whole (the Mac's MAC_CLIPBOARD_SAVE_CAP_BYTES): an 8K RGBA image fits.
 pub const SAVE_CAP_BYTES: usize = 256 << 20;
+
+const COPIED_MEANWHILE: &str = "no (another program copied meanwhile)";
 
 /// What a delivery did: the paste chord, and what became of the person's clipboard
 /// (`yes`, `yes (it was empty)`, `text only (...)`, `no (...)`), logged after "clipboard restored=".
@@ -71,6 +74,11 @@ impl Drop for Clip {
 
 pub(crate) fn read_text(owner: HWND) -> Option<String> {
     let _c = Clip::open(owner)?;
+    open_text()
+}
+
+/// The clipboard's text, the clipboard open.
+fn open_text() -> Option<String> {
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
             return None;
@@ -128,6 +136,12 @@ pub struct Saved {
 impl Saved {
     /// Read the clipboard. None when it could not be opened.
     pub fn capture(owner: HWND, cap: usize) -> Option<Saved> {
+        Saved::capture_at(owner, cap).map(|(s, _)| s)
+    }
+
+    /// [`Saved::capture`], and the sequence number of what was read: taken once everything is read, the clipboard still
+    /// open, because reading a format its owner renders on demand moves the number itself.
+    fn capture_at(owner: HWND, cap: usize) -> Option<(Saved, u32)> {
         let _c = Clip::open(owner)?;
         let mut formats = Vec::new();
         let (mut skipped, mut total, mut over_cap) = (0, 0usize, false);
@@ -157,7 +171,7 @@ impl Saved {
         if over_cap {
             formats.retain(|(f, b)| *f == CF_UNICODETEXT && b.len() <= cap);
         }
-        Some(Saved { formats, skipped, over_cap })
+        Some((Saved { formats, skipped, over_cap }, sequence()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -168,10 +182,23 @@ impl Saved {
         self.formats.iter().map(|(_, b)| b.len()).sum()
     }
 
-    /// Put it back: empty the clipboard, then every saved format in its order. A description
-    /// for the log ([`Pasted::restored`]).
+    /// Put it back, whatever is on the clipboard now.
     pub fn restore(&self, owner: HWND) -> String {
+        self.back(owner, None)
+    }
+
+    /// Put it back if the clipboard is still at `ours`.
+    fn restore_if(&self, owner: HWND, ours: u32) -> String {
+        self.back(owner, Some(ours))
+    }
+
+    /// Compare the sequence number, empty the clipboard, then every saved format in its order, all in one open. A
+    /// description for the log ([`Pasted::restored`]).
+    fn back(&self, owner: HWND, ours: Option<u32>) -> String {
         let Some(_c) = Clip::open(owner) else { return "no (the clipboard stayed busy)".into() };
+        if ours.is_some_and(|n| n != sequence()) {
+            return COPIED_MEANWHILE.into();
+        }
         let mut failed = 0;
         unsafe {
             EmptyClipboard();
@@ -230,6 +257,11 @@ unsafe fn put_emf(bits: &[u8]) -> bool {
 
 pub(crate) fn write_text(owner: HWND, text: &str, transient: bool) -> bool {
     let Some(_c) = Clip::open(owner) else { return false };
+    put_text(text, transient)
+}
+
+/// The clipboard emptied and `text` put on it, the clipboard open.
+fn put_text(text: &str, transient: bool) -> bool {
     unsafe {
         EmptyClipboard();
         let utf16: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
@@ -256,25 +288,101 @@ fn foreground_class() -> String {
     }
 }
 
-/// Put the dictation on the clipboard and read it back (five tries); the clipboard's sequence
-/// number once it is there, so the restore can tell whether anyone copied since.
-fn set_verified(owner: HWND, text: &str) -> Option<u32> {
-    for _ in 0..5 {
-        if write_text(owner, text, true) && read_text(owner).as_deref() == Some(text) {
-            return Some(unsafe { GetClipboardSequenceNumber() });
-        }
-        std::thread::sleep(Duration::from_millis(100));
+/// The clipboard's sequence number: it moves with every change, whoever makes it.
+fn sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// What [`write_if`] did.
+enum Wrote {
+    /// The text is on.
+    Yes,
+    /// Another program had copied since `expected`: its copy is untouched.
+    NewerCopy,
+    /// Nothing was changed: the clipboard stayed busy.
+    Busy,
+    /// It was emptied, but the text would not go on; the sequence number it was left at.
+    Failed(u32),
+}
+
+/// Put `text` on the clipboard if it is still at `expected` (None: whatever it holds). Compared and written while the
+/// clipboard is open, when no other program can change it, so nothing can land in between.
+fn write_if(owner: HWND, text: &str, expected: Option<u32>) -> Wrote {
+    let Some(_c) = Clip::open(owner) else { return Wrote::Busy };
+    if expected.is_some_and(|e| e != sequence()) {
+        return Wrote::NewerCopy;
     }
-    None
+    if put_text(text, true) {
+        Wrote::Yes
+    } else {
+        Wrote::Failed(sequence())
+    }
+}
+
+/// The clipboard's sequence number if it holds the text we put there, both read in one open: `Some(Some(n))`; another
+/// text is there: `Some(None)`; the clipboard stayed busy: None. Whose it is does not matter: a clipboard manager may
+/// put our text back under its own name at once, and that is no copy of the person's.
+fn ours_on(owner: HWND, text: &str) -> Option<Option<u32>> {
+    let _c = Clip::open(owner)?;
+    Some((open_text().as_deref() == Some(text)).then(sequence))
+}
+
+/// How often a clipboard that keeps changing is saved again before the dictation goes on all the same, the latest save
+/// the one put back (the same number on every system).
+const SAVE_TRIES: usize = 5;
+
+/// The person's clipboard saved and the dictation put on and read back: the save, and the clipboard's sequence number
+/// with ours on it, so the restore can tell whether anyone copied since. A copy another program makes after the save is
+/// the person's clipboard now, so it is saved in its place (until 2026-12-27 it was overwritten, and the older one put
+/// back). `saved_hook` runs after each save, before anything is written (the tests' other program; nothing in the app).
+fn save_and_set(owner: HWND, text: &str, cap: usize, saved_hook: &mut dyn FnMut()) -> Result<(Option<Saved>, u32), String> {
+    let mut saves = 0;
+    let (mut saved, mut at) = (None, None);
+    let mut save_again = true;
+    for _ in 0..2 * SAVE_TRIES {
+        if save_again {
+            // A clipboard that could not be read (at: None) is written over, as before.
+            (saved, at) = Saved::capture_at(owner, cap).map_or((None, None), |(s, n)| (Some(s), Some(n)));
+            saves += 1;
+            save_again = false;
+            saved_hook();
+        }
+        match write_if(owner, text, at.filter(|_| saves < SAVE_TRIES)) {
+            Wrote::Yes => {}
+            Wrote::NewerCopy => {
+                save_again = true;
+                continue;
+            }
+            Wrote::Busy => {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            Wrote::Failed(n) => {
+                at = Some(n);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        }
+        match ours_on(owner, text) {
+            Some(Some(ours)) => return Ok((saved, ours)),
+            // Copied over before we looked: that copy is the newer one.
+            Some(None) => save_again = saves < SAVE_TRIES,
+            // Busy: ours is on, but another program is reading or writing. Written again only if still ours.
+            None => at = unsafe { (GetClipboardOwner() == owner).then(sequence) }.or(at),
+        }
+    }
+    // Emptied by us and never filled: the person's clipboard back, unless someone has copied since.
+    if let (Some(s), Some(n)) = (&saved, at) {
+        s.restore_if(owner, n);
+    }
+    Err("could not set the clipboard".into())
 }
 
 /// After the paste: the person's clipboard back, unless another program copied since ours went on.
 fn put_back(owner: HWND, saved: &Option<Saved>, ours: u32) -> String {
-    if unsafe { GetClipboardSequenceNumber() } != ours {
-        return "no (another program copied meanwhile)".into();
-    }
     match saved {
-        Some(s) => s.restore(owner),
+        Some(s) => s.restore_if(owner, ours),
+        None if sequence() != ours => COPIED_MEANWHILE.into(),
         None => "no (the clipboard could not be read before the paste)".into(),
     }
 }
@@ -284,13 +392,7 @@ fn paste_with(owner: HWND, text: &str, settle_ms: u64) -> Result<Pasted, String>
     // show as no line break at all.
     let crlf = crate::text::to_crlf(text);
     let text = crlf.as_str();
-    let saved = Saved::capture(owner, SAVE_CAP_BYTES);
-    let Some(ours) = set_verified(owner, text) else {
-        if let Some(s) = &saved {
-            s.restore(owner);
-        }
-        return Err("could not set the clipboard".into());
-    };
+    let (saved, ours) = save_and_set(owner, text, SAVE_CAP_BYTES, &mut || {})?;
     std::thread::sleep(Duration::from_millis(settle_ms));
     let terminal = needs_ctrl_shift_v(&foreground_class());
     let (chord, inputs): (&'static str, Vec<_>) = if terminal {
@@ -399,8 +501,7 @@ mod tests {
 
     /// One delivery's clipboard half: save, the dictation on and verified, (the paste), put back.
     fn round_trip(owner: HWND, cap: usize) -> String {
-        let saved = Saved::capture(owner, cap);
-        let ours = set_verified(owner, "the dictation").expect("dictation set");
+        let (saved, ours) = save_and_set(owner, "the dictation", cap, &mut || {}).expect("dictation set");
         put_back(owner, &saved, ours)
     }
 
@@ -469,11 +570,61 @@ mod tests {
         let _one = lock();
         let owner = message_window();
         set(owner, &[(CF_UNICODETEXT, &utf16z("before"))]);
-        let saved = Saved::capture(owner, SAVE_CAP_BYTES);
-        let ours = set_verified(owner, "the dictation").unwrap();
+        let (saved, ours) = save_and_set(owner, "the dictation", SAVE_CAP_BYTES, &mut || {}).unwrap();
         assert!(write_text(owner, "copied meanwhile", false));
         assert_eq!(put_back(owner, &saved, ours), "no (another program copied meanwhile)");
         assert_eq!(read_text(owner).as_deref(), Some("copied meanwhile"));
+    }
+
+    // Someone copied once the clipboard was saved, before the dictation was on it (2026-12-27): the dictation is
+    // pasted and their copy comes back, not the older one that was saved.
+    #[test]
+    fn a_copy_made_while_saving_comes_back() {
+        let _one = lock();
+        let (owner, other) = (message_window(), message_window());
+        set(other, &[(CF_UNICODETEXT, &utf16z("before"))]);
+        let mut copies = 0;
+        let (saved, ours) = save_and_set(owner, "the dictation", SAVE_CAP_BYTES, &mut || {
+            copies += 1;
+            if copies == 1 {
+                assert!(write_text(other, "copied while saving", false));
+            }
+        })
+        .expect("dictation set");
+        assert_eq!(read_text(owner).as_deref(), Some("the dictation"));
+        let said = put_back(owner, &saved, ours);
+        assert_eq!(read_text(owner).as_deref(), Some("copied while saving"), "the newer copy was lost ({said})");
+        assert!(said.starts_with("yes ("), "{said}");
+    }
+
+    // A clipboard manager that puts the dictation back under its own name is not the person copying.
+    #[test]
+    fn our_text_rewritten_by_a_clipboard_manager_is_still_ours() {
+        let _one = lock();
+        let (owner, manager) = (message_window(), message_window());
+        set(manager, &[(CF_UNICODETEXT, &utf16z("the dictation"))]);
+        let ours = ours_on(owner, "the dictation").expect("open").expect("our text");
+        assert_eq!(ours, sequence());
+        set(manager, &[(CF_UNICODETEXT, &utf16z("another copy"))]);
+        assert_eq!(ours_on(owner, "the dictation"), Some(None));
+    }
+
+    // A program that copies at every save cannot hold a dictation up: after five it goes on, the latest save kept.
+    #[test]
+    fn a_clipboard_that_never_rests_still_gets_the_dictation() {
+        let _one = lock();
+        let (owner, other) = (message_window(), message_window());
+        set(other, &[(CF_UNICODETEXT, &utf16z("before"))]);
+        let mut copies = 0;
+        let (saved, ours) = save_and_set(owner, "the dictation", SAVE_CAP_BYTES, &mut || {
+            copies += 1;
+            assert!(write_text(other, &format!("copy {copies}"), false));
+        })
+        .expect("dictation set");
+        assert_eq!(copies, SAVE_TRIES);
+        assert_eq!(read_text(owner).as_deref(), Some("the dictation"));
+        put_back(owner, &saved, ours);
+        assert_eq!(read_text(owner).as_deref(), Some("copy 4"), "the latest copy that was saved");
     }
 
     // Over the cap only the text is saved (what every delivery did until this fix).

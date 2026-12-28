@@ -146,6 +146,14 @@ tasks:
     options:
       cache: false
 
+  # test-hotkeys and test-keyterm-panel never use the Mac's one clipboard at the same time (tool/lib/clipboard-lock.sh,
+  # 2026-12-27): a lock around their clipboard sections, not a mutex here, which would queue the whole suites (26 s and
+  # 77 s) for sections of a few seconds. Touches no clipboard.
+  test-clipboard-lock:
+    script: 'bash tool/test-clipboard-lock.sh'
+    options:
+      cache: false
+
   # The left-⌥⌥ ChatGPT dictation (ChatGPTDictation.swift): the double-tap
   # state machine's vectors, then `dictation gpt-dictate` against a local fake
   # of OpenAI's token service and transcribe endpoint (refresh, write-back,
@@ -284,7 +292,7 @@ tasks:
       cache: false
 
   # A dictation's paste through the keeper (item 525): the person's clipboard (text, empty, a 1 MB image) comes back
-  # byte for byte; a newer copy stays; an unposted, Orca-unseen or over-the-cap paste leaves the dictation there.
+  # byte for byte; a newer copy stays, one made while the clipboard is being saved or between two pastes too; an unposted, Orca-unseen or over-the-cap paste leaves the dictation there.
   test-dictation-paste:
     script: 'bash tool/test-dictation-paste.sh'
     deps: ['~:build']
@@ -459,6 +467,12 @@ tasks:
     options:
       cache: false
 
+  # The GNOME extension's paste, the shipped extension.js over stand-ins for the Shell: the person's text comes back,
+  # and a copy another program makes while the clipboard is being saved is the one that does.
+  test-gnome-extension-clipboard:
+    script: 'bun test linux/test/gnome-extension-clipboard.test.ts'
+    inputs: ['linux/gnome-extension/**/*.js', 'linux/test/gnome-extension-clipboard.test.ts']
+
   test-env:
     script: 'bun test tool/lib/env.test.ts'
     inputs: ['tool/lib/env.ts', 'tool/lib/env.test.ts']
@@ -489,7 +503,7 @@ tasks:
   # the pre-push hook refusing a push. Needs gitleaks, trufflehog and uv.
   privacy-test:
     script: 'bun install --frozen-lockfile --silent --cwd tool/privacy && bun test tool/privacy/'
-    inputs: ['tool/privacy/**/*', 'tool/privacy-check', 'tool/hooks/*', 'tool/lib/brand.ts', '!tool/privacy/node_modules/**']
+    inputs: ['tool/privacy/**/*', 'tool/privacy-check', 'tool/hooks/*', 'tool/lib/brand.ts', 'examples/devices.toml', '!tool/privacy/node_modules/**']
 
   # Two tiers (2026-11-29, owner: "split slow end-to-end tests into a fast smoke tier and a full release tier"):
   #   smoke -- every commit: every suite except the two whose length is the time they measure over, and without the
@@ -521,6 +535,7 @@ tasks:
       - '~:test-entry'
       - '~:test-hotkeys'
       - '~:test-live-keys-gate'
+      - '~:test-clipboard-lock'
       - '~:test-switch-files'
       - '~:test-proc'
       - '~:test-vnc-path'
@@ -528,6 +543,7 @@ tasks:
       - '~:test-memory-budget'
       - '~:test-clipboard-keeper'
       - '~:test-dictation-paste'
+      - '~:test-gnome-extension-clipboard'
       - '~:test-display-name'
       - '~:test-pill-placement'
       - '~:test-settings-folder'

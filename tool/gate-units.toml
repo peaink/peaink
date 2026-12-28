@@ -61,6 +61,8 @@ runs = [
   "DICTATION_GPT_DICTATION_LOG", "DICTATION_GPT_RECORDINGS_DIR",
   # the live-keys gate's state: its lock, the idle record and their folder decide whether a suite may post keys
   "DICTATION_HARNESS_DIR", "DICTATION_IDLE_STATE", "DICTATION_LIVE_KEYS_LOCK",
+  # the clipboard's lock (tool/lib/clipboard-lock.sh): where it is, and how long a suite waits before it fails
+  "DICTATION_CLIPBOARD_LOCK", "DICTATION_CLIPBOARD_LOCK_WAIT_S",
 ]
 no_reuse = [
   "DICTATION_BIN",     # the binary every suite tests (tool/lib/inkwire-bin.sh)

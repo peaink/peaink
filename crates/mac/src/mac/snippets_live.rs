@@ -506,7 +506,7 @@ fn deliver_mac(f: &Fire, front_pid: Option<i32>, key_seq: u64, fired_at: f64) ->
         None
     };
     let Some(actions) = rz::mac_actions(&f.steps) else { return (false, "a step key has no Mac keycode".into()) };
-    let hold = match keeper().save(SAVE_CAP_BYTES) {
+    let mut hold = match keeper().save(SAVE_CAP_BYTES) {
         Save::Held(h) => h,
         Save::OverCap(sizes) => return (false, format!("the clipboard is over {} MB -- not delivered rather than lose it [{sizes}]", SAVE_CAP_BYTES >> 20)),
         Save::Failed(why) => return (false, format!("{why} -- not delivered rather than lose the clipboard")),
@@ -527,7 +527,13 @@ fn deliver_mac(f: &Fire, front_pid: Option<i32>, key_seq: u64, fired_at: f64) ->
         }
         match a {
             rz::MacAction::Paste(t) => {
-                ours = hold.write_paste_item(&t, &pb);
+                ours = match keeper().write(&mut hold, &t, &pb, SAVE_CAP_BYTES) {
+                    Ok(cc) => cc,
+                    Err(why) => {
+                        failure = Some(format!("stopped mid-delivery: {why}"));
+                        break;
+                    }
+                };
                 if !HidPoster.press(KC_V, CGEventFlags::MaskCommand) {
                     failure = Some("could not post Cmd+V".into());
                     break;

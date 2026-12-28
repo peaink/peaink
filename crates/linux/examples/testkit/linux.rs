@@ -15,12 +15,13 @@ fn main() {
         Some("paste-target") => paste_target(&arg(&args, "--class").unwrap_or("testkit".into()), &PathBuf::from(arg(&args, "--out").unwrap())),
         Some("keyboard") => keyboard(&args),
         Some("clear-selection") => clear_selection(&arg(&args, "--name").unwrap_or("CLIPBOARD".into())),
+        Some("copy-while-read") => copy_while_read(&arg(&args, "--old").unwrap(), &arg(&args, "--new").unwrap(), arg(&args, "--selection").as_deref().unwrap_or("CLIPBOARD")),
         Some("shot") => shot(&PathBuf::from(arg(&args, "--out").unwrap()), arg(&args, "--crop"), arg(&args, "--scale").map(|s| s.parse().unwrap()).unwrap_or(1)),
         Some("sni-watcher") => sni_watcher(&PathBuf::from(arg(&args, "--out").unwrap()), arg(&args, "--icon").map(PathBuf::from)),
         Some("panel") => panel(arg(&args, "--height").map(|h| h.parse().unwrap()).unwrap_or(27)),
         Some("tone") => tone(&PathBuf::from(arg(&args, "--out").unwrap()), arg(&args, "--seconds").unwrap().parse().unwrap(), arg(&args, "--db").map(|d| d.parse().unwrap()).unwrap_or(-20.0)),
         _ => {
-            eprintln!("usage: testkit serve|paste-target|keyboard|tone|shot|sni-watcher|panel");
+            eprintln!("usage: testkit serve|paste-target|copy-while-read|keyboard|tone|shot|sni-watcher|panel");
             std::process::exit(64);
         }
     }
@@ -339,6 +340,50 @@ fn clear_selection(name: &str) {
     c.set_selection_owner(x11rb::NONE, sel, x11rb::CURRENT_TIME).unwrap();
     let owner = c.get_selection_owner(sel).unwrap().reply().unwrap().owner;
     assert_eq!(owner, x11rb::NONE, "{name} still has an owner");
+}
+
+// ── copy-while-read ─────────────────────────────────────────────────────────────────────────
+
+/// A program whose person copies again while a delivery is saving its clipboard: owns SELECTION with OLD, and when it is
+/// first asked for the text it copies NEW (the same window, a second SetSelectionOwner) and only then answers with
+/// OLD. So the copy is always between the delivery's save and its write. Runs until another program copies and leaves.
+fn copy_while_read(old: &str, new: &str, selection: &str) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::*;
+    use x11rb::protocol::Event;
+    use x11rb::wrapper::ConnectionExt as _;
+    let (c, screen) = x11rb::connect(None).unwrap();
+    let root = c.setup().roots[screen].root;
+    let intern = |n: &str| c.intern_atom(false, n.as_bytes()).unwrap().reply().unwrap().atom;
+    let (sel, utf8, targets) = (intern(selection), intern("UTF8_STRING"), intern("TARGETS"));
+    let w = c.generate_id().unwrap();
+    c.create_window(0, w, root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new()).unwrap();
+    let copy = || {
+        c.set_selection_owner(w, sel, x11rb::CURRENT_TIME).unwrap();
+        assert_eq!(c.get_selection_owner(sel).unwrap().reply().unwrap().owner, w);
+    };
+    copy();
+    println!("ready");
+    let mut copied = false;
+    while let Ok(ev) = c.wait_for_event() {
+        let Event::SelectionRequest(r) = ev else { continue };
+        let mut property = r.property;
+        if r.target == targets {
+            c.change_property32(PropMode::REPLACE, r.requestor, r.property, AtomEnum::ATOM, &[targets, utf8]).unwrap();
+        } else if r.target == utf8 {
+            let text = if copied { new } else { old };
+            if !copied {
+                copy();
+                copied = true;
+            }
+            c.change_property8(PropMode::REPLACE, r.requestor, r.property, utf8, text.as_bytes()).unwrap();
+        } else {
+            property = x11rb::NONE;
+        }
+        let answer = SelectionNotifyEvent { response_type: SELECTION_NOTIFY_EVENT, sequence: 0, time: r.time, requestor: r.requestor, selection: r.selection, target: r.target, property };
+        c.send_event(false, r.requestor, EventMask::NO_EVENT, answer).unwrap();
+        c.flush().unwrap();
+    }
 }
 
 // ── panel ───────────────────────────────────────────────────────────────────────────────────

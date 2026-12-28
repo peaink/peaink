@@ -9,6 +9,10 @@
 #   - text, empty, image: the person's clipboard (text, an empty clipboard, a
 #     1 MB image) comes back byte for byte after the paste.
 #   - user-copied: another app copies after the paste -> the newer copy stays.
+#   - copied-while-saving, copied-between-pastes: another app copies after the
+#     save and before the text is written, or between two pastes of one delivery
+#     -> the newer copy comes back, not the older saved one (2026-12-27: it was
+#     overwritten and lost).
 #   - not-posted: the Cmd+V cannot be posted -> the dictation stays on the
 #     clipboard for the person to paste (the log line says so).
 #   - orca-unseen: the takeover keeps the paste on purpose (Orca never showed
@@ -29,7 +33,7 @@ PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL  $1"; }
 
-for sc in text empty image user-copied not-posted orca-unseen over-cap; do
+for sc in text empty image user-copied copied-while-saving copied-between-pastes not-posted orca-unseen over-cap; do
   rc=0; out="$("$BIN" --probe-dictation-paste --scenario "$sc" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && grep -q "^scenario $sc: clipboard right" <<<"$out"; then
     pass "$sc: $(sed -n "s/^scenario $sc: clipboard right (\(.*\))/\1/p" <<<"$out"); $(sed -n 's/^after: //p' <<<"$out")"

@@ -56,7 +56,25 @@ kit=$HOME/.local/share/$name
 sudo install -m 644 "$G/test-gnome-session.target" "$G/test-gnome-shell.service" /etc/systemd/user/
 systemctl --user unset-environment LD_PRELOAD # OrbStack's Rosetta shim breaks GIO in the Shell (test-gnome-shell.service)
 systemctl --user daemon-reload
-logout() { systemctl --user stop test-gnome-session.target; wait_for 20 bash -c "! pgrep -u $(id -u) -x gnome-shell"; }
+# OrbStack (seen with 2.3.2, 2026-12-27) puts the variables of its own display server and GPU driver in every shell and user
+# manager of a machine: the test's windows opened there and never got a key pressed in the Shell under test. They go,
+# and every window here names the Shell's own socket (gnome/test-gnome-shell.service).
+display_vars=(WAYLAND_DISPLAY DISPLAY XAUTHORITY GSK_RENDERER MESA_LOADER_DRIVER_OVERRIDE ZINK_DEBUG VN_PERF VK_LOADER_DRIVERS_DISABLE VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING ANGLE_DEFAULT_PLATFORM QT_QPA_PLATFORM SDL_VIDEODRIVER MOZ_ENABLE_WAYLAND)
+unset "${display_vars[@]}"
+export WAYLAND_DISPLAY=test-gnome
+# The desktop portal ends before the session does. OrbStack starts it itself, outside the unit that a log out stops, so
+# it lived on and asked D-Bus for its GTK helper just as the display went: the helper could not start, D-Bus kept that
+# start pending for 120 s, and every GTK app of the next login waited for it, 25 s a call. The helper is masked while
+# the session stops, so another app that asks for it then is refused at once.
+logout() {
+  systemctl --user mask --runtime xdg-desktop-portal-gtk.service >/dev/null 2>&1
+  pkill -u "$(id -u)" -f '^/usr/libexec/xdg-desktop-portal$' || true
+  systemctl --user stop test-gnome-session.target
+  wait_for 20 bash -c "! pgrep -u $(id -u) -x gnome-shell"
+  pkill -u "$(id -u)" -f '^/usr/libexec/xdg-desktop-portal$' || true
+  systemctl --user unmask --runtime xdg-desktop-portal-gtk.service >/dev/null 2>&1
+  systemctl --user unset-environment "${display_vars[@]}"
+}
 login() {
   systemctl --user start test-gnome-session.target
   wait_for 60 busctl --user status org.gnome.Shell
@@ -124,6 +142,9 @@ snapshot() {
     echo "## keyring"; for app in "$bus"; do secret-tool search --all application "$app" 2>/dev/null | grep -E '^attribute' || true; done
   }
 }
+# The two lists the installer edits start as a new account has them: not set.
+dconf reset /org/gnome/shell/enabled-extensions
+dconf reset /org/gnome/shell/disabled-extensions
 snapshot >"$EVIDENCE/snapshot-before.txt"
 
 echo "== 0. the person is logged in, nothing installed"
@@ -140,6 +161,7 @@ check "the bundle's SHA-256 matches its .sha256" bash -c "cd '$BUNDLE' && sha256
 # 2026-11-30); bsdtar (libarchive, what Files' "Extract Here" uses) extracts the same archive there.
 tar -xzf "$tarball" 2>/dev/null || { rm -rf "$(basename "$tarball" .tar.gz)"; bsdtar -xzf "$tarball"; }
 cd "$W/$(basename "$tarball" .tar.gz)"
+B=$PWD
 check "install.sh installs" shown 10-install.txt ./install.sh
 check "it says the log out and in is needed" grep -q 'log out and log back in' "$EVIDENCE/10-install.txt"
 if [[ -n ${PLACEMENT:-} ]]; then
@@ -216,6 +238,9 @@ check "verify key fails when nothing is pressed" refuses "$kit/verify.sh" key 3
 bg=$!
 check "verify key passes (the tap reached the daemon, it recorded, no overview)" shown 40-verify-key.txt "$kit/verify.sh" key 20
 wait "$bg"
+# A key the Shell leaves alone does arrive, so the next line is about the hotkey, not a window that gets no keys.
+keys 'tap 30'
+check "a plain key reaches the window (it is in the Shell under test)" wait_for 5 pasted $'key\ta\t'
 check "the window did not receive the key (the Shell took it)" bash -c "! grep -q '0x10081247\|TouchpadOff' '$W/pasted.txt'"
 
 echo "== 5. the first dictation"
@@ -337,6 +362,23 @@ logout
 snapshot >"$EVIDENCE/snapshot-after.txt"
 check "nothing of ours is left (files, dconf, units, D-Bus, keyring)" diff "$EVIDENCE/snapshot-before.txt" "$EVIDENCE/snapshot-after.txt"
 check "verify install fails after the uninstall" refuses "$G/../../gnome/verify.sh" install
+
+echo "== 9. the uninstall leaves the person's own extension list as it was"
+# Uninstalled with the Shell running, which then edits the list itself.
+kept_list() { # kept_list LIST: set before the install, the same after the uninstall
+  dconf write /org/gnome/shell/enabled-extensions "$1"
+  "$B/install.sh" >/dev/null || return 1
+  login
+  wait_for 30 "$kit/verify.sh" extension || { echo "the extension did not run"; return 1; }
+  "$kit/install.sh" --uninstall --purge || return 1
+  logout
+  echo "before: $1; after: $(dconf read /org/gnome/shell/enabled-extensions)"
+  [[ $(dconf read /org/gnome/shell/enabled-extensions) == "$1" ]]
+}
+check "another extension in the list stays" kept_list "['another-extension@example.com']"
+check "an empty list the person had set stays set" kept_list "@as []"
+check "  ... and a list never set is not set again" bash -c "[[ -z \$(dconf read /org/gnome/shell/disabled-extensions) ]]"
+dconf reset /org/gnome/shell/enabled-extensions
 
 echo
 echo "passed $pass, failed $fail"

@@ -44,7 +44,7 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 webpki-roots = { version = "1", optional = true }
 # X11 in pure Rust (no libxcb): the clipboard, XTest for the paste chord, RandR for the
 # monitor, and the pill's window.
-x11rb = { version = "0.14", default-features = false, features = ["xtest", "randr"] }
+x11rb = { version = "0.14", default-features = false, features = ["xtest", "randr", "xfixes"] }
 # The pill's text: one system font file, memory-mapped, rasterized in-process (no fontconfig,
 # no cairo or pango: none of them needed for one line of CJK text).
 ab_glyph = "0.2"
