@@ -134,9 +134,12 @@ case "$cmd" in
     echo "Members who can deploy Worker code (and so read the keys):"
     cf GET "/members?per_page=50" | jq -r '.[] | select([.roles[]?.name] | any(test("Super Administrator|^Administrator|Workers"))) |
       "  \(.user.email)  \([.roles[]?.name] | join(", "))  2FA: \(.user.two_factor_authentication_enabled)"'
-    echo "Account API tokens that can edit Workers scripts:"
-    cf GET "/tokens?per_page=50" | jq -r '.[] | select([.policies[]?.permission_groups[]?.name] | any(test("Workers Scripts (Write|Edit)"))) |
-      "  \(.name)  status \(.status)  expires \(.expires_on // "never")"'
+    # Cloudflare's names for that right: "Workers Scripts Write" (Edit in the dashboard), and since the roles per Worker
+    # "Workers Admin", "Workers Editor", "Individual Workers Admin" and "Individual Workers Editor". A role for one other
+    # Worker counts too: deploying any Worker is enough to bind this account's Secrets Store to it.
+    echo "Account API tokens that can deploy Worker code:"
+    cf GET "/tokens?per_page=50" | jq -r '.[] | . as $t | [.policies[]?.permission_groups[]?.name | select(test("Workers Scripts (Write|Edit)|Workers (Admin|Editor)"))] |
+      select(length > 0) | "  \($t.name)  \(unique | join(", "))  status \($t.status)  expires \($t.expires_on // "never")"'
     ;;
   outputs)
     echo "gh variable set RELEASE_SIGNER_URL -R $repo -e release -b $(worker_url)"

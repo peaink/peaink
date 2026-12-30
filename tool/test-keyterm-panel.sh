@@ -14,8 +14,10 @@
 #      every keyterm of the common, own and contacts lists with its list; add, change in place (term, kind),
 #      remove, each written at once and committed with `Edited-By: keyterm-panel` and pushed to a bare upstream;
 #      contacts read-only; a duplicate refused; sorting; a full list asks which term to drop, Cancel leaves the
-#      lists as they were, Drop and add replaces in one save; Esc (cancel) closes; the open panel's footprint
-#      under OPEN_MAX_KIB.
+#      lists as they were, Drop and add replaces in one save; Esc (cancel) closes; the helper's lifetime peak
+#      footprint, read after every command has redrawn the table, under OPEN_MAX_KIB (until 2026-12-29 this read
+#      the footprint 1.5 s after the start, before the first redraw, which put 220 MB of graphics memory on the
+#      helper every time; a late reading on a busy Mac found it once: 236816 KiB).
 #   3. Live search and paste (item 644): each keystroke narrows the table to the terms the typed text starts or is
 #      inside, any case, Chinese as written, and names a duplicate or a sound-alike twin; ⌘V pastes into the add
 #      field through the panel's own key-equivalent handling (the helper has no Edit menu), the clipboard put back.
@@ -47,7 +49,9 @@ inkwire_bin_resolve "$ROOT" || exit 1
 . "$ROOT/tool/lib/clipboard-lock.sh"
 
 # The bounds (INVENTED-FALLBACK-OK: test thresholds, not display values): the pill's process after a close within
-# CLOSE_SLACK_KIB of before; the open panel's helper under OPEN_MAX_KIB (measured 19 MB, 2026-12-12).
+# CLOSE_SLACK_KIB of before; the open panel's helper, at its peak, under OPEN_MAX_KIB (measured
+# 25.4-25.9 MB, 2026-12-29, once 29.6: the system's page scan can add malloc's freed pages, up to about 5 MB here; see
+# test-gpt-memory.sh).
 CLOSE_SLACK_KIB="${CLOSE_SLACK_KIB:-512}"
 OPEN_MAX_KIB="${OPEN_MAX_KIB:-40960}"
 W="$(mktemp -d)"
@@ -110,21 +114,28 @@ check "$([ -n "${fb:-}" ] && [ "$fa" -le $((fb + CLOSE_SLACK_KIB)) ] && echo tru
 
 echo "== 2. the panel"
 setup "$W/b"
-# Commands with a pause after each (the commit thread pushes in the background); `footprint` is measured from outside.
+# Commands with a pause after each (the commit thread pushes in the background); the peak is read from outside.
 script() {
   echo '{"x": 24, "bottom": 430, "w": 420}'
   sleep 1
   for c in "$@"; do printf '%s\n' "$c"; sleep 0.6; done
   echo close
 }
+# NAME.peak: "PEAK_KIB ANSWERS", the helper's lifetime peak and how many commands it had answered when it was read.
 run_panel() { # name commands...
   local name="$1"; shift
   envs "$W/b"
   script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel > "$W/$name.jsonl" 2> "$W/$name.err" &
   local pid=$!
-  sleep 1.5
-  local hp; hp="$(pgrep -n -f -- '--keyterms-panel' || true)"
-  if [ -n "$hp" ]; then footprint -f bytes "$hp" 2>/dev/null | sed -nE 's/.*Footprint: ([0-9]+) B.*/\1/p' | awk '!n { print int($1 / 1024); n = 1 }' > "$W/$name.fp" || true; fi
+  # $pid is the helper itself (env and the binary's own re-execution keep it), never a match by name. Bounded by the
+  # helper's own life: the script closes it.
+  local kib n
+  while kill -0 "$pid" 2>/dev/null; do
+    n="$(wc -l < "$W/$name.jsonl")"
+    kib="$("$BIN" --probe-footprint "$pid" 2>/dev/null | sed -nE 's/.*, peak ([1-9][0-9]*) KiB$/\1/p')" || kib=""
+    if [ -n "$kib" ]; then echo "$kib $((n))" > "$W/$name.peak"; fi
+    sleep 0.2
+  done
   wait "$pid" || true
 }
 # j NAME EXPR: EXPR over the panel's JSON lines L (a bool prints true or false).
@@ -152,8 +163,8 @@ check "$( [ "$(printf '%s\n' "$subjects" | grep -c '|keyterm-panel$')" = 4 ] && 
 check "$([[ $'\n'$subjects == *$'\n'"chore(keyterms): remove ClickHouse|"* ]] && echo true || echo false)" "the commit subjects name the change"
 check "$([ "$(G -C "$W/b/cfg" rev-parse main)" = "$(G --git-dir "$W/b/upstream.git" rev-parse main)" ] && echo true || echo false)" "pushed to the upstream"
 check "$([ -z "$(G -C "$W/b/cfg" status --porcelain)" ] && echo true || echo false)" "nothing left uncommitted"
-fp="$(cat "$W/edits.fp" 2>/dev/null || true)"
-check "$([ -n "$fp" ] && [ "$fp" -gt 0 ] && [ "$fp" -le "$OPEN_MAX_KIB" ] && echo true || echo false)" "the open panel's footprint ${fp:-?} KiB (at most $OPEN_MAX_KIB)"
+read -r peak answered < <(cat "$W/edits.peak" 2>/dev/null || echo "0 0") || true
+check "$([ "$answered" = 9 ] && [ "$answered" = "$(j edits 'len(L)')" ] && [ "$peak" -gt 0 ] && [ "$peak" -le "$OPEN_MAX_KIB" ] && echo true || echo false)" "the open panel's peak footprint, after $answered of 9 commands: $peak KiB (at most $OPEN_MAX_KIB)"
 
 echo "== 3. a full list"
 cap="$(j edits "L[0]['header'].split(' of ')[1].split(' ')[0]")"

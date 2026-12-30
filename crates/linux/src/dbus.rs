@@ -253,7 +253,14 @@ impl Conn {
             if left.is_zero() {
                 return Err(format!("{what}: no reply in {} s", CALL_TIMEOUT.as_secs()));
             }
-            let r = self.read(Some(left)).map_err(|e| err(&what, e))?;
+            let r = match self.read(Some(left)) {
+                Ok(r) => r,
+                Err(e) if self.broken => return Err(err(&what, e)),
+                // The wait ended (the deadline above says so), or zbus refused a message: any program on the bus can
+                // send one, and it must not fail a call it has nothing to do with (2026-12-29). A refused reply names
+                // no call we can trust, so its call ends at the deadline, as with a service that never answers.
+                Err(_) => continue,
+            };
             let h = r.header();
             if h.reply_serial() != Some(serial) || !matches!(r.message_type(), Type::MethodReturn | Type::Error) {
                 drop(h);
@@ -352,9 +359,102 @@ pub fn head(m: &Message) -> Head {
     }
 }
 
+/// A bus of the tests' own on a socket in a scratch folder: a real dbus-daemon would not pass on a message zbus refuses.
+#[cfg(test)]
+pub(crate) mod fake_bus {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// The bus's end of one connection, after the handshake and `Hello`.
+    pub struct Peer {
+        r: BufReader<UnixStream>,
+    }
+
+    /// Our connection to a fresh fake bus, and the bus's end of it.
+    pub fn connect(name: &str) -> (Conn, Peer) {
+        let dir = std::env::temp_dir().join(format!("dictation-fake-bus-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bus");
+        let _ = std::fs::remove_file(&path);
+        let l = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut p = Peer { r: BufReader::new(s) };
+            let mut line = String::new();
+            p.r.read_line(&mut line).unwrap();
+            assert!(line.starts_with("\0AUTH EXTERNAL"), "{line:?}");
+            p.r.get_mut().write_all(b"OK 0123456789abcdef0123456789abcdef\r\n").unwrap();
+            line.clear();
+            p.r.read_line(&mut line).unwrap();
+            assert_eq!(line, "BEGIN\r\n");
+            let hello = p.next();
+            p.answer(&hello, &":1.7");
+            p
+        });
+        let c = Conn::open(&format!("unix:path={}", path.display())).unwrap();
+        let p = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (c, p)
+    }
+
+    impl Peer {
+        pub fn next(&mut self) -> Message {
+            let mut b = vec![0u8; 16];
+            self.r.read_exact(&mut b).unwrap();
+            let (_, len) = zbus::message::PrimaryHeader::parse_with_len(&b).unwrap();
+            b.resize(len, 0);
+            self.r.read_exact(&mut b[16..]).unwrap();
+            Message::from_parts(b, &mut Vec::new()).unwrap()
+        }
+
+        pub fn send(&mut self, m: &Message) {
+            self.r.get_mut().write_all(m.data().bytes()).unwrap();
+        }
+
+        pub fn answer<B: serde::Serialize + DynamicType>(&mut self, call: &Message, body: &B) {
+            self.send(&Message::method_return(&call.header()).build(body).unwrap());
+        }
+
+        /// A whole message whose length is right and which zbus refuses: a signal with one more header field, of the
+        /// code 0, which the specification calls invalid.
+        pub fn send_refused(&mut self) {
+            let m = Message::signal("/a", "a.b", "C").build(&()).unwrap();
+            let whole = m.data().bytes();
+            // The header fields' length is the u32 at 12, the fields follow, padded to 8 (this machine's byte order).
+            let end = 16 + u32::from_ne_bytes(whole[12..16].try_into().unwrap()) as usize;
+            let mut b = whole[..end].to_vec();
+            b.resize(end.next_multiple_of(8), 0);
+            b.extend([0, 1, b'u', 0]); // the code, then a variant: its signature "u", its value
+            b.extend(7u32.to_ne_bytes());
+            let fields = (b.len() - 16) as u32;
+            b[12..16].copy_from_slice(&fields.to_ne_bytes());
+            assert!(Message::from_parts(b.clone(), &mut Vec::new()).is_err(), "zbus takes this message now: the tests need another");
+            self.r.get_mut().write_all(&b).unwrap();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message zbus refuses, from any program on the bus, does not fail a call that waits for its reply.
+    #[test]
+    fn a_refused_message_does_not_fail_a_waiting_call() {
+        let (mut c, mut bus) = fake_bus::connect("call");
+        let server = std::thread::spawn(move || {
+            let call = bus.next();
+            bus.send_refused();
+            bus.answer(&call, &42u32);
+            bus
+        });
+        let r = c.call("a.b", "/a", "a.b", "Ask", &()).expect("the reply after the refused message");
+        assert_eq!(r.body().deserialize::<u32>().unwrap(), 42);
+        assert!(!c.is_broken());
+        drop(server.join().unwrap());
+        assert!(c.call("a.b", "/a", "a.b", "Ask", &()).is_err(), "a closed connection still fails a call at once");
+    }
 
     #[test]
     fn an_address_is_unescaped() {

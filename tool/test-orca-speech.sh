@@ -104,7 +104,9 @@ req -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: multipart/form-dat
 check '[ "$code" = 400 ]' "a literally empty multipart body: 400"
 req -H "Authorization: Bearer $KEY" "$URL"
 check '[ "$code" = 405 ]' "GET: 405"
-req -X POST -H "Authorization: Bearer $KEY" -F "file=@$audio" "http://127.0.0.1:$PORT/v1/chat/completions"
+# No upload: the path is refused before the body is read, and the close then cuts an upload off, so curl reported an
+# error instead of the 404 (about half of 60 tries on a busy Mac, 2026-12-27).
+req -X POST -H "Authorization: Bearer $KEY" "http://127.0.0.1:$PORT/v1/chat/completions"
 check '[ "$code" = 404 ]' "another path: 404"
 req -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: multipart/form-data; boundary=b' -H 'Content-Length: 99999999' --data-binary 'x' "$URL"
 check '[ "$code" = 413 ]' "a Content-Length over 32 MB: 413, before any upload"

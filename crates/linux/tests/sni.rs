@@ -142,5 +142,6 @@ fn no_watcher_is_seen_as_none() {
         return;
     }
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(!sni::watcher_present(&mut Conn::session().unwrap()));
+    // The previous test's watcher leaves the bus a moment after its test ends; one that stays fails this (3 s).
+    wait_for("the bus to have no watcher", || !sni::watcher_present(&mut Conn::session().unwrap()));
 }

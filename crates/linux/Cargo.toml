@@ -31,7 +31,7 @@ serde_json = "1"
 # blocking-api and async-io: 67 crates in the Linux build against 20, and no `blocking` worker thread, whose 1.7.0
 # release woke the idle GNOME daemon twice a second (smol-rs/blocking#83; the `=1.6.2` pin this made unnecessary).
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6.6", default-features = false, features = ["core"] }
+zbus = { version = "6.11", default-features = false, features = ["core"] }
 serde = "1"
 libc = "0.2"
 # HTTP with rustls and bundled roots: nothing from the system but libc (the speech endpoint
@@ -57,7 +57,7 @@ cpal = { version = "0.18", optional = true }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # tests/portal.rs: the mock portal and the extension's side are another D-Bus implementation (zbus 5's own connection,
 # object server and proxies) on a private bus, so the client in src/dbus.rs is tested against one it did not write.
-zbus5 = { package = "zbus", version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+zbus5 = { package = "zbus", version = "5.19.2", default-features = false, features = ["blocking-api", "async-io"] }
 
 [dev-dependencies]
 # examples/testkit (the fake servers' JWTs and PKCE check).

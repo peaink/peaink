@@ -79,8 +79,12 @@ start_fake() { # SCENARIO
   : > "$WORK/requests.jsonl"
   bun "$ROOT/tool/lib/gpt-dictate-fake-server.ts" "$1" "$WORK/requests.jsonl" > "$WORK/server.out" 2>&1 &
   SERVER_PID=$!
-  local i
-  for i in $(seq 1 50); do grep -q '^NEW_ACCESS ' "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done
+  # Until it says it listens, or is gone: 5 s were too short on a busy Mac (issue 660). 60 s is only the net under a hang.
+  local end=$((SECONDS + 60))
+  until grep -q '^NEW_ACCESS ' "$WORK/server.out" 2>/dev/null; do
+    kill -0 "$SERVER_PID" 2>/dev/null && [ "$SECONDS" -lt "$end" ] || break
+    sleep 0.05
+  done
   PORT="$(awk '/^PORT /{print $2}' "$WORK/server.out")"
   NEW_ACCESS="$(awk '/^NEW_ACCESS /{print $2}' "$WORK/server.out")"
   [ -n "$PORT" ] || { echo "fake server did not start: $(cat "$WORK/server.out")" >&2; exit 1; }
@@ -535,7 +539,6 @@ check 'grep -qx "overview 1000 ticks -> 28 bars, rising=true last=1.00 slots=62"
 check 'grep -qx "overview 10 ticks -> 2 of 28 bars hold the peak" <<<"$pill"' "a short recording is stretched across the bars"
 # A remembered position on a screen is used; one on no screen falls back to the default.
 read -r vx vy vw vh <<<"$(grep '^screens ' <<<"$pill" | awk '{print $2}' | tr ',' ' ')"
-default_origin="$(grep '^origin ' <<<"$pill")"
 printf '{"x": %s, "y": %s}\n' "$((vx + 40))" "$((vy + 40))" > "$WORK/pill-on.json"
 # A legacy "y" is the bottom-left of the 50-pt pill, so its top edge is y + 50; the 88-pt pill hangs below that edge.
 check '[ "$(pm "$WORK/pill-on.json" | grep "^origin ")" = "origin $((vx + 40)),$((vy + 40 + 50 - 88))" ]' "a remembered position on a screen is reused (its top edge kept)"
@@ -551,7 +554,11 @@ check '[ "$(pm "$WORK/pill-spot.json" | grep "^origin ")" = "origin $((vx + 40))
 printf '{"pill_spot": {"x": %s, "top": %s}}\n' "$((vx + vw - 100))" "$((h0 - vy - 200))" > "$WORK/pill-edge.json"
 check '[ "$(pm "$WORK/pill-edge.json" | grep "^origin ")" = "origin $((vx + vw - 420)),$((vy + 200 - 88))" ]' "a spot hanging off the right edge is fitted inside the screen"
 printf '{"x": -99999, "y": -99999}\n' > "$WORK/pill-off.json"
-check '[ "$(pm "$WORK/pill-off.json" | grep "^origin ")" = "$default_origin" ]' "a remembered position on no screen falls back to top centre"
+# Top centre is on the screen the pointer is on, so the place and the screens are taken from one read: two reads failed
+# when the pointer changed screens in between (issue 660). The 420 x 88 pill hangs 10 below a visible frame's top.
+off="$(pm "$WORK/pill-off.json")"
+off_top_centre() { awk '/^origin /{o = $2} /^screens /{for (i = 2; i <= NF; i++) {split($i, s, ","); at[int(s[1] + s[3] / 2 - 210) "," (s[2] + s[4] - 88 - 10)] = 1}} END {exit !(o != "" && (o in at))}' <<<"$off"; }
+check 'off_top_centre' "a remembered position on no screen falls back to top centre ($(grep '^origin ' <<<"$off"))"
 
 # The DJI mic button (Karabiner -> F13, keycode 105) toggles the dictation since Typeless was retired (2026-11-26).
 mic() { "$BIN" --probe-mic-button "$1" "$2" 2>&1; }

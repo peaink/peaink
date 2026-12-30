@@ -1,12 +1,16 @@
 // gate-reuse.test.ts -- the reuse rule on throwaway repositories: a pass is reused only at the same fingerprint (every
 // input's git object, the tool outputs, the declared variables), never after a failed or interrupted run, never with an
 // uncommitted input; plus the Cargo refinement, lint and the replay's arithmetic. `bun test tool/gate-reuse.test.ts`.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { envReads, fingerprint, lint, loadConfig, replayRows, resolveInputs, scriptKind, type ReplayRow, type Unit } from "./gate-reuse";
 import { PREFIXES } from "./lib/env";
+
+// Every test here starts git and the gate tool (bun): its time depends on how busy the Mac is, not on what it
+// checks, and on a loaded Mac such tests hit Bun's 5 s limit (issue 660). So 30 s here; the checks are unchanged.
+setDefaultTimeout(30_000);
 
 const TOOL = join(import.meta.dir, "gate-reuse.ts");
 let dir = "";

@@ -33,7 +33,7 @@ FEATURES="${3:-}"
 P="${DICTATION_PROFILE:-fast}"
 case "$P" in fast | release) ;; *) echo "build-static.sh: DICTATION_PROFILE must be fast or release, not $P" >&2; exit 64 ;; esac
 TARGET=x86_64-unknown-linux-musl
-RUST=1.100.1
+RUST=1.101.0
 export RUSTUP_TOOLCHAIN=$RUST
 die() { echo "build-static.sh: $*" >&2; exit 65; }
 rustv=$(rustc -V 2>/dev/null) || die "rustc $RUST is not installed: rustup toolchain install $RUST --profile minimal --target $TARGET"
