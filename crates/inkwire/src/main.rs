@@ -78,13 +78,13 @@ pub fn transcribe_wav_with(cfg: &Config, wav: &std::path::Path, http: &dyn chatg
     #[cfg(all(windows, feature = "local-asr"))]
     if let Some(local) = local_engine::resolve(cfg) {
         let bytes = std::fs::metadata(wav).map(|m| m.len()).unwrap_or(0);
-        let levels = dictation_core::audio::wav_file_levels(wav).ok();
+        let levels = measured(wav);
         return local.and_then(|e| transcriber::transcribe(&*e, &Upload { file: wav, bytes, levels: levels.as_ref() }));
     }
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len());
     let wav_bytes = size(wav).map_err(|e| chatgpt::Error::new(ErrorKind::Provider, format!("{}: {e}", wav.display())))?;
     // A file the gate cannot read gets no verdict and is sent as before.
-    let levels = dictation_core::audio::wav_file_levels(wav).ok();
+    let levels = measured(wav);
     let mut upload = (wav.to_path_buf(), wav_bytes);
     let mut ours: Option<std::path::PathBuf> = None;
     if cfg.settings.upload == config::Upload::Opus {
@@ -118,6 +118,15 @@ pub fn transcribe_wav_with(cfg: &Config, wav: &std::path::Path, http: &dyn chatg
         let _ = std::fs::remove_file(ogg);
     }
     result
+}
+
+/// The silence gate's measure of a recording, its numbers in the log whether it is sent or not.
+fn measured(wav: &std::path::Path) -> Option<dictation_core::audio::Levels> {
+    let levels = dictation_core::audio::wav_file_levels(wav).ok();
+    if let Some(l) = &levels {
+        logf!("[dictate] {}", l.log_line());
+    }
+    levels
 }
 
 fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -182,7 +191,7 @@ fn spec() -> serde_json::Value {
     });
     #[cfg(all(windows, feature = "local-asr"))]
     if let Some(c) = v["commands"].as_array_mut() {
-        c.push(json!({"name": "local-engine", "args": ["list [--json] | status [--json] | download <model> [--json] | use <model> | stop-using | update-helper | remove <model> | transcribe <model> [--idle-s N] <recording.wav>..."], "about": "the local speech engine (built only with the local-asr feature)"}));
+        c.push(json!({"name": "local-engine", "args": ["list [--json] | status [--json] | download <model> [--json] | use <model> | stop-using | update-helper | remove <model> | transcribe <model> [--idle-s N] [--piece-s N] <recording.wav>..."], "about": "the local speech engine (built only with the local-asr feature)"}));
         c.push(json!({"name": "engine-window", "args": ["[--demo NAME] [--appearance light|dark] [--shot FILE.bmp] [--dump]"], "about": "the local speech engine's window (the pill menu's Speech on this computer…) in a process of its own; --demo draws a named screen reading and writing nothing, --shot writes its image, --dump prints every control and what Windows' accessibility interface says of it (built only with the local-asr feature)"}));
     }
     v
@@ -808,7 +817,11 @@ mod tests {
     }
 
     fn speech_wav(path: &std::path::Path, ms: usize) {
-        let pcm: Vec<i16> = (0..ms * 16).map(|i| ((i as f64 * 0.09).sin() * 9000.0) as i16).collect();
+        tone_wav(path, ms, 9000.0)
+    }
+
+    fn tone_wav(path: &std::path::Path, ms: usize, amplitude: f64) {
+        let pcm: Vec<i16> = (0..ms * 16).map(|i| ((i as f64 * 0.09).sin() * amplitude) as i16).collect();
         let mut v = dictation_core::audio::wav_header((pcm.len() * 2) as u32).to_vec();
         pcm.iter().for_each(|s| v.extend_from_slice(&s.to_le_bytes()));
         std::fs::write(path, v).unwrap();
@@ -818,6 +831,27 @@ mod tests {
         std::fs::create_dir_all(dir.join("chatgpt")).unwrap();
         // An access token that expires in 2100: no refresh is attempted.
         std::fs::write(dir.join("chatgpt/auth.json"), r#"{"tokens":{"access_token":"eyJhbGciOiJub25lIn0.eyJleHAiOjQxMDI0NDQ4MDB9.sig","refresh_token":"r"}}"#).unwrap();
+    }
+
+    /// A recording under the silence gate makes no request at all, and the pill's words tell a quiet microphone from a
+    /// silent one (dictation-core decides both).
+    #[test]
+    fn a_quiet_recording_is_not_sent_and_says_what_helps() {
+        let dir = std::env::temp_dir().join(format!("inkwire-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        signed_in(&dir);
+        let cfg = cfg_in(&dir);
+        std::fs::create_dir_all(cfg.recordings_dir()).unwrap();
+        let wav = cfg.recordings_dir().join("dictation-1.wav");
+        for (amplitude, pill) in [(100.0, "Microphone very quiet: move closer or raise its input volume"), (0.0, "Nothing heard")] {
+            tone_wav(&wav, 2_000, amplitude);
+            let http = Seen(Default::default());
+            let e = super::transcribe_wav_with(&cfg, &wav, &http).unwrap_err();
+            assert!(http.0.borrow().is_empty(), "nothing is sent");
+            assert_eq!(super::exit_code(e.kind), 3);
+            assert_eq!(dictation_core::dictation::Failure::Transcription(e).text(), pill);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The upload is Ogg Opus by default (encoded now when the recorder left no copy), the

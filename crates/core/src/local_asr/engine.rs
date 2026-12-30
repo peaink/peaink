@@ -13,12 +13,18 @@
 //!   again and the request sent once more, because it never began.
 //! - **A helper that hangs** past the deadline (load: [`Config::load_timeout`]; transcription: a base plus a multiple
 //!   of the recording's length) is killed.
+//! - **A long recording goes in pieces** ([`super::pieces`]), one after the other on the same helper, and their texts are
+//!   joined. A piece the helper answers with a failure ("output began repeating") is halved and tried again, at most
+//!   [`HALVINGS`] times over; one it answers with no text is halved once, and then taken as a part where nobody spoke.
+//!   If a part still fails, the whole dictation fails and says which part it was: a text with a
+//!   gap in it is never handed over as if it were complete.
 //! - Lines on the helper's standard output that are not JSON are logged by length and skipped.
 
+use super::pieces::{self, Recording, Scratch};
 use super::protocol::{self, Answer, Kind, Ready, Request};
 use crate::transcriber::{Cause, Error, ErrorKind, Transcriber, Upload};
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
@@ -26,6 +32,9 @@ use std::time::{Duration, Instant};
 
 /// Ends every failure: what the person can do.
 pub const KEPT: &str = "Your recording is kept: try again, or choose another speech engine.";
+
+/// How many times over a piece the engine failed on is halved: a 60 s piece ends as parts of about 15 s.
+const HALVINGS: u8 = 2;
 
 /// How to run the helper.
 #[derive(Debug, Clone)]
@@ -41,6 +50,8 @@ pub struct Config {
     /// A transcription may take this long, plus [`Config::per_audio_second`] for every second of audio.
     pub base_timeout: Duration,
     pub per_audio_second: Duration,
+    /// The longest piece a recording is cut into ([`pieces::MAX_S`]); `u32::MAX` never cuts (the benchmarks).
+    pub piece_s: u32,
     /// Arguments put before the helper's own (the tests' re-run of themselves).
     pub prefix_args: Vec<String>,
     /// Variables set for the helper.
@@ -62,6 +73,7 @@ impl Config {
             base_timeout: Duration::from_secs(60),
             // A slow CPU-only laptop with the 1.7B model is under real time; three times the audio leaves room.
             per_audio_second: Duration::from_secs(3),
+            piece_s: pieces::MAX_S,
             prefix_args: vec![],
             env: vec![],
             log_file: None,
@@ -93,6 +105,19 @@ pub struct Stats {
     pub peak_kib: u64,
     pub audio_ms: u64,
     pub wall_ms: u64,
+    /// How many pieces the recording went in.
+    pub pieces: u32,
+}
+
+impl Stats {
+    /// The pieces of one recording as one transcription.
+    fn add(&mut self, next: Stats) {
+        self.mem_kib = next.mem_kib;
+        self.peak_kib = self.peak_kib.max(next.peak_kib);
+        self.audio_ms += next.audio_ms;
+        self.wall_ms += next.wall_ms;
+        self.pieces += next.pieces;
+    }
 }
 
 /// The local engine. `Sync`: the shells share one between their dictation threads.
@@ -114,7 +139,20 @@ enum Outcome {
     /// The helper left (idle, or closed) before it began: start a new one and send again.
     Again,
     /// The helper answered with a failure: it stays for the next dictation.
-    Answered(Error),
+    Answered(Failure),
+}
+
+/// Why one file got no text.
+struct Failure {
+    error: Error,
+    /// The runtime's own words when it failed on this audio, which a shorter piece may get past.
+    runtime: Option<String>,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Failure {
+        Failure { error, runtime: None }
+    }
 }
 
 impl LocalEngine {
@@ -279,19 +317,19 @@ impl LocalEngine {
         }
     }
 
-    fn deadline(&self, upload: &Upload) -> Duration {
-        let audio_s = upload.bytes.saturating_sub(44) / 32_000;
+    fn deadline(&self, bytes: u64) -> Duration {
+        let audio_s = bytes.saturating_sub(44) / 32_000;
         self.cfg.base_timeout + self.cfg.per_audio_second * u32::try_from(audio_s).unwrap_or(u32::MAX)
     }
 
-    fn once(&self, h: &mut Helper, upload: &Upload) -> Result<Outcome, Error> {
+    fn once(&self, h: &mut Helper, file: &Path, bytes: u64) -> Result<Outcome, Error> {
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let req = Request::Transcribe { id, wav: upload.file.to_string_lossy().into_owned() };
+        let req = Request::Transcribe { id, wav: file.to_string_lossy().into_owned() };
         if h.stdin.write_all(protocol::line(&req).as_bytes()).and_then(|_| h.stdin.flush()).is_err() {
             // The helper's input is closed: it has left (its idle timer) and never saw this request.
             return Ok(Outcome::Again);
         }
-        let limit = self.deadline(upload);
+        let limit = self.deadline(bytes);
         let deadline = Instant::now() + limit;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -309,16 +347,17 @@ impl LocalEngine {
                 Ok(Answer::Done { id: got, ok, text, wall_ms, audio_ms, mem_kib, peak_kib, kind, message }) if got == id => {
                     if ok {
                         (self.log)(&format!("[local-asr] transcribed {audio_ms} ms of audio in {wall_ms} ms on {}, helper {mem_kib} KiB (peak {peak_kib} KiB), {} characters", h.backend, text.chars().count()));
-                        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stats { started: h.fresh, backend: h.backend.clone(), load_ms: h.load_ms, ready_mem_kib: h.ready_mem_kib, mem_kib, peak_kib, audio_ms, wall_ms });
+                        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stats { started: h.fresh, backend: h.backend.clone(), load_ms: h.load_ms, ready_mem_kib: h.ready_mem_kib, mem_kib, peak_kib, audio_ms, wall_ms, pieces: 1 });
                         h.fresh = false;
                         return Ok(Outcome::Text(text));
                     }
                     let why = message.unwrap_or_default();
-                    return Ok(Outcome::Answered(fail(match kind {
+                    let error = fail(match kind {
                         Some(Kind::Audio) => format!("The local speech engine could not read the recording: {why} {KEPT}"),
                         Some(Kind::Memory) => format!("The local speech engine ran out of memory: {why} Close some apps and try again, or choose another speech engine. {KEPT}"),
                         _ => format!("The local speech engine failed: {why} {KEPT}"),
-                    })));
+                    });
+                    return Ok(Outcome::Answered(Failure { error, runtime: (kind == Some(Kind::Runtime)).then_some(why) }));
                 }
                 Ok(Answer::Done { id: got, .. }) => (self.log)(&format!("[local-asr] skipped an answer to request {got}, not {id}")),
                 Err(_) => (self.log)(&format!("[local-asr] skipped a line of {} bytes from the helper", line.len())),
@@ -350,18 +389,18 @@ pub fn describe_exit(status: Option<std::process::ExitStatus>) -> String {
     }
 }
 
-impl Transcriber for LocalEngine {
-    fn transcribe(&self, upload: &Upload) -> Result<String, Error> {
-        let mut g = self.helper.lock().unwrap_or_else(|e| e.into_inner());
+impl LocalEngine {
+    /// One file through the helper, which is started when it is not there.
+    fn file(&self, g: &mut Option<Helper>, file: &Path, bytes: u64) -> Result<String, Failure> {
         for _attempt in 0..2 {
             let alive = matches!(g.as_mut().map(|h| h.child.try_wait()), Some(Ok(None)));
             if !alive {
                 *g = Some(self.start()?);
             }
             let h = g.as_mut().expect("started above");
-            match self.once(h, upload) {
+            match self.once(h, file, bytes) {
                 Ok(Outcome::Text(t)) => return Ok(t),
-                Ok(Outcome::Answered(e)) => return Err(e),
+                Ok(Outcome::Answered(f)) => return Err(f),
                 Ok(Outcome::Again) => {
                     (self.log)("[local-asr] the helper had just left on its idle timer: starting it again");
                     if let Some(mut old) = g.take() {
@@ -372,11 +411,76 @@ impl Transcriber for LocalEngine {
                     if let Some(mut old) = g.take() {
                         self.end(&mut old);
                     }
-                    return Err(e);
+                    return Err(e.into());
                 }
             }
         }
-        Err(fail(format!("The local speech engine kept leaving before it answered. {KEPT}")))
+        Err(fail(format!("The local speech engine kept leaving before it answered. {KEPT}")).into())
+    }
+}
+
+impl Transcriber for LocalEngine {
+    fn transcribe(&self, upload: &Upload) -> Result<String, Error> {
+        let mut g = self.helper.lock().unwrap_or_else(|e| e.into_inner());
+        // Not the recorders' format: the helper gets the file as it is and says why it cannot read it.
+        let Some(mut rec) = Recording::open(upload.file) else { return self.file(&mut g, upload.file, upload.bytes).map_err(|f| f.error) };
+        let io = |e: std::io::Error| fail(format!("The recording could not be cut into pieces for the local speech engine ({e}). {KEPT}"));
+        let plan = rec.plan(self.cfg.piece_s).map_err(io)?;
+        if plan.len() > 1 {
+            (self.log)(&format!("[local-asr] long recording: {} s in {} pieces", rec.samples / 16_000, plan.len()));
+        }
+        let scratch = Scratch::new(self.cfg.model.parent().unwrap_or(Path::new(".")));
+        let abort = crate::abort::current();
+        let mut todo: Vec<(pieces::Span, u8)> = plan.into_iter().rev().map(|s| (s, 0)).collect();
+        let mut texts = Vec::new();
+        let mut stats: Option<Stats> = None;
+        while let Some((span, halved)) = todo.pop() {
+            // A cancel stops the pieces that have not begun.
+            if span.start > 0 && abort.as_ref().is_some_and(|a| a.aborted()) {
+                return Err(fail(crate::abort::ABORTED.into()));
+            }
+            let whole = span == rec.whole();
+            let answer = if whole {
+                self.file(&mut g, upload.file, upload.bytes)
+            } else {
+                rec.write(&span, &scratch.0).map_err(io)?;
+                self.file(&mut g, &scratch.0, (span.end - span.start) * 2)
+            };
+            if answer.is_ok() {
+                if let Some(s) = self.last_stats() {
+                    match &mut stats {
+                        Some(sum) => sum.add(s),
+                        None => stats = Some(s),
+                    }
+                }
+            }
+            let (from, to) = (pieces::clock(span.start), pieces::clock(span.end));
+            // Why this piece deserves a second try in two halves, and what to do when it cannot have one.
+            let (why, tries, otherwise) = match answer {
+                // Speech would be missing if the engine was wrong, so an empty answer is looked at once more.
+                Ok(text) if text.trim().is_empty() && !whole => ("it wrote nothing".to_string(), 1, None),
+                Ok(text) => {
+                    texts.push(text);
+                    continue;
+                }
+                Err(Failure { error, runtime: Some(why) }) => {
+                    let gap = || fail(format!("The local speech engine failed on the part from {from} to {to}: {why}. No text is given, because it would have a gap there. {KEPT}"));
+                    let error = if whole { error } else { gap() };
+                    (why, HALVINGS, Some(error))
+                }
+                Err(f) => return Err(f.error),
+            };
+            match (if halved < tries { rec.halve(&span).map_err(io)? } else { None }, otherwise) {
+                (Some([a, b]), _) => {
+                    (self.log)(&format!("[local-asr] {from} to {to}: {why}; trying it in two halves"));
+                    todo.extend([(b, halved + 1), (a, halved + 1)]);
+                }
+                (None, Some(error)) => return Err(error),
+                (None, None) => (self.log)(&format!("[local-asr] {from} to {to}: nothing heard")),
+            }
+        }
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = stats;
+        Ok(crate::chunk_join::join_texts(&texts))
     }
 }
 
@@ -389,7 +493,6 @@ impl Drop for LocalEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use std::sync::Arc;
 
     // The fake helper is this test binary run again on one test, `fake_helper`, which acts as a helper when
@@ -437,6 +540,9 @@ mod tests {
     /// cpu     refuses at start: no AVX2
     /// idle    honours --idle-exit-ms: says bye and leaves when no request came in time
     /// oldproto  says protocol 0 at start
+    /// picky   answers "<samples>" for at most 28 s, else fails in the runtime's words
+    /// marked  the same whatever the length, but fails on audio with the sample 12345 in it
+    /// mute    as picky, but answers with no text instead of failing
     /// Every start appends its process id to <dir>/starts.
     #[test]
     fn fake_helper() {
@@ -489,6 +595,12 @@ mod tests {
                 "hang" => std::thread::sleep(Duration::from_secs(600)),
                 "slow" => std::thread::sleep(Duration::from_millis(300)),
                 _ => {}
+            }
+            if let "picky" | "marked" | "mute" = mode.as_str() {
+                let s = protocol::wav_samples(&std::fs::read(&wav).unwrap()).unwrap();
+                let bad = if mode != "marked" { s.len() > 28 * 16_000 } else { s.contains(&(12345.0 / 32768.0)) };
+                out(protocol::line(&if bad && mode == "mute" { Answer::text(id, String::new(), 1, 1, 1, 1) } else if bad { Answer::failed(id, Kind::Runtime, "output began repeating") } else { Answer::text(id, s.len().to_string(), s.len() as u64 / 16, 1, 1, id) }));
+                continue;
             }
             let text = match std::fs::read(&wav).map_err(|e| e.to_string()).and_then(|b| protocol::wav_samples(&b)) {
                 Ok(s) => Answer::text(id, format!("heard {} samples from {}", s.len(), Path::new(&wav).file_name().unwrap().to_string_lossy()), 500, 1, 1, 1),
@@ -598,7 +710,7 @@ mod tests {
         let h = g.as_mut().unwrap();
         std::thread::sleep(Duration::from_millis(600));
         // The bye is waiting in the pipe; the request goes to a helper that has left.
-        let out = e.once(h, &up(&a)).unwrap();
+        let out = e.once(h, &a, 0).unwrap();
         assert!(matches!(out, Outcome::Again));
         drop(g);
         assert_eq!(e.transcribe(&up(&a)).unwrap(), "heard 8000 samples from a.wav");
@@ -634,6 +746,76 @@ mod tests {
         let err = e.transcribe(&up(&bad)).unwrap_err();
         assert_eq!(err.message, format!("The local speech engine could not read the recording: not a WAV file {KEPT}"));
         assert!(e.running(), "the helper stays for the next dictation");
+    }
+
+    /// `secs` seconds of a steady tone, with `mark` at second `at`.
+    fn long(dir: &Path, secs: usize, mark: Option<usize>) -> PathBuf {
+        let p = dir.join("long.wav");
+        let mut s = vec![1000i16; secs * 16_000];
+        if let Some(at) = mark {
+            s[at * 16_000] = 12345;
+        }
+        let mut b = crate::audio::wav_header(s.len() as u32 * 2).to_vec();
+        b.extend(s.iter().flat_map(|v| v.to_le_bytes()));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    fn left_over(dir: &Path) -> usize {
+        std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("piece-")).count()
+    }
+
+    #[test]
+    fn a_long_recording_goes_in_pieces_on_one_helper_and_a_short_one_whole() {
+        let dir = scratch("long");
+        let (e, logs) = engine("marked", &dir);
+        let text = e.transcribe(&up(&long(&dir, 200, None))).unwrap();
+        let got: Vec<usize> = text.split(' ').map(|n| n.parse().unwrap()).collect();
+        assert!(got.len() >= 4 && got.iter().all(|n| *n <= 60 * 16_000), "{text}");
+        assert_eq!(got.iter().sum::<usize>(), 200 * 16_000, "every sample once");
+        let st = e.last_stats().unwrap();
+        assert_eq!((st.pieces as usize, st.audio_ms, st.started, st.peak_kib), (got.len(), 200_000, true, got.len() as u64), "the pieces together");
+        assert_eq!((starts(&dir), left_over(&dir)), (1, 0));
+        assert!(logs.lock().unwrap().iter().any(|l| l == &format!("[local-asr] long recording: 200 s in {} pieces", got.len())));
+        assert_eq!(e.transcribe(&up(&long(&dir, 60, None))).unwrap(), "960000", "up to the limit: the file itself");
+        assert_eq!(e.last_stats().unwrap().pieces, 1);
+    }
+
+    #[test]
+    fn a_piece_the_engine_fails_on_is_halved_and_a_part_that_keeps_failing_is_never_left_out() {
+        let dir = scratch("halves");
+        let (e, logs) = engine("picky", &dir);
+        let text = e.transcribe(&up(&long(&dir, 130, None))).unwrap();
+        assert_eq!(text.split(' ').map(|n| n.parse::<usize>().unwrap()).sum::<usize>(), 130 * 16_000, "nothing missing after the halving: {text}");
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("trying it in two halves")));
+        let dir = scratch("gap");
+        let (e, _) = engine("marked", &dir);
+        let p = long(&dir, 100, Some(50));
+        let m = e.transcribe(&up(&p)).unwrap_err().message;
+        assert!(m.starts_with("The local speech engine failed on the part from 0:") && m.contains("output began repeating. No text is given, because it would have a gap there."), "{m}");
+        assert!(m.ends_with(KEPT) && p.exists() && e.running());
+        assert_eq!(left_over(&dir), 0);
+    }
+
+    #[test]
+    fn a_piece_without_a_text_is_looked_at_once_more() {
+        let dir = scratch("mute");
+        let (e, logs) = engine("mute", &dir);
+        // Pieces of more than 28 s are answered with nothing, their halves with text.
+        let text = e.transcribe(&up(&long(&dir, 100, None))).unwrap();
+        assert_eq!(text.split(' ').map(|n| n.parse::<usize>().unwrap()).sum::<usize>(), 100 * 16_000, "{text}");
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("it wrote nothing; trying it in two halves")));
+        assert_eq!(e.transcribe(&up(&long(&dir, 60, None))).unwrap(), "", "a short recording: the engine's answer, as before");
+    }
+
+    #[test]
+    fn a_cancel_stops_the_pieces_that_have_not_begun() {
+        let dir = scratch("cancel");
+        let (e, _) = engine("marked", &dir);
+        let a = crate::abort::Abort::new();
+        a.abort();
+        let p = long(&dir, 100, None);
+        assert_eq!(a.run(|| e.transcribe(&up(&p))).unwrap_err().message, crate::abort::ABORTED);
     }
 
     #[test]

@@ -103,7 +103,7 @@ fn spec() -> serde_json::Value {
     });
     #[cfg(feature = "local-asr")]
     if let Some(c) = v["commands"].as_array_mut() {
-        c.push(serde_json::json!({"name": "local-engine", "args": ["list [--json] | status [--json] | download <model> [--json] | use <model> | stop-using | update-helper | remove <model> | transcribe <model> [--idle-s N] <recording.wav>..."], "about": "the local speech engine (built only with the local-asr feature)"}));
+        c.push(serde_json::json!({"name": "local-engine", "args": ["list [--json] | status [--json] | download <model> [--json] | use <model> | stop-using | update-helper | remove <model> | transcribe <model> [--idle-s N] [--piece-s N] <recording.wav>..."], "about": "the local speech engine (built only with the local-asr feature)"}));
         c.push(serde_json::json!({"name": "engine-window", "args": ["[--demo NAME] [--appearance light|dark] [--shot FILE.png] [--dump]"], "about": "the local speech engine's window (the pill menu's 本机语音识别 item) in a process of its own; read by screen readers through AT-SPI (the same steps in a terminal: local-engine help); --demo draws a named screen reading and writing nothing, --shot writes its image, --dump prints every element with its role, name, state and the focus order, then the AT-SPI tree (built only with the local-asr feature)"}));
     }
     v

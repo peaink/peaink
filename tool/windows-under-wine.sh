@@ -54,9 +54,10 @@ gt_emit "wine:unit-tests" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
 [ "$rc" = 0 ] || exit "$rc"
 
 # The local speech engine's app side on Windows (dictation-core feature local-asr, off in public builds): its download,
-# protocol and engine tests, the engine's against a fake helper that is the test executable run again under Wine.
+# protocol and engine tests, the engine's against a fake helper that is the test executable run again under Wine; and
+# the silence gate's table of cases with the rules every backend shares (item 1177).
 gt_start
-rc=0; tool/cargo-fast xwin test --locked --target "$TARGET" -p dictation-core --features opus,local-asr local_asr || rc=$?
+rc=0; tool/cargo-fast xwin test --locked --target "$TARGET" -p dictation-core --features opus,local-asr -- local_asr audio:: transcriber:: || rc=$?
 gt_emit "wine:local-asr-tests" "$([ "$rc" = 0 ] && echo pass || echo fail)" windows
 [ "$rc" = 0 ] || exit "$rc"
 

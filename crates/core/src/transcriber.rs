@@ -9,7 +9,7 @@
 //! lock failing (retry; signing in again would not help), and nothing having been heard.
 //! Each shell maps [`ErrorKind`] to its own exit codes and messages; the core has none.
 
-use crate::audio::Levels;
+use crate::audio::{Levels, Rejection};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum ErrorKind {
     SignIn,
     /// The device's sign-in store or its lock failed: retry once it is fixed.
     Store,
-    /// Nothing was heard: a silent recording, or the provider found no speech.
+    /// Nothing was heard: a silent or very quiet recording ([`Cause::VeryQuiet`]), or the provider found no speech.
     NothingHeard,
 }
 
@@ -33,7 +33,7 @@ pub struct Error {
     pub cause: Cause,
 }
 
-/// The wire-level cause of an error (independent of [`ErrorKind`], which says what to do).
+/// The cause of an error, on the wire or in the recording (independent of [`ErrorKind`], which says what to do).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Cause {
     #[default]
@@ -46,6 +46,23 @@ pub enum Cause {
     Unreachable,
     /// The server answered with this HTTP status.
     Http(u16),
+    /// The recording was not sent: it holds some sound, but too quiet for the silence gate
+    /// ([`Rejection::VeryQuiet`]). Its kind is [`ErrorKind::NothingHeard`].
+    VeryQuiet,
+}
+
+/// What the person is told about a very quiet recording. It states what was measured and what helps, and stays true
+/// when nobody spoke in an ordinary room; a shell with its own language words [`Cause::VeryQuiet`] with this meaning.
+pub const VERY_QUIET: &str = "Microphone very quiet: move closer or raise its input volume";
+
+/// The silence gate (audio.rs), the one place that words it: nothing is uploaded from a dead or muted microphone, or
+/// from silence in a quiet room.
+pub fn gate(levels: &Levels) -> Result<(), Error> {
+    match levels.rejection() {
+        None => Ok(()),
+        Some(Rejection::Silent) => Err(Error::new(ErrorKind::NothingHeard, format!("nothing heard: the microphone was silent ({})", levels.describe()))),
+        Some(Rejection::VeryQuiet) => Err(Error::new(ErrorKind::NothingHeard, format!("{VERY_QUIET} ({})", levels.describe())).with_cause(Cause::VeryQuiet)),
+    }
 }
 
 impl Error {
@@ -85,12 +102,8 @@ pub trait Transcriber {
 /// Transcribe through `backend` with the rules every backend shares. Ok(text) is trimmed and
 /// not empty.
 pub fn transcribe(backend: &dyn Transcriber, upload: &Upload) -> Result<String, Error> {
-    // The silence gate (audio.rs, shared with the Mac): nothing is uploaded from a dead or
-    // muted microphone, or from silence in a quiet room.
     if let Some(levels) = upload.levels {
-        if levels.silent() {
-            return Err(Error::new(ErrorKind::NothingHeard, format!("nothing heard: the microphone was silent ({})", levels.describe())));
-        }
+        gate(levels)?;
     }
     let text = backend.transcribe(upload)?;
     let trimmed = text.trim();
@@ -134,7 +147,12 @@ mod tests {
         let e = transcribe(&b, &upload(Some(&silent))).unwrap_err();
         assert_eq!(e.kind, ErrorKind::NothingHeard);
         assert!(e.message.starts_with("nothing heard: the microphone was silent (2000 ms of audio, 0 ms above"), "{}", e.message);
-        assert_eq!(b.1.get(), 0);
+        assert_eq!((b.1.get(), e.cause), (0, Cause::Unknown));
+        // Some sound, but under the gate: not sent either, and the message says what helps.
+        let quiet = crate::audio::wav_levels(&crate::audio::tests::wav(&[(2000, 0.003)], None)[..]).unwrap();
+        let e = transcribe(&b, &upload(Some(&quiet))).unwrap_err();
+        assert_eq!((e.kind, e.cause, b.1.get()), (ErrorKind::NothingHeard, Cause::VeryQuiet, 0));
+        assert!(e.message.starts_with("Microphone very quiet: move closer or raise its input volume (2000 ms of audio, 0 ms above -45 dBFS"), "{}", e.message);
         let speech = crate::audio::wav_levels(&crate::audio::tests::wav(&[(1000, 0.5)], None)[..]).unwrap();
         assert_eq!(transcribe(&b, &upload(Some(&speech))).unwrap(), "x");
     }

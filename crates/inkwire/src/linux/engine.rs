@@ -124,6 +124,9 @@ pub fn transcribe(p: &Paths, kind: EngineKind, language: &str, wav: &Path) -> (R
     let t0 = Instant::now();
     let bytes = std::fs::metadata(wav).map(|m| m.len()).unwrap_or(0);
     let levels = dictation_core::audio::wav_file_levels(wav).ok();
+    if let Some(l) = &levels {
+        log(&l.log_line());
+    }
     let up = Upload { file: wav, bytes, levels: levels.as_ref() };
     // The local engine when the person chose it in config.toml's [engine] (feature local-asr): it wins over the seat's
     // own engine key, and a choice that cannot run fails with its message, never another engine.
@@ -253,5 +256,37 @@ fn settings_cli_inner(p: &Paths, args: &[String], add: Option<&mut dyn FnMut() -
     match add {
         Some(stdin) => dictation_core::cli::add_command(args, &host, stdin),
         None => dictation_core::cli::config(args, &host),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Through a real local server: a recording under the silence gate opens no connection, whether it is quiet or
+    /// silent, and the pill's words tell the two apart.
+    #[test]
+    fn a_quiet_recording_is_not_sent_and_says_what_helps() {
+        let dir = std::env::temp_dir().join(format!("dictation-quiet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut p = Paths::resolve();
+        p.conf = dir.clone();
+        p.inkwire_conf = dir.clone();
+        std::fs::write(dir.join("base-url"), format!("http://{}", server.local_addr().unwrap())).unwrap();
+        std::fs::write(dir.join("key"), "k").unwrap();
+        let wav = dir.join("a.wav");
+        for (amplitude, said) in [(100.0, "麦克风声音很小。请靠近麦克风，或者调高麦克风的输入音量。"), (0.0, "没听到说话。请靠近麦克风再说一遍。")] {
+            let pcm: Vec<i16> = (0..32_000).map(|i| ((i as f64 * 0.09).sin() * amplitude) as i16).collect();
+            let mut v = dictation_core::audio::wav_header(64_000).to_vec();
+            pcm.iter().for_each(|s| v.extend_from_slice(&s.to_le_bytes()));
+            std::fs::write(&wav, v).unwrap();
+            let e = transcribe(&p, EngineKind::Endpoint, "", &wav).0.unwrap_err();
+            assert_eq!(super::super::words::api_reason(&e), (said.to_string(), false));
+            assert_eq!(server.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nothing is sent");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

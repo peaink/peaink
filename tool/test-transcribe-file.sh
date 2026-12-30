@@ -188,6 +188,11 @@ ffm -f lavfi -i anullsrc=r=16000:cl=mono -t 2 -c:a flac "$WORK/media/silent.flac
 n="$(uploads)"
 run --transcribe-file "$WORK/media/silent.flac"
 check '[ "$rc" = 0 ] && [ "$(j .text)" = "" ] && [ "$(uploads)" = "$n" ]'                 "a silent file: exit 0 with text \"\", never uploaded (the silence gate)"
+check 'grep -q "\[transcribe-file\] nothing heard: the microphone was silent" "$WORK/stderr"' "and stderr says nothing was heard"
+ffm -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=2" -af volume=-32dB -c:a flac "$WORK/media/quiet.flac"
+run --transcribe-file "$WORK/media/quiet.flac"
+check '[ "$rc" = 0 ] && [ "$(j .text)" = "" ] && [ "$(uploads)" = "$n" ]'                 "a very quiet file: exit 0 with text \"\", never uploaded"
+check 'grep -q "\[transcribe-file\] Microphone very quiet: move closer or raise its input volume" "$WORK/stderr"' "and stderr says what helps"
 
 echo "=== sign-in ==="
 start_fake refresh-denied

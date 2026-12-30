@@ -104,6 +104,20 @@ check "--retry resends it" "$BIN" --retry
 check "the resent clip is pasted and deleted" wait_for 15 bash -c "[[ \$(wc -l <$W/pasted.txt) -gt $n ]] && ! test -e $HOME/.cache/sample-seat/last-failed.wav"
 wait_for 5 state_is idle || true
 
+echo "== a recording under the silence gate: the pill's two messages, nothing sent (item 1177)"
+sent() { grep -c '/audio/transcriptions' "$W/srv/requests.jsonl" || true; }
+n_sent=$(sent)
+SPEAK=quiet dictate 56 56
+check "some sound, too quiet: the pill says the microphone is very quiet and what helps" wait_for 5 bash -c "$BIN --status | jq -e '.state == \"failed\" and .message == \"麦克风声音很小。请靠近麦克风，或者调高麦克风的输入音量。\"'"
+check "  ... nothing was sent" bash -c "[[ $(sent) == $n_sent ]]"
+check "  ... the log has the check's numbers" bash -c "grep -Eq 'levels: [0-9]+ ms of audio, 0 ms above -45 dBFS, .*; rejected, very quiet' $HOME/.cache/sample-seat/sample-seat.log"
+wait_for 12 state_is idle || true
+SPEAK=none dictate 56 56
+check "digital zero: the pill says nothing was heard, as before" wait_for 5 bash -c "$BIN --status | jq -e '.state == \"failed\" and .message == \"没听到说话。请靠近麦克风再说一遍。\"'"
+check "  ... nothing was sent" bash -c "[[ $(sent) == $n_sent ]]"
+check "  ... and an accepted dictation's numbers are in the log" bash -c "grep -Eq 'levels: .* dBFS; accepted' $HOME/.cache/sample-seat/sample-seat.log"
+wait_for 12 state_is idle || true
+
 echo 502 >"$W/srv/fail-polish"
 dictate 56 56
 check "a failed polish types nothing and keeps the transcript" wait_for 15 bash -c "$BIN --status | jq -e '.state == \"failed\" and (.message | contains(\"原话已保留\"))'"

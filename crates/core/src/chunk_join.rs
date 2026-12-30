@@ -251,6 +251,11 @@ pub fn join(chunks: &[Chunk]) -> (String, Vec<Seam>) {
         seams.push(seam);
     }
     parts.push(current);
+    (join_texts(&parts), seams)
+}
+
+/// Texts put one after the other: trimmed, empty ones left out, a space only between two characters that are not CJK.
+pub fn join_texts(parts: &[String]) -> String {
     let mut text = String::new();
     for p in parts {
         let piece = p.trim();
@@ -264,7 +269,7 @@ pub fn join(chunks: &[Chunk]) -> (String, Vec<Seam>) {
         }
         text.push_str(piece);
     }
-    (text, seams)
+    text
 }
 
 /// The chunk plan for `duration` seconds: equal chunks of at most `max_len` s including an
