@@ -4,6 +4,16 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.23.2](https://github.com/peaink/peaink/compare/v6.23.1...v6.23.2) - 2026-12-30
+
+### Fixed
+
+- *(dictation)* the Mac's key-term panel stays at 25 MB; two D-Bus advisories closed on Linux; Rust 1.101.0 ([#54](https://github.com/peaink/peaink/pull/54))
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [6.23.1](https://github.com/peaink/peaink/compare/v6.23.0...v6.23.1) - 2026-12-28
 
 ### Fixed
