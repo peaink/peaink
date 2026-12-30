@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.24.0](https://github.com/peaink/peaink/compare/v6.23.2...v6.24.0) - 2026-12-30
+
+### Added
+
+- *(dictation)* say that the microphone is very quiet, and log each recording's levels ([#56](https://github.com/peaink/peaink/pull/56))
+
 ## [6.23.2](https://github.com/peaink/peaink/compare/v6.23.1...v6.23.2) - 2026-12-30
 
 ### Fixed
