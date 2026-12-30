@@ -32,7 +32,7 @@ export XWIN_ARCH=x86_64
 W=../..
 # The pinned inputs: a change to any of them changes dictation.exe, so it is a commit of its own (and a Windows release).
 # The CRT's static start-up code links into the exe, so a newer CRT alone gives another binary.
-RUST=1.100.1 XWIN=0.24.2 CRT=14.44.17.14 SDK=10.0.26100
+RUST=1.101.0 XWIN=0.24.2 CRT=14.44.17.14 SDK=10.0.26100
 export RUSTUP_TOOLCHAIN=$RUST XWIN_VERSION=17 XWIN_CRT_VERSION=$CRT XWIN_SDK_VERSION=$SDK
 die() { echo "build.sh: $*" >&2; exit 65; }
 rustv=$(rustc -V 2>/dev/null) || die "rustc $RUST is not installed: rustup toolchain install $RUST --profile minimal --target x86_64-pc-windows-msvc"

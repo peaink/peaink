@@ -48,6 +48,12 @@ const GAP: f64 = 6.0;
 const IDLE_TIMEOUT_S: f64 = 900.0;
 /// How long a close waits for a commit in flight.
 const COMMIT_WAIT_S: u64 = 30;
+/// QuartzCore's own switch, read from the environment: layers are drawn on the CPU, as the panel's first frame always is.
+/// Without it Core Animation moves the table to a GPU context at its first redraw, whatever caused it (a sort, a typed
+/// letter, a change): the helper went from 19 to 237-243 MB, nearly all graphics memory, and kept 25 MB for good
+/// (2026-12-29, macOS 27; the pill's fault of 2026-11-29 again). With it: 21 MB, peak 25. The variable is not documented,
+/// so tool/test-keyterm-panel.sh reads the helper's lifetime peak after its redraws and fails if it stops working.
+const CPU_DRAWING: (&str, &str) = ("CA_ACCEL_BACKING", "0");
 /// The commit's source (the `Edited-By:` trailer).
 pub const SOURCE: &str = "keyterm-panel";
 
@@ -723,6 +729,8 @@ fn column(id: &str, title: &str, width: f64, editable: bool, mtm: MainThreadMark
 /// `close` lines. Exit 0; 65 for bad input.
 pub fn run_helper() -> i32 {
     let Some(mtm) = MainThreadMarker::new() else { return 70 };
+    // Before AppKit, and before this process has a second thread.
+    std::env::set_var(CPU_DRAWING.0, CPU_DRAWING.1);
     let mut first = String::new();
     let mut stdin = std::io::BufReader::new(std::io::stdin());
     let _ = stdin.read_line(&mut first);

@@ -211,6 +211,9 @@ impl Bridge {
                         }
                     }
                     Ok(None) => break,
+                    // A message zbus refuses (any program on the bus can send one) is skipped: only a broken connection
+                    // ends the watch, which nothing opens again (2026-12-29).
+                    Err(_) if !c.is_broken() => {}
                     Err(e) => {
                         (self.log)(&format!("[a11y] the session bus went away: {e}"));
                         self.session = None;
@@ -236,6 +239,7 @@ impl Bridge {
             match l.conn.try_message() {
                 Ok(Some(m)) => self.answer(&m),
                 Ok(None) => break,
+                Err(_) if !l.conn.is_broken() => {}
                 Err(e) => {
                     (self.log)(&format!("[a11y] the accessibility bus went away: {e}"));
                     broken = true;
@@ -801,3 +805,59 @@ fn locale() -> String {
 }
 
 const INTROSPECT: &str = r#"<node><interface name="org.a11y.atspi.Accessible"/><interface name="org.freedesktop.DBus.Properties"/></node>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dbus::fake_bus;
+
+    fn quiet(_: &str) {}
+
+    /// Pumps until `done` or 5 s.
+    fn pump_until(b: &mut Bridge, done: impl Fn(&Bridge) -> bool) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < end {
+            b.pump();
+            if done(b) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// A message zbus refuses, from any program on either bus, leaves the bridge connected and answering; a bus that
+    /// closes the connection still ends it.
+    #[test]
+    fn a_refused_message_leaves_the_bridge_connected() {
+        let (session, mut session_bus) = fake_bus::connect("a11y-session");
+        let (conn, mut a11y_bus) = fake_bus::connect("a11y-bus");
+        let out = conn.sender();
+        let live = Live { conn, out, parent: (String::new(), path(NULL)), embed_serial: None, app_id: 0 };
+        // force: connected whatever the status says, so the bridge asks the fake session bus nothing.
+        let mut b = Bridge { app: "test".into(), log: quiet, session: Some(session), live: Some(live), bus_owned: false, enabled: false, screen_reader: false, wins: vec![], next_path: 1, requests: vec![], force: Some(true) };
+
+        session_bus.send_refused();
+        let owner = Message::signal("/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged").build(&(BUS, "", ":1.9")).unwrap();
+        session_bus.send(&owner);
+        assert!(pump_until(&mut b, |b| b.bus_owned), "the signal after the refused message was not read");
+        assert!(b.session.is_some(), "the session bus was given up");
+
+        a11y_bus.send_refused();
+        let ask = Message::method_call(ROOT, "Get").interface(PROPS).build(&("org.a11y.atspi.Accessible", "Name")).unwrap();
+        a11y_bus.send(&ask);
+        let reader = std::thread::spawn(move || {
+            let r = a11y_bus.next();
+            (a11y_bus, r)
+        });
+        pump_until(&mut b, |b| b.live.is_none() || reader.is_finished());
+        assert!(b.live(), "the accessibility bus was given up");
+        let (a11y_bus, r) = reader.join().unwrap();
+        assert_eq!(r.header().reply_serial(), Some(ask.primary_header().serial_num()));
+
+        b.force = Some(false); // so a lost connection is not opened again below
+        drop(session_bus);
+        drop(a11y_bus);
+        assert!(pump_until(&mut b, |b| b.session.is_none() && b.live.is_none()), "a closed connection was kept");
+    }
+}

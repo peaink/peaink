@@ -40,7 +40,7 @@ case "$CPU" in v3 | v2) ;; *) echo "build.sh: --cpu is v3 or v2" >&2; exit 64 ;;
 OUT="${OUT:-$WS/target/local-asr/$SYS}"
 [ "$CPU" = v3 ] || OUT="$OUT-$CPU"
 die() { echo "build.sh: $*" >&2; exit 65; }
-RUST=1.100.1
+RUST=1.101.0
 export RUSTUP_TOOLCHAIN=$RUST
 unset CFLAGS CXXFLAGS RUSTFLAGS CPPFLAGS LDFLAGS
 case "$(uname -s)" in Darwin) CACHE="$HOME/Library/Caches/dictation-local-asr-build" ;; *) CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dictation-local-asr-build" ;; esac

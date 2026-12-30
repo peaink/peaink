@@ -67,6 +67,65 @@ pub unsafe fn task_info_self(flavor: i32, info: *mut u32, count: &mut u32) -> i3
     task_info(mach_task_self_, flavor, info, count)
 }
 
+/// Bytes this process has allocated and not freed, over every malloc zone (malloc_zone_statistics with no zone sums
+/// them). Unlike the footprint it does not move when the kernel compresses, drops or recounts pages.
+pub fn heap_in_use() -> u64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Stats {
+        blocks: u32,
+        in_use: usize,
+        max_in_use: usize,
+        allocated: usize,
+    }
+    extern "C" {
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut Stats);
+    }
+    let mut s = Stats::default();
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut s) };
+    s.in_use as u64
+}
+
+/// Bytes of memory this process has written and still holds, resident or compressed (vmmap's DIRTY + SWAPPED), split
+/// into (malloc's regions, everything else), from a walk of its own regions. A page the system compresses moves from
+/// one count to the other, so the sum stays. For probes: a few thousand system calls.
+pub fn held() -> (u64, u64) {
+    extern "C" {
+        fn mach_vm_region_recurse(task: u32, addr: *mut u64, size: *mut u64, depth: *mut u32, info: *mut u32, count: *mut u32) -> i32;
+    }
+    // struct vm_region_submap_info_64 (packed to 4 bytes) as natural_t: [5] user_tag, [8] pages_swapped_out,
+    // [9] pages_dirtied, [12] is_submap; 19 in all.
+    const COUNT: u32 = 19;
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let (mut addr, mut depth, mut heap, mut other) = (0u64, 0u32, 0u64, 0u64);
+    loop {
+        let (mut size, mut info, mut count) = (0u64, [0u32; COUNT as usize], COUNT);
+        if unsafe { mach_vm_region_recurse(mach_task_self_, &mut addr, &mut size, &mut depth, info.as_mut_ptr(), &mut count) } != 0 {
+            return (heap, other);
+        }
+        if info[12] != 0 {
+            depth += 1; // the shared region: go into it, not over it
+            continue;
+        }
+        let bytes = (info[8] as u64 + info[9] as u64) * page;
+        // VM_MEMORY_MALLOC (1) to VM_MEMORY_MALLOC_PROB_GUARD (13), but for VM_MEMORY_SBRK (5) and ANALYSIS_TOOL (10).
+        if matches!(info[5], 1..=4 | 6..=9 | 11..=13) { heap += bytes } else { other += bytes }
+        addr += size;
+    }
+}
+
+/// `--probe-gpt-memory --plant-leak`: `bytes` written and never freed, half from malloc, half mapped.
+pub fn plant_leak(bytes: usize) {
+    std::mem::forget(vec![1u8; bytes / 2]);
+    let n = bytes / 2;
+    unsafe {
+        let p = libc::mmap(std::ptr::null_mut(), n, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_ANON | libc::MAP_PRIVATE, -1, 0);
+        if p != libc::MAP_FAILED {
+            std::ptr::write_bytes(p.cast::<u8>(), 1, n);
+        }
+    }
+}
+
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut v = vec![0u8; n];
     unsafe { libc::arc4random_buf(v.as_mut_ptr().cast(), n) };

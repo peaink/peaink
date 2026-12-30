@@ -43,7 +43,11 @@ fn request(conn: &mut Conn, iface: &str, method: &str, token: &str, body: &(impl
     conn.call(PORTAL_BUS, PORTAL_PATH, iface, method, body)?;
     // The person may have a dialog to answer first, so no time limit, as before.
     let m = loop {
-        let m = conn.next_message().map_err(|e| format!("the portal never answered: {e}"))?;
+        let m = match conn.next_message() {
+            Ok(m) => m,
+            Err(e) if conn.is_broken() => return Err(format!("the portal never answered: {e}")),
+            Err(_) => continue, // a message zbus refuses, from anyone on the bus: not the answer
+        };
         let h = head(&m);
         if h.kind == Type::Signal && h.interface == "org.freedesktop.portal.Request" && h.member == "Response" && h.path == path {
             break m;

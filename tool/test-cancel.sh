@@ -13,8 +13,13 @@
 #   - starting:     no transcription request; no recording pill after the cancel; the recorder's thread has ended;
 #                   no audio file left.
 #   - recording:    the control was hit; no transcription request; the recording pill gone within GONE_MS; nothing
-#                   delivered; the recorder's thread has ended; no audio file left; the footprint after the run
-#                   within IDLE_KIB of the idle pill's, and its peak at most the uncancelled run's plus PEAK_SLACK_KIB.
+#                   delivered; the recorder's thread has ended; no audio file left; the memory held after the run
+#                   within IDLE_KIB of the idle pill's and the live allocations within LIVE_KIB; the most it held over
+#                   the idle pill at most what the uncancelled run did plus PEAK_SLACK_KIB. Run once more with a
+#                   planted leak of PLANT_KIB, which all three must catch. Held memory, not the footprint
+#                   (2026-12-29): the system's page scan adds up to 2 MB to a footprint and its lifetime peak with
+#                   nothing allocated (test-gpt-memory.sh's header); runs left at rest for 50 s, so that it reaches them,
+#                   read about +2600 KiB, against about +750.
 #   - transcribing: the fake (scenario slow-transcribe, answering after 5 s) logs the client closing the connection;
 #                   nothing delivered in the 10 s after the fake would have answered; no audio file left.
 #   - polishing:    the same for the polish request (scenario slow-polish).
@@ -38,7 +43,9 @@ inkwire_bin_resolve "$ROOT" || exit 1
 REAL=0; [ "${1:-}" = --real-click ] && REAL=1
 # The bounds, each overridable (INVENTED-FALLBACK-OK: test thresholds, not display values): IDLE_KIB is
 # test-dictation-settle.sh's; PEAK_SLACK_KIB the run-to-run noise allowed on a peak; GONE_MS the owner's 1 s.
-IDLE_KIB="${IDLE_KIB:-2048}"
+IDLE_KIB="${IDLE_KIB:-2048}"   # measured +930..+1150 held (the frameworks' first use; 12 cancels in one process: flat)
+LIVE_KIB="${LIVE_KIB:-1024}"   # measured +650..+680
+PLANT_KIB=2048
 PEAK_SLACK_KIB="${PEAK_SLACK_KIB:-256}"
 GONE_MS="${GONE_MS:-1000}"
 W="$(mktemp -d)"; SP=""
@@ -93,6 +100,8 @@ finish() {
 run() { start "$@" && finish "$1"; }
 # field NAME EXPR: a JS expression over the probe's JSON (d) and its phases (p, by name).
 field() { bun -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const p = Object.fromEntries(d.phases.map((x) => [x.phase, x])); console.log(String(eval(process.argv[2])));' "$W/$1.json" "$2"; }
+# memory NAME: KiB over the idle pill: held after the run, live allocations after it, the most held on the way.
+memory() { field "$1" '[p.after.held_kib - p.idle.held_kib, p.after.live_kib - p.idle.live_kib, d.held_peak_kib - p.idle.held_kib].join(" ")'; }
 requests() { grep -c "\"path\":\"$2\"" "$W/$1.req" || true; }
 aborted() { grep -c "\"client_aborted\":\"$2\"" "$W/$1.req" || true; }
 
@@ -101,8 +110,8 @@ if [ "${ONLY_REAL:-0}" = 1 ]; then REAL=1; fi
 echo "=== the baseline: one dictation, not cancelled ==="
 if [ "${ONLY_REAL:-0}" != 1 ] && run none fresh --probe-cancel none --record 2; then
   check "$(field none 'd.delivered === 1')" "the uncancelled dictation was delivered (the harness works)" "delivered $(field none d.delivered)"
-  base_peak="$(field none 'p.after.peak_kib')"
-  echo "  uncancelled peak ${base_peak} KiB"
+  read -r _ _ base_peak <<<"$(memory none)"
+  echo "  uncancelled: at most +${base_peak} KiB held over the idle pill"
 fi
 
 echo "=== cancelled while the microphone opens ==="
@@ -125,11 +134,20 @@ if [ "${ONLY_REAL:-0}" != 1 ] && run recording fresh --probe-cancel recording --
   check "$(field recording 'd.audio_files_left.length === 0')" "no audio file left (WAV and Ogg)" "$(field recording 'd.audio_files_left.join(",")')"
   if grep -q 'cancelled after [0-9.]*s -- discarded, nothing uploaded' "$W/recording/stderr" "$W/recording/log"; then pass "the log says cancelled, not too short"
   else fail "the log says cancelled, not too short"; fi
-  idle="$(field recording 'p.idle.footprint_kib')"; after="$(field recording 'p.after.footprint_kib')"; peak="$(field recording 'p.after.peak_kib')"
-  if [ $((after - idle)) -le "$IDLE_KIB" ]; then pass "footprint after the cancel: +$((after - idle)) KiB over the idle pill <= $IDLE_KIB KiB"
-  else fail "footprint after the cancel: +$((after - idle)) KiB over the idle pill > $IDLE_KIB KiB"; fi
-  if [ -n "${base_peak:-}" ] && [ "$peak" -le $((base_peak + PEAK_SLACK_KIB)) ]; then pass "peak ${peak} KiB <= the uncancelled run's ${base_peak} KiB + $PEAK_SLACK_KIB"
-  else fail "peak ${peak} KiB > the uncancelled run's ${base_peak:-?} KiB + $PEAK_SLACK_KIB"; fi
+  read -r held live peak <<<"$(memory recording)"
+  if [ "$held" -le "$IDLE_KIB" ]; then pass "memory held after the cancel: +$held KiB over the idle pill <= $IDLE_KIB KiB"
+  else fail "memory held after the cancel: +$held KiB over the idle pill > $IDLE_KIB KiB"; fi
+  if [ "$live" -le "$LIVE_KIB" ]; then pass "live allocations after the cancel: +$live KiB over the idle pill <= $LIVE_KIB KiB"
+  else fail "live allocations after the cancel: +$live KiB over the idle pill > $LIVE_KIB KiB"; fi
+  if [ -n "${base_peak:-}" ] && [ "$peak" -le $((base_peak + PEAK_SLACK_KIB)) ]; then pass "the most it held: +$peak KiB over the idle pill <= the uncancelled run's +$base_peak + $PEAK_SLACK_KIB"
+  else fail "the most it held: +$peak KiB over the idle pill > the uncancelled run's +${base_peak:-?} + $PEAK_SLACK_KIB"; fi
+  echo "  INFO  the footprint after the cancel: +$(field recording 'p.after.footprint_kib - p.idle.footprint_kib') KiB, peak $(field recording 'p.after.peak_kib') KiB (they move with the system's page scan: the header)"
+fi
+
+echo "=== the control: the same cancel with $PLANT_KIB KiB leaked ==="
+if [ "${ONLY_REAL:-0}" != 1 ] && run planted fresh --probe-cancel recording --record 2 --plant-leak "$PLANT_KIB"; then
+  read -r held live peak <<<"$(memory planted)"
+  check "$([ "$held" -gt "$IDLE_KIB" ] && [ "$live" -gt "$LIVE_KIB" ] && [ -n "${base_peak:-}" ] && [ "$peak" -gt $((base_peak + PEAK_SLACK_KIB)) ] && echo true)" "a planted leak of $PLANT_KIB KiB is caught by all three: held +$held, live +$live, most held +$peak KiB" "a budget let it through"
 fi
 
 echo "=== cancelled while transcribing (the request in flight is aborted) ==="

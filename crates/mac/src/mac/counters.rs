@@ -47,10 +47,8 @@ pub fn footprint(pid: i32) -> Option<(u64, u64)> {
     sys::usage(pid).map(|u| (u.footprint, u.peak_footprint))
 }
 
-/// The graphics and media shares of this process's footprint, from its own ledgers (task_info
-/// TASK_VM_INFO revision 7 and later). struct task_vm_info: 93 natural_t, the graphics ledger at
-/// byte 272 and media at 240 (offsetof, macOS 26 arm64).
-pub fn ledgers() -> Option<(u64, u64)> {
+/// This process's own TASK_VM_INFO (revision 7 and later), as bytes. struct task_vm_info: 93 natural_t.
+fn vm_info() -> Option<Vec<u8>> {
     const COUNT: u32 = 93;
     let mut buf = [0u32; COUNT as usize];
     let mut count = COUNT;
@@ -58,9 +56,24 @@ pub fn ledgers() -> Option<(u64, u64)> {
     if kr != 0 || count <= 248 / 4 {
         return None;
     }
-    let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_ne_bytes()).collect();
-    let at = |o: usize| u64::from_ne_bytes(bytes[o..o + 8].try_into().unwrap_or_default());
-    Some((at(272), at(240)))
+    Some(buf.iter().flat_map(|w| w.to_ne_bytes()).collect())
+}
+
+fn u64_at(bytes: &[u8], o: usize) -> u64 {
+    u64::from_ne_bytes(bytes[o..o + 8].try_into().unwrap_or_default())
+}
+
+/// The graphics and media shares of this process's footprint, from its own ledgers: the graphics ledger at byte 272
+/// and media at 240 (offsetof, macOS 26 arm64).
+pub fn ledgers() -> Option<(u64, u64)> {
+    vm_info().map(|b| (u64_at(&b, 272), u64_at(&b, 240)))
+}
+
+/// (reusable, compressed) bytes, at 80 and 120 of the same struct. Reusable: freed pages malloc has given back
+/// (MADV_FREE_REUSABLE), resident but not in the footprint. When the system's page scan recounts or compresses them,
+/// they enter the footprint although this process allocated nothing.
+pub fn reusable_and_compressed() -> Option<(u64, u64)> {
+    vm_info().map(|b| (u64_at(&b, 80), u64_at(&b, 120)))
 }
 
 /// CPU seconds and wakeups (interrupt + package idle) of this process so far (the probes' phases).

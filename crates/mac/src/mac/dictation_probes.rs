@@ -96,7 +96,39 @@ fn phase(name: &str, out: &mut Vec<serde_json::Value>) {
     let fp = super::counters::footprint(sys::getpid()).map(|f| (f.0 >> 10, f.1 >> 10)).unwrap_or((0, 0));
     let gfx = super::counters::ledgers().map(|l| l.0 >> 10).unwrap_or(0);
     let (cpu, wakeups) = super::counters::cpu_and_wakeups().unwrap_or((0.0, 0));
-    out.push(serde_json::json!({"phase": name, "footprint_kib": fp.0, "peak_kib": fp.1, "gfx_kib": gfx, "cpu_s": (cpu * 1000.0).round() / 1000.0, "wakeups": wakeups, "at_s": PROBE_T0.with(|t| t.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
+    let (reusable, compressed) = super::counters::reusable_and_compressed().unwrap_or((0, 0));
+    let (held_heap, held_other) = sys::held();
+    out.push(serde_json::json!({"phase": name, "footprint_kib": fp.0, "peak_kib": fp.1, "gfx_kib": gfx,
+        "held_kib": ((held_heap + held_other) >> 10) + gfx, "held_heap_kib": held_heap >> 10, "live_kib": sys::heap_in_use() >> 10, "reusable_kib": reusable >> 10, "compressed_kib": compressed >> 10,
+        "cpu_s": (cpu * 1000.0).round() / 1000.0, "wakeups": wakeups, "at_s": PROBE_T0.with(|t| t.elapsed().as_secs_f64() * 10.0).round() / 10.0}));
+}
+
+/// `--plant-leak KIB`: a control for a test's memory check, that much leaked by the probe (half from malloc, half mapped).
+fn plant(a: &[String]) -> usize {
+    arg(a, "--plant-leak").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) * 1024
+}
+
+/// The most memory this process held (`sys::held`) since `start`, read every 20 ms on a thread of its own. The kernel's
+/// lifetime peak cannot stand in for it: the system's page scan lifts that one too, by megabytes, with nothing allocated.
+struct HeldPeak(std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>);
+
+impl HeldPeak {
+    fn start() -> HeldPeak {
+        let shared = std::sync::Arc::new((std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicBool::new(false)));
+        let s = shared.clone();
+        let _ = std::thread::Builder::new().name("held-peak".into()).spawn(move || {
+            while !s.1.load(Ordering::Relaxed) {
+                let (heap, other) = sys::held();
+                s.0.fetch_max(heap + other + super::counters::ledgers().map(|l| l.0).unwrap_or(0), Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        HeldPeak(shared)
+    }
+    fn stop(self) -> u64 {
+        self.0 .1.store(true, Ordering::Relaxed);
+        self.0 .0.load(Ordering::Relaxed)
+    }
 }
 
 pub fn dictation_dry(a: &[String]) -> i32 {
@@ -151,6 +183,10 @@ pub fn dictation_dry(a: &[String]) -> i32 {
         }
         pill::spin(0.5);
         phase(&format!("{d} done"), &mut phases);
+        // --plant-leak: kept by every dictation but the first (the warm-up).
+        if n > 0 && plant(a) > 0 {
+            sys::plant_leak(plant(a));
+        }
         // The pill back at rest (Done shows for a moment first): its chips are what --menu clicks.
         let rested = Instant::now();
         while pill::snapshot().0 != "idle" && rested.elapsed().as_secs_f64() < 10.0 {
@@ -187,7 +223,11 @@ pub fn dictation_dry(a: &[String]) -> i32 {
 /// `--probe-gpt-memory N`: N dictations' layers in this one process, the footprint (KiB) after each
 /// (GPTDictationProbes.swift's lines): cue (the cue layer registered, never played), full and
 /// fullgfx (the full pill on screen), pill (recording -> transcribing -> done -> rest), http (a
-/// transcription and a polish against the local fake), pool. Refuses unless both endpoints are the
+/// transcription and a polish against the local fake), pool; then what says whether anything grows: gfx (the graphics
+/// ledger at rest), reusable and compressed (why `pool` can jump by megabytes with nothing allocated: the system's page
+/// scan moves malloc's returned pages back into the footprint), heap (bytes allocated and not freed), heldheap and
+/// heldother (`sys::held`: pages written and still held, which the scan does not move). `--plant-leak KIB`: a control
+/// for the test, that much leaked by every dictation from the third on, half from malloc and half mapped. Refuses unless both endpoints are the
 /// local fake and DICTATION_GPT_CODEX_HOME is a scratch sign-in.
 pub fn gpt_memory(a: &[String]) -> i32 {
     use super::polish_call as pc;
@@ -201,6 +241,7 @@ pub fn gpt_memory(a: &[String]) -> i32 {
         println!("no usable polish.toml at {}", pc::file_path().display());
         return 2;
     };
+    let plant = arg(a, "--plant-leak").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) * 1024;
     pill::start_app_for_probe();
     super::tap::GPT_LIVE.store(true, Ordering::SeqCst);
     let kib = || super::counters::footprint(sys::getpid()).map(|f| f.0 >> 10).unwrap_or(0);
@@ -264,8 +305,19 @@ pub fn gpt_memory(a: &[String]) -> i32 {
             let _ = h.join();
             row.push(("http".into(), kib()));
         });
+        if plant > 0 && c > 2 {
+            sys::plant_leak(plant);
+        }
         pill::spin(0.2);
         row.push(("pool".into(), kib()));
+        row.push(("gfx".into(), super::counters::ledgers().map(|l| l.0 >> 10).unwrap_or(0)));
+        let (reusable, compressed) = super::counters::reusable_and_compressed().unwrap_or((0, 0));
+        row.push(("reusable".into(), reusable >> 10));
+        row.push(("compressed".into(), compressed >> 10));
+        row.push(("heap".into(), sys::heap_in_use() >> 10));
+        let (held_heap, held_other) = sys::held();
+        row.push(("heldheap".into(), held_heap >> 10));
+        row.push(("heldother".into(), held_other >> 10));
         println!("cycle {c}: {}", row.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "));
     }
     cue_ms.sort_by(|a, b| a.total_cmp(b));
@@ -316,6 +368,7 @@ pub fn cancel(a: &[String]) -> i32 {
     pill::rest();
     pill::spin(2.0);
     phase("idle", &mut phases);
+    let held_peak = HeldPeak::start();
     let mode = || pill::snapshot().0;
     let wait_for = |what: &dyn Fn() -> bool, limit: f64| {
         let t = Instant::now();
@@ -382,6 +435,9 @@ pub fn cancel(a: &[String]) -> i32 {
         }
         _ => hit = pill::probe_click_cancel(),
     }
+    if plant(a) > 0 {
+        sys::plant_leak(plant(a));
+    }
     // The pill leaves its recording or transcribing state; a recording pill must never come back after the cancel.
     let mut gone_ms = None;
     let mut recording_after = false;
@@ -400,6 +456,7 @@ pub fn cancel(a: &[String]) -> i32 {
         }
     }
     phase("after", &mut phases);
+    let held_peak = held_peak.stop();
     let rows = std::fs::read_to_string(&file).map(|t| t.lines().count()).unwrap_or(0);
     let dir = super::gpt::recordings_dir();
     let left: Vec<String> = std::fs::read_dir(&dir)
@@ -416,7 +473,7 @@ pub fn cancel(a: &[String]) -> i32 {
             "front_pid_before": front_before, "front_pid_after": front_after, "front_before": name_before, "front_after": name_after, "probe_pid": sys::getpid(),
             "gone_ms": gone_ms, "recording_pill_after_cancel": recording_after, "delivered": rows,
             "busy_at_end": dictation::busy(), "recorder_threads": recorder::LIVE.load(Ordering::SeqCst),
-            "audio_files_left": left, "mode_at_end": mode(), "phases": phases,
+            "audio_files_left": left, "mode_at_end": mode(), "held_peak_kib": held_peak >> 10, "phases": phases,
         })
     );
     0

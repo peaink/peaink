@@ -63,6 +63,9 @@ describe("summarize", () => {
   });
 });
 
+/** The limit of a test that starts another program (the gate-summary tool): its time depends on the load (issue 660). */
+const SPAWNS_MS = 30_000;
+
 describe("run", () => {
   const sh = "for i in $(seq 1 300); do echo out-line-$i; echo err-line-$i >&2; done; echo '  FAIL  planted check'; exit 3";
   const go = (env: Record<string, string>, extra: string[] = []) => {
@@ -86,18 +89,18 @@ describe("run", () => {
     expect(log).toContain("out-line-150\n");
     expect(log).toContain("err-line-150\n");
     expect(r.err).toContain(join(r.dir, "logs", logs[0]));
-  });
+  }, SPAWNS_MS);
 
   test("--verbose streams the full output as well", () => {
     const r = go({}, ["--verbose"]);
     expect(r.out).toContain("out-line-150\n");
     expect(r.err).toContain("t: FAIL (exit 3)");
-  });
+  }, SPAWNS_MS);
 
   test("inside a run that already logs, it only passes the output through", () => {
     const r = go({ DICTATION_GATE_LOG: "/outer.log" });
     expect(r.code).toBe(3);
     expect(r.out).toContain("out-line-300\n");
     expect(r.err).not.toContain("t: FAIL");
-  });
+  }, SPAWNS_MS);
 });
