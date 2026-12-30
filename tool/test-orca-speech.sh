@@ -172,6 +172,10 @@ req -X POST -H "Authorization: Bearer $KEY" -F model=raw -F "file=@$silent;type=
 check '[ "$code" = 200 ] && [ "$(jqr .text)" = "" ]' "a silent clip: 200 with empty text"
 check '[ "$(grep -c backend-api "$WORK/requests.jsonl" || true)" = "$before" ]' "and it never reached ChatGPT (the silence gate)"
 check 'grep -q "is silent, not uploaded: 1000 ms of audio, 0 ms above -45 dBFS" "$WORK/serve.out"' "the log says why, in numbers"
+quiet="$WORK/quiet.wav"; fixture_wav "$quiet" 1 0.003
+req -X POST -H "Authorization: Bearer $KEY" -F model=raw -F "file=@$quiet;type=audio/wav;filename=dictation.wav" "$URL"
+check '[ "$code" = 200 ] && [ "$(jqr .text)" = "" ] && [ "$(grep -c backend-api "$WORK/requests.jsonl" || true)" = "$before" ]' "a very quiet clip: 200 with empty text, never sent"
+check 'grep -q "Microphone very quiet: move closer or raise its input volume (1000 ms of audio, 0 ms above -45 dBFS" "$WORK/serve.out"' "and the log says the microphone was very quiet"
 start refresh-ok off
 dictate
 check '[ "$code" = 503 ] && jqr .error.message | grep -q "dictation is off"' "gpt-dictate off: 503 with the reason"

@@ -339,6 +339,7 @@ fn states() -> Vec<(&'static str, View, Ui)> {
         ("transcribing", "Transcribing…", Tone::Busy),
         ("polishing", "Polishing · Prompt…", Tone::Busy),
         ("an error", "No internet: the recording is kept for a retry", Tone::Error),
+        ("a very quiet recording", dictation_core::transcriber::VERY_QUIET, Tone::Error),
     ] {
         v.push((label, View::Message { name: n.into(), text: text.into(), tone }, Ui::default()));
     }

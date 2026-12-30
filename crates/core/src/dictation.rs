@@ -21,7 +21,7 @@
 //! and the last transcript polished again or typed raw ([`Input::Redo`]: "reprocess").
 //! Failures are a [`Failure`], so each shell says them in its person's language.
 
-use crate::transcriber::{Error, ErrorKind};
+use crate::transcriber::{Cause, Error, ErrorKind, VERY_QUIET};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -234,6 +234,7 @@ pub struct Dictation {
 /// The words the pill shows for a failed transcription, the same on every system.
 pub fn failure_text(e: &Error) -> &'static str {
     match e.kind {
+        ErrorKind::NothingHeard if e.cause == Cause::VeryQuiet => VERY_QUIET,
         ErrorKind::NothingHeard => "Nothing heard",
         ErrorKind::SignIn => "ChatGPT sign-in needed",
         ErrorKind::Provider => "ChatGPT unreachable; recording kept",
@@ -685,6 +686,15 @@ mod tests {
             assert_eq!(e[0], Effect::KeepRecording(1));
             match &e[2] { Effect::Pill(Pill::Error(f)) => assert_eq!(f.text(), words), other => panic!("{other:?}") }
         }
+    }
+
+    #[test]
+    fn a_very_quiet_recording_says_so_and_keeps_the_file_as_nothing_heard_does() {
+        let mut s = Shell::new(Settings::default());
+        s.record(0, 5);
+        let e = s.send(Input::Transcribed { job: 1, result: Err(Error::new(ErrorKind::NothingHeard, "x").with_cause(Cause::VeryQuiet)) });
+        assert_eq!(e[0], Effect::KeepRecording(1));
+        match &e[2] { Effect::Pill(Pill::Error(f)) => assert_eq!(f.text(), "Microphone very quiet: move closer or raise its input volume"), other => panic!("{other:?}") }
     }
 
     #[test]

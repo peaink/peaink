@@ -112,6 +112,8 @@ pub fn api_reason(e: &Error) -> (String, bool) {
         (_, Cause::Timeout) => ("语音服务太久没回答（超时）。请过一会儿再试。".into(), true),
         (_, Cause::Unreachable) => ("连不上语音服务（网络断了，或者 Tailscale 没连上）。".into(), true),
         (_, Cause::Settings) => (format!("读不到语音服务的设置（{}）。请联系管理员。", e.message), false),
+        // The meaning of dictation-core's VERY_QUIET: what was measured and what helps, never that someone spoke.
+        (_, Cause::VeryQuiet) => ("麦克风声音很小。请靠近麦克风，或者调高麦克风的输入音量。".into(), false),
         (ErrorKind::NothingHeard, _) => ("没听到说话。请靠近麦克风再说一遍。".into(), false),
         (ErrorKind::SignIn, _) => ("ChatGPT 需要重新登录。请联系管理员。".into(), true),
         (ErrorKind::Store, _) => ("读不到这台电脑上的 ChatGPT 登录信息。请联系管理员。".into(), true),
@@ -153,6 +155,8 @@ mod tests {
         assert_eq!(api_reason(&Error::new(ErrorKind::SignIn, "x").with_cause(Cause::Http(401))), ("语音服务的钥匙不对（401）。请联系管理员。".into(), false));
         assert_eq!(api_reason(&Error::new(ErrorKind::Provider, "x").with_cause(Cause::Http(500))).0, "语音服务出错（500）。请过一会儿再试。");
         assert_eq!(failure(&Failure::TooShort { seconds: 0.31 }, "双击 Alt 开始，说完再双击 Alt。"), "录音太短（0.3 秒）。双击 Alt 开始，说完再双击 Alt。");
+        assert_eq!(api_reason(&Error::new(ErrorKind::NothingHeard, "x")), ("没听到说话。请靠近麦克风再说一遍。".into(), false));
+        assert_eq!(api_reason(&Error::new(ErrorKind::NothingHeard, "x").with_cause(Cause::VeryQuiet)), ("麦克风声音很小。请靠近麦克风，或者调高麦克风的输入音量。".into(), false));
         assert_eq!(refused(Some(1), 2), "语音服务的版本太旧（api 1），这个语音输入需要 api 2 以上。请联系管理员。");
     }
 }

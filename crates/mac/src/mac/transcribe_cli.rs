@@ -180,7 +180,11 @@ fn transcribe(o: &Opts, abs: &str, scratch: &Path, started: Instant) -> Result<s
     let (text, seams, chunks) = match answer {
         Ok(l) => (l.text, serde_json::to_value(&l.seams).unwrap_or(json!([])), l.chunks),
         // Silence is a valid answer for a screen-recording segment, not a failure.
-        Err(e) if e.kind == ErrorKind::NothingHeard => (String::new(), json!([]), if duration <= gpt::SINGLE_REQUEST_S { 1 } else { dictation_core::chunk_join::plan_default(duration).len() }),
+        Err(e) if e.kind == ErrorKind::NothingHeard => {
+            // The answer stays "" and exit 0; why there is no text goes to stderr.
+            log(&format!("[transcribe-file] {}", e.message));
+            (String::new(), json!([]), if duration <= gpt::SINGLE_REQUEST_S { 1 } else { dictation_core::chunk_join::plan_default(duration).len() })
+        }
         Err(e) if e.kind == ErrorKind::SignIn => return Err(fail("auth", 77, e.message)),
         Err(e) => return Err(fail("transient", 75, e.message)),
     };

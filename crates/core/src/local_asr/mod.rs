@@ -18,6 +18,7 @@
 //! - [`fit`]: whether this computer can run it (processor, memory, disk), checked before anything is fetched.
 //! - [`helper`]: the helper program, downloaded with the model from this app's own release, pinned by SHA-256 in the
 //!   app, kept in step across app updates.
+//! - [`pieces`]: a long recording cut at pauses into short pieces before the engine hears it.
 //! - [`setting`]: writing the person's choice into config.toml's `[engine]`, only on their press.
 //! - [`screen`]: the engine's screen, the same on every system; each shell draws its [`screen::View`].
 //!
@@ -31,6 +32,7 @@ pub mod download;
 pub mod engine;
 pub mod fit;
 pub mod helper;
+pub mod pieces;
 pub mod protocol;
 pub mod screen;
 pub mod setting;

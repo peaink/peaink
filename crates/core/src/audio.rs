@@ -25,6 +25,16 @@
 //! "heard nothing" in (8 on the self-hosted endpoint, some at -3 dBFS RMS) are not silence and not
 //! this gate's business. First threshold tried, -35 dBFS, came from the meter's units and
 //! left that soft dictation only 400 ms: corrected before release.
+//!
+//! What the person is told about a silent clip (item 1177, 2026-12-30) has its own border, [`AUDIBLE_DBFS`]; it
+//! never decides what is sent. With at least 200 ms above -65 dBFS there was some sound, and the message is that the
+//! microphone is very quiet ([`Rejection::VeryQuiet`]); below it, a dead, muted or noise-gated input, it stays
+//! "nothing heard" ([`Rejection::Silent`]). Measured on 2026-12-30:
+//! - Quiet, understandable speech the gate rejects: all 69 FLEURS clips have 200 ms above -65 dBFS (at -60: 65).
+//! - Quiet rooms through an ordinary microphone: their loudest 50 ms lies between -60 and -55 dBFS, so they get the
+//!   very quiet message too. No level tells such a room from such speech, so the words never say that anyone spoke.
+//! - Inputs that remove noise themselves rest near -85 to -89 dBFS, and digital zero is -120: nothing heard.
+//! 200 ms, as in the gate, so that a click in a dead input is not called a quiet microphone.
 
 use std::io::Read;
 
@@ -33,6 +43,8 @@ pub const FRAME_MS: u64 = 50;
 pub const VOICED_DBFS: f64 = -45.0;
 /// Less voiced time than this and the recording is silent.
 pub const MIN_VOICED_MS: u64 = 200;
+/// A frame louder than this holds some sound: the border between the two messages for a silent recording.
+pub const AUDIBLE_DBFS: f64 = -65.0;
 const FLOOR_DBFS: f64 = -120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -44,6 +56,17 @@ pub struct Levels {
     pub loudest_frame_dbfs: f64,
     /// Time in frames louder than VOICED_DBFS.
     pub voiced_ms: u64,
+    /// Time in frames louder than AUDIBLE_DBFS.
+    pub audible_ms: u64,
+}
+
+/// Why a recording is not sent, for the message only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    /// Digital zero or near-silence: a dead, muted or noise-gated input.
+    Silent,
+    /// Some sound, less than 200 ms of it above the gate: quiet speech or an ordinary quiet room.
+    VeryQuiet,
 }
 
 impl Levels {
@@ -51,11 +74,31 @@ impl Levels {
         self.voiced_ms < MIN_VOICED_MS
     }
 
+    /// None: the recording is sent. Exactly the recordings [`Levels::silent`] calls silent have a reason.
+    pub fn rejection(&self) -> Option<Rejection> {
+        match (self.silent(), self.audible_ms >= MIN_VOICED_MS) {
+            (false, _) => None,
+            (true, true) => Some(Rejection::VeryQuiet),
+            (true, false) => Some(Rejection::Silent),
+        }
+    }
+
+    /// The log line every system writes for every dictation, accepted or not: numbers and
+    /// the verdict only. Accepted: it goes to the chosen engine, which may be the one on this computer.
+    pub fn log_line(&self) -> String {
+        let verdict = match self.rejection() {
+            None => "accepted",
+            Some(Rejection::VeryQuiet) => "rejected, very quiet",
+            Some(Rejection::Silent) => "rejected, silent",
+        };
+        format!("levels: {}; {verdict}", self.describe())
+    }
+
     /// One line for a log or an error: numbers only, never audio.
     pub fn describe(&self) -> String {
         format!(
-            "{} ms of audio, {} ms above {VOICED_DBFS} dBFS, loudest 50 ms {:.1} dBFS, peak {:.1} dBFS",
-            self.duration_ms, self.voiced_ms, self.loudest_frame_dbfs, self.peak_dbfs
+            "{} ms of audio, {} ms above {VOICED_DBFS} dBFS, loudest 50 ms {:.1} dBFS, peak {:.1} dBFS, {} ms above {AUDIBLE_DBFS} dBFS",
+            self.duration_ms, self.voiced_ms, self.loudest_frame_dbfs, self.peak_dbfs, self.audible_ms
         )
     }
 }
@@ -146,6 +189,7 @@ pub struct Meter {
     peak: f64,
     loudest: f64,
     voiced_samples: u64,
+    audible_samples: u64,
 }
 
 impl Meter {
@@ -160,6 +204,7 @@ impl Meter {
             peak: 0.0,
             loudest: FLOOR_DBFS,
             voiced_samples: 0,
+            audible_samples: 0,
         }
     }
 
@@ -184,6 +229,9 @@ impl Meter {
         if frame > VOICED_DBFS {
             self.voiced_samples += count;
         }
+        if frame > AUDIBLE_DBFS {
+            self.audible_samples += count;
+        }
         self.sum = 0.0;
         self.count = 0;
     }
@@ -197,6 +245,7 @@ impl Meter {
             peak_dbfs: dbfs(self.peak),
             loudest_frame_dbfs: self.loudest,
             voiced_ms: (self.voiced_samples as f64 / self.per_ms) as u64,
+            audible_ms: (self.audible_samples as f64 / self.per_ms) as u64,
         }
     }
 }
@@ -333,6 +382,38 @@ pub(crate) mod tests {
         let l = levels(&[(1000, 0.0), (300, 0.1)]);
         assert_eq!(l.voiced_ms, 300);
         assert!((l.loudest_frame_dbfs - -23.0).abs() < 0.2, "{l:?}");
+    }
+
+    /// Item 1177's table: what is sent (unchanged since 2026-11-27) and what the person is told. Amplitudes are a
+    /// 16 kHz sine's, whose RMS is 3 dB lower; run on macOS, Linux and, under Wine, Windows by each system's gate.
+    #[test]
+    fn what_is_sent_and_what_the_person_is_told() {
+        let at = |db: f64| 10f64.powf((db + 3.01) / 20.0);
+        let (none, quiet, sent) = (Some(Rejection::Silent), Some(Rejection::VeryQuiet), None);
+        let table: &[(&str, &[(u64, f64)], Option<Rejection>)] = &[
+            ("digital zero", &[(3000, 0.0)], none),
+            ("near-silence, -85 dBFS (a noise-gated input at rest)", &[(3000, at(-85.0))], none),
+            ("near-silence, -68 dBFS", &[(3000, at(-68.0))], none),
+            ("steady noise at -60 dBFS (a quiet room)", &[(3000, at(-60.0))], quiet),
+            ("steady noise at -55 dBFS", &[(3000, at(-55.0))], quiet),
+            ("steady noise at -47 dBFS", &[(3000, at(-47.0))], quiet),
+            ("steady noise at -43 dBFS (a loud room): sent, as before", &[(3000, at(-43.0))], sent),
+            ("steady noise at -30 dBFS: sent, as before", &[(3000, at(-30.0))], sent),
+            ("quiet speech at -52 dBFS over a -82 dBFS floor", &[(800, at(-82.0)), (600, at(-52.0)), (300, at(-82.0)), (700, at(-54.0))], quiet),
+            ("the quietest FLEURS clip's level, 200 ms at -62 dBFS", &[(1000, at(-82.0)), (200, at(-62.0)), (1000, at(-82.0))], quiet),
+            ("a click in a dead input", &[(1000, 0.0), (100, 0.1), (1000, 0.0)], none),
+            ("a click in a quiet room", &[(1000, at(-58.0)), (100, 0.1), (1000, at(-58.0))], quiet),
+            ("150 ms of voice in a dead input", &[(1000, 0.0), (150, at(-23.0)), (1000, 0.0)], none),
+            ("200 ms at -44 dBFS: sent, as before", &[(1000, 0.0), (200, at(-44.0)), (1000, 0.0)], sent),
+            ("normal speech at -20 dBFS", &[(500, at(-60.0)), (900, at(-20.0)), (300, at(-60.0)), (800, at(-24.0))], sent),
+        ];
+        for (name, parts, want) in table {
+            let l = levels(parts);
+            assert_eq!(l.rejection(), *want, "{name}: {}", l.describe());
+            assert_eq!(l.rejection().is_none(), l.voiced_ms >= 200, "{name}: the gate's own rule decides what is sent");
+            let end = match want { None => "; accepted", Some(Rejection::VeryQuiet) => "; rejected, very quiet", Some(Rejection::Silent) => "; rejected, silent" };
+            assert!(l.log_line().starts_with("levels: ") && l.log_line().ends_with(end), "{name}: {}", l.log_line());
+        }
     }
 
     #[test]

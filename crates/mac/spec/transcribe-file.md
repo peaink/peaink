@@ -44,7 +44,8 @@ OUTPUT  stdout, one JSON object on one line, keys sorted:
    "file":"/abs/seg-001.mkv","seams":[],"text":"...","wall_s":2.415}
   duration_s is the decoded audio's length; seams are ChunkJoin's (empty for one
   chunk); wall_s covers decoding, upload and join. Silence is not an error:
-  nothing heard is exit 0 with "text":"".
+  nothing heard is exit 0 with "text":"", and a stderr line says why (nothing
+  heard, or a very quiet microphone).
 ERRORS  stderr's LAST line is one JSON object
   {"error":"<kind>","exit":<code>,"file":"...","message":"..."}; lines before it
   are the shared code's log lines. Neither stream ever carries a token.

@@ -73,6 +73,7 @@ start_session() {
   echo "http://127.0.0.1:$PORT" >"$HOME/.config/dictation-stt/base-url"
   echo test-key >"$HOME/.config/dictation-stt/key"
   "$KIT" tone --out "$W/speech.wav" --seconds 3 --db -20
+  "$KIT" tone --out "$W/quiet.wav" --seconds 3 --db -53   # under the silence gate, above its -65 dBFS border
   # shellcheck disable=SC2016 # the script's own $1
   # A "browser" that follows the sign-in page's redirect back to the loopback listener.
   printf '#!/bin/sh\ncurl -s -L -o /dev/null "$1"\n' >"$W/bin/xdg-open"
@@ -101,4 +102,4 @@ start_keyboard() {
 key() { echo "$*" >&"${KBD[1]}"; read -r _ <&"${KBD[0]}"; }
 
 # Play the test speech into the null sink while a recording runs (its monitor is the "mic").
-speak() { pw-play --target test-sink "$W/speech.wav" >/dev/null 2>&1 & }
+speak() { pw-play --target test-sink "$W/${SPEAK:-speech}.wav" >/dev/null 2>&1 & }

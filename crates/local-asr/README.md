@@ -10,13 +10,24 @@ Qwen3-ASR run on the person's own computer by [transcribe.cpp](https://github.co
 | The download      | `crates/core/src/local_asr/download.rs` | Only on the person's choice: HTTPS from the pinned revision, hashed while written to `<file>.part`, checked, synced and renamed; resumes after an interruption, refuses a full disk, deletes a damaged file. Checked again before each use. |
 | The protocol      | `crates/core/src/local_asr/protocol.rs` | One JSON object per line between the app and the helper; the recording goes by path.                                                                                                                                                        |
 | The engine        | `crates/core/src/local_asr/engine.rs`   | The `Transcriber` the dictation uses: starts the helper for the first dictation, enforces the deadlines, turns every failure into a sentence.                                                                                               |
+| Long recordings   | `crates/core/src/local_asr/pieces.rs`   | Cuts a recording of more than 60 s at pauses into pieces of 10 to 60 s before the engine hears it; `engine.rs` joins their texts.                                                                                                                                          |
 | The choice        | `crates/core/src/local_asr/choice.rs`   | config.toml's `[engine]` (`speech = "local"`, `local_model`, `local_idle_s`), where the helper is, one shared engine per process.                                                                                                           |
 | The commands      | `crates/core/src/local_asr/cli.rs`      | `dictation local-engine list\|download\|remove\|transcribe`, the same in every binary.                                                                                                                                                      |
 | The helper        | `crates/local-asr/` (this crate)        | `dictation-local-asr`: transcribe.cpp in a process of its own, the processor check, the idle exit.                                                                                                                                          |
 
 ## Lifetime
 
-The helper never runs inside the app: it starts for the first dictation that uses the engine, transcribes one recording at a time (a second dictation waits its turn on the same helper), and exits after 300 s without a request, or when its standard input closes, so every byte of the model's memory goes back to the system. A crash, a stop or a lack of memory costs that attempt only; the recording is never touched, the person reads what happened and can try again or choose another engine, and the app never switches engines by itself. A transcription that passes 60 s plus 3 s per second of audio is stopped.
+The helper never runs inside the app: it starts for the first dictation that uses the engine, transcribes one recording at a time (a second dictation waits its turn on the same helper), and exits after 300 s without a request, or when its standard input closes, so every byte of the model's memory goes back to the system. A crash, a stop or a lack of memory costs that attempt only; the recording is never touched, the person reads what happened and can try again or choose another engine, and the app never switches engines by itself. A transcription (each piece of a long recording by itself) that passes 60 s plus 3 s per second of audio is stopped.
+
+## Long recordings
+
+On minutes of speech in one go the engine makes far more errors than on the same speech in short pieces, sometimes gives no text at all, and needs about three times the memory. So the app cuts a recording of more than 60 s into pieces of 10 to 60 s and gives them to the helper one after the other; a shorter one goes as it is.
+
+- **Where it cuts:** in the quietest half second between 10 and 60 s after the last cut, at its quietest moment. There is no volume limit, so a quiet microphone and a loud room are cut alike, and speech without a pause is cut at its weakest moment.
+- **Nothing is dropped:** the pieces are the whole recording, sample for sample, silence and quiet speech included. The pieces do not overlap, so no word can be written twice.
+- **The join:** the texts in order, with a space only between two characters that are not Chinese, Japanese or Korean.
+- **When the engine fails on a piece,** the app tries it again in two halves, and each half once more. If a part still fails, the whole dictation fails with a sentence that names the part ("from 1:20 to 1:33"), and the recording is kept. A text with a gap is never handed over, because it could be sent before anyone notices. A piece the engine answers with no text at all is tried in two halves too, and only then taken as a part where nobody spoke.
+- **The piece being heard** is a file of its own in the model's folder, readable by this user only and removed at once.
 
 ## Files
 

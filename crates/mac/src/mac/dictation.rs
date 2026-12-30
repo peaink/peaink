@@ -20,7 +20,7 @@ use dictation_core::abort::Abort;
 use dictation_core::actions::{Action, Step};
 use dictation_core::dictation::{Cue, Dictation, Effect, Failure, Finish, Input, PolishFailure, Settings};
 use dictation_core::polish_styles::{Quick, RAW_ID};
-use dictation_core::transcriber::ErrorKind;
+use dictation_core::transcriber::{Cause, ErrorKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -597,6 +597,8 @@ pub fn reprocess(template: Option<String>) {
 fn failure_message(f: &Failure, job_path: Option<String>) -> String {
     match f {
         Failure::Microphone(m) | Failure::Recording(m) => m.clone(),
+        // The core's words alone; the log has the numbers.
+        Failure::Transcription(e) if e.cause == Cause::VeryQuiet => f.text(),
         Failure::Transcription(e) if e.kind == ErrorKind::NothingHeard => e.message.clone(),
         Failure::Transcription(e) => format!("{}. The recording is kept; retry: {} transcribe {}", e.message, gpt::cli(), job_path.unwrap_or_default()),
         other => other.text(),
@@ -704,4 +706,22 @@ pub fn on_style_key(q: Quick) {
     }
     log(&format!("[polish] style key {q:?} during a recording={recording}: {before} -> {now}{}", if changed { "" } else { " (unchanged)" }));
     pill::styles_changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The failed pill's words: a very quiet recording says what helps, without the numbers (the log has them); a
+    /// silent one keeps today's line.
+    #[test]
+    fn the_pill_says_a_quiet_microphone_apart_from_a_silent_one() {
+        let said = |db: f64| {
+            let mut m = dictation_core::audio::Meter::new(1, 16_000);
+            m.feed(&vec![if db <= -120.0 { 0 } else { (32768.0 * 10f64.powf(db / 20.0)) as i16 }; 32_000]);
+            failure_message(&Failure::Transcription(dictation_core::transcriber::gate(&m.finish()).unwrap_err()), None)
+        };
+        assert_eq!(said(-52.0), "Microphone very quiet: move closer or raise its input volume");
+        assert!(said(-120.0).starts_with("nothing heard: the microphone was silent (2000 ms of audio, 0 ms above -45 dBFS"), "{}", said(-120.0));
+    }
 }

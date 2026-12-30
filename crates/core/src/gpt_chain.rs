@@ -173,11 +173,12 @@ pub struct Long {
 /// joined. `progress(done, of)` after each chunk. Blocking.
 pub fn transcribe_any(s: &dyn Shell, file: &Path, upload: Option<&Path>, progress: &(dyn Fn(usize, usize) + Sync)) -> Result<Long, Error> {
     if let Ok(levels) = crate::audio::wav_file_levels(file) {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        s.log(&format!("[gpt-dictate] {name} {}", levels.log_line()));
         if levels.silent() {
-            let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             s.log(&format!("[gpt-dictate] {name} is silent, not uploaded: {}", levels.describe()));
-            return Err(Error::new(ErrorKind::NothingHeard, format!("nothing heard: the microphone was silent ({})", levels.describe())));
         }
+        crate::transcriber::gate(&levels)?;
     }
     // The local engine takes the whole recording (the WAV, never the Opus copy), whatever its length.
     #[cfg(feature = "local-asr")]

@@ -10,13 +10,14 @@
 //! dictation local-engine stop-using                    dictation goes back to the engine it used before
 //! dictation local-engine update-helper                 fetch the helper of this app's version
 //! dictation local-engine remove <model>                end the helper and delete the model (and the helper when no model is left); says the room given back
-//! dictation local-engine transcribe <model> [--idle-s N] <wav>...   through the engine the dictation uses (one JSON line per file)
+//! dictation local-engine transcribe <model> [--idle-s N] [--piece-s N] <wav>...   through the engine the dictation uses (one JSON line per file)
 //! ```
 //!
 //! `transcribe --idle-s N` (for a measuring harness): the helper's idle time is N seconds, and after the last
 //! recording the command waits for the helper to leave on that timer, as it does after a dictation, printing
 //! `{"event":"idle"}`, then `{"event":"helper-stopped"}`, then `{"event":"end"}` 3 s later, so the parent can read the
-//! helper's idle memory and this process's memory with no helper.
+//! helper's idle memory and this process's memory with no helper. `--piece-s N` cuts recordings into pieces of at most
+//! N seconds instead of [`super::pieces::MAX_S`]; 0 never cuts.
 //!
 //! Exit codes (sysexits.h): 0 ok, 64 usage, 65 a damaged download or a recording the engine refused, 66 the model is
 //! not downloaded, 69 this computer cannot run it or the helper is missing, 74 a disk failure (a full disk), 75 the
@@ -42,7 +43,7 @@ pub const USAGE: &str = "usage: dictation local-engine help
        dictation local-engine stop-using
        dictation local-engine update-helper
        dictation local-engine remove <model>
-       dictation local-engine transcribe <model> [--idle-s N] <recording.wav>...";
+       dictation local-engine transcribe <model> [--idle-s N] [--piece-s N] <recording.wav>...";
 
 /// What `local-engine help` adds under the usage: the steps in words, for anyone who uses the terminal rather than the
 /// window (and for anyone who prefers a terminal; on Linux the window speaks to screen readers through AT-SPI).
@@ -271,7 +272,7 @@ pub fn run(host: Arc<dyn Host>, args: &[String], out: &mut dyn Write, err: &mut 
                 Ok(m) => m,
                 Err(rc) => return rc,
             };
-            let (idle_s, files) = match split_idle(&rest[2..]) {
+            let Flags { idle_s, piece_s, files } = match flags(&rest[2..]) {
                 Ok(v) => v,
                 Err(why) => {
                     let _ = writeln!(err, "local-engine: {why}\n{USAGE}");
@@ -297,6 +298,9 @@ pub fn run(host: Arc<dyn Host>, args: &[String], out: &mut dyn Write, err: &mut 
             cfg.log_file = Some(models.join("helper.log"));
             if let Some(n) = idle_s {
                 cfg.idle_exit = std::time::Duration::from_secs(n);
+            }
+            if let Some(n) = piece_s {
+                cfg.piece_s = n;
             }
             let engine = LocalEngine::new(cfg, Box::new(|_| {}));
             let mut rc = 0;
@@ -335,22 +339,26 @@ pub fn run(host: Arc<dyn Host>, args: &[String], out: &mut dyn Write, err: &mut 
     }
 }
 
-/// `transcribe`'s `--idle-s N` (anywhere among the recordings) and the recordings without it.
-fn split_idle(args: &[String]) -> Result<(Option<u64>, Vec<String>), String> {
-    let mut idle = None;
-    let mut files = Vec::new();
+/// `transcribe`'s measuring flags (anywhere among the recordings) and the recordings without them.
+#[derive(Debug, Default, PartialEq)]
+struct Flags {
+    idle_s: Option<u64>,
+    piece_s: Option<u32>,
+    files: Vec<String>,
+}
+
+fn flags(args: &[String]) -> Result<Flags, String> {
+    let mut f = Flags::default();
     let mut it = args.iter();
+    let number = |it: &mut std::slice::Iter<String>, flag: &str, from: u32| it.next().and_then(|v| v.parse::<u32>().ok()).filter(|n| (from..=3600).contains(n)).ok_or(format!("{flag} needs a whole number of seconds from {from} to 3600"));
     while let Some(a) = it.next() {
-        if a == "--idle-s" {
-            match it.next().and_then(|v| v.parse::<u64>().ok()) {
-                Some(n) if (1..=3600).contains(&n) => idle = Some(n),
-                _ => return Err("--idle-s needs a whole number of seconds from 1 to 3600".into()),
-            }
-        } else {
-            files.push(a.clone());
+        match a.as_str() {
+            "--idle-s" => f.idle_s = Some(number(&mut it, a, 1)?.into()),
+            "--piece-s" => f.piece_s = Some(number(&mut it, a, 0)?).map(|n| if n == 0 { u32::MAX } else { n }),
+            _ => f.files.push(a.clone()),
         }
     }
-    Ok((idle, files))
+    Ok(f)
 }
 
 #[cfg(test)]
@@ -361,11 +369,13 @@ mod tests {
     #[test]
     fn transcribe_takes_an_idle_time_and_refuses_a_wrong_one() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(split_idle(&v(&["a.wav", "b.wav"])), Ok((None, v(&["a.wav", "b.wav"]))));
-        assert_eq!(split_idle(&v(&["--idle-s", "20", "a.wav"])), Ok((Some(20), v(&["a.wav"]))));
-        assert_eq!(split_idle(&v(&["a.wav", "--idle-s", "5"])), Ok((Some(5), v(&["a.wav"]))));
-        for bad in [&["--idle-s"][..], &["--idle-s", "0", "a.wav"], &["--idle-s", "x", "a.wav"], &["--idle-s", "3601", "a.wav"]] {
-            assert!(split_idle(&v(bad)).is_err(), "{bad:?}");
+        let f = |idle_s, piece_s, files: &[&str]| Ok(Flags { idle_s, piece_s, files: v(files) });
+        assert_eq!(flags(&v(&["a.wav", "b.wav"])), f(None, None, &["a.wav", "b.wav"]));
+        assert_eq!(flags(&v(&["--idle-s", "20", "a.wav"])), f(Some(20), None, &["a.wav"]));
+        assert_eq!(flags(&v(&["a.wav", "--idle-s", "5", "--piece-s", "20"])), f(Some(5), Some(20), &["a.wav"]));
+        assert_eq!(flags(&v(&["--piece-s", "0", "a.wav"])), f(None, Some(u32::MAX), &["a.wav"]), "0 never cuts");
+        for bad in [&["--idle-s"][..], &["--idle-s", "0", "a.wav"], &["--idle-s", "x", "a.wav"], &["--idle-s", "3601", "a.wav"], &["--piece-s"], &["--piece-s", "x"]] {
+            assert!(flags(&v(bad)).is_err(), "{bad:?}");
         }
         let h = Arc::new(host_t("cli-idle"));
         let (rc, _, err) = run_s(&h, &["transcribe", "qwen3-asr-0.6b", "--idle-s", "0", "a.wav"]);
