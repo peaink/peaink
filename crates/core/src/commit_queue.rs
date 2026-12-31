@@ -1,6 +1,6 @@
 //! One commit at a time in the settings repository, and none forgotten.
 //!
-//! The app's writers there (the key-term panel's saves, `dictation add`, `dictation commit`) each run git on a
+//! The app's writers there (the key-term panel's saves, `dictation add`, `dictation commit`, with which Snippets.app commits its saves) each run git on a
 //! thread or in a process of their own. Git does not wait: a second `git add` or `git commit` while
 //! `index.lock` exists fails at once, and the change stayed uncommitted until something else touched the file.
 //!

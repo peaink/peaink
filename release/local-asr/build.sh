@@ -103,7 +103,7 @@ case "$SYS" in
     W=packaging/windows/build.sh
     for v in RUST XWIN CRT SDK; do eval "$(grep -o "\\b$v=[^ ]*" "$W" | head -1)"; done
     export XWIN_ARCH=x86_64 XWIN_VERSION=17 XWIN_CRT_VERSION=$CRT XWIN_SDK_VERSION=$SDK
-    case "$(uname -s)" in Darwin) export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$HOME/Library/Caches/cargo-xwin-inkwire}" ;; *) export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin-inkwire}" ;; esac
+    case "$(uname -s)" in Darwin) export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$HOME/Library/Caches/cargo-xwin-dictation}" ;; *) export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin-dictation}" ;; esac
     [ "$(cargo xwin --version 2>/dev/null | awk '{print $NF}')" = "$XWIN" ] || die "cargo-xwin $XWIN is needed: cargo install cargo-xwin --version $XWIN --locked"
     sysroot=$(rustc --print sysroot)
     lld_dir="$XWIN_CACHE_DIR/linker-$RUST"

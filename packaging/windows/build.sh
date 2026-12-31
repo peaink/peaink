@@ -27,7 +27,7 @@ if [ "${1:-}" = --out ]; then
 fi
 cd "$(dirname "$0")"
 case "$(uname -s)" in Darwin) cache_root="$HOME/Library/Caches" ;; *) cache_root="${XDG_CACHE_HOME:-$HOME/.cache}" ;; esac
-export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$cache_root/cargo-xwin-inkwire}"
+export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$cache_root/cargo-xwin-dictation}"
 export XWIN_ARCH=x86_64
 W=../..
 # The pinned inputs: a change to any of them changes dictation.exe, so it is a commit of its own (and a Windows release).

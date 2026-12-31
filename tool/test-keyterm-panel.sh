@@ -142,6 +142,9 @@ script() {
 run_panel() { # name commands...
   local name="$1"; shift
   envs "$W/b"
+  # Made here, not only by the panel's own redirection: that runs in the background, and on a busy Mac the loop below
+  # read the file before it was there, which ended the suite (2026-12-30).
+  : > "$W/$name.jsonl"
   script "$@" | env "${ENVS[@]}" DICTATION_KEYTERM_PANEL_PROBE=1 "$BIN" --keyterms-panel > "$W/$name.jsonl" 2> "$W/$name.err" &
   local pid=$!
   # $pid is the helper itself (env and the binary's own re-execution keep it), never a match by name. Bounded by the

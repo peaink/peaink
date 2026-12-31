@@ -13,8 +13,8 @@
 # private deploy's test checks that its own plist uses no other); `--dry-run` writes nothing; `--apply`
 # makes `config effective --values-only` with no environment byte-identical to what the bare install read through
 # its variables, seeds hotkeys.toml, and records `[orca_speech] port = "0"`, which `config check` accepts; a second
-# run changes nothing; a config.toml the person wrote, a variable the carry cannot place and a named file that is
-# gone each stop it (exit 2, the reason named, nothing written). The sign-in is not moved: both installs read it from
+# run changes nothing; a config.toml the person wrote, a variable the carry cannot place, settings named only under
+# another prefix and a named file that is gone each stop it (exit 2, the reason named, nothing written). The sign-in is not moved: both installs read it from
 # the same state folder.
 # HERMETIC: yes (scratch folders only; no launchd, no app bundle).
 #
@@ -102,6 +102,11 @@ check "a config.toml the person wrote: exit 2, untouched" '[ "$rc" = 2 ] && grep
 plist "$W/extra.plist" DICTATION_SWAY_HOST somewhere
 rc=0; out="$(DICTATION_CONFIG_DIR="$W/x1" DICTATION_STATE_DIR="$W/x1s" "$BIN" app carry --plist "$W/extra.plist" --apply 2>&1)" || rc=$?
 check "a variable it cannot carry: exit 2, named, nothing written" '[ "$rc" = 2 ] && grep -q DICTATION_SWAY_HOST <<<"$out" && [ ! -e "$W/x1/config.toml" ]'
+all="$vars"; vars=""; plist "$W/other.plist" EARLIERNAME_SNIPPETS_FILE "$D/snippets.toml"; plist "$W/none-ours.plist" SOMETHING_ELSE 1; vars="$all"
+rc=0; out="$(DICTATION_CONFIG_DIR="$W/x3" DICTATION_STATE_DIR="$W/x3s" "$BIN" app carry --plist "$W/other.plist" --apply 2>&1)" || rc=$?
+check "settings under another prefix only: exit 2, named, not called empty, nothing written" '[ "$rc" = 2 ] && grep -q "EARLIERNAME_SNIPPETS_FILE.*does not read" <<<"$out" && ! grep -q "nothing to carry" <<<"$out" && [ ! -e "$W/x3/config.toml" ]'
+rc=0; out="$(DICTATION_CONFIG_DIR="$W/x3" DICTATION_STATE_DIR="$W/x3s" "$BIN" app carry --plist "$W/none-ours.plist" --apply 2>&1)" || rc=$?
+check "a plist with nothing of the app's: exit 0, and what it left alone is named" '[ "$rc" = 0 ] && grep -q "nothing to carry (left alone, not the app.s: SOMETHING_ELSE)" <<<"$out"'
 mv "$D/polish.toml" "$D/polish.gone"
 rc=0; out="$(DICTATION_CONFIG_DIR="$W/x2" DICTATION_STATE_DIR="$W/x2s" "$BIN" app carry --plist "$P" --apply 2>&1)" || rc=$?
 check "a named file that is gone: exit 2, named" '[ "$rc" = 2 ] && grep -q "polish.toml.*not a file" <<<"$out" && [ ! -e "$W/x2/config.toml" ]'
