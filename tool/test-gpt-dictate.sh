@@ -77,6 +77,9 @@ fixture_wav "$audio" 1 0.1
 start_fake() { # SCENARIO
   if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi
   : > "$WORK/requests.jsonl"
+  # Emptied here, not only by the server's own redirection: that runs in the background, and on a busy Mac the wait
+  # below read the previous server's NEW_ACCESS line, stopped at once and found no port (2026-12-30).
+  : > "$WORK/server.out"
   bun "$ROOT/tool/lib/gpt-dictate-fake-server.ts" "$1" "$WORK/requests.jsonl" > "$WORK/server.out" 2>&1 &
   SERVER_PID=$!
   # Until it says it listens, or is gone: 5 s were too short on a busy Mac (issue 660). 60 s is only the net under a hang.

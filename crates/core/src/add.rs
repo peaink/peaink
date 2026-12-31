@@ -668,7 +668,7 @@ pub fn add(args: &[String], h: &ConfigHost, now_ms: u64, sleep: &dyn Fn(u32), st
     report(code, Some(g), true, human)
 }
 
-pub const COMMIT_USAGE: &str = "usage: dictation commit --source NAME [--no-push] [--retries N]";
+pub const COMMIT_USAGE: &str = "usage: dictation commit --source NAME [--no-push] [--retries N] | dictation commit --source NAME --file PATH --message TEXT";
 
 /// Every customization's problem, if any (each merged over its layers and run through its parser).
 fn check_all(h: &ConfigHost) -> Vec<String> {
@@ -707,11 +707,17 @@ fn check_all(h: &ConfigHost) -> Vec<String> {
 /// while any customization does not load, then pushed like an add. Exit 0 committed (and pushed),
 /// or nothing to commit; 2 a customization does not load; 64 usage; 75 committed, not pushed yet; 78
 /// not a git clone of its own, or a rebase or merge under way.
+/// With `--file PATH --message TEXT` (each save in Snippets.app): [`commit_file`].
 pub fn commit_edits(args: &[String], h: &ConfigHost, sleep: &dyn Fn(u32)) -> Output {
     let value = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let Some(source) = value("--source").map(|s| slug(&s)).filter(|s| !s.is_empty()) else {
         return Output { code: 64, stdout: Vec::new(), stderr: format!("{COMMIT_USAGE}\n").into_bytes() };
     };
+    match (value("--file"), value("--message").filter(|m| !m.trim().is_empty())) {
+        (None, None) if !args.iter().any(|a| a == "--file" || a == "--message") => {}
+        (Some(f), Some(m)) => return commit_file(Path::new(&f), &m, &source),
+        _ => return Output { code: 64, stdout: Vec::new(), stderr: format!("{COMMIT_USAGE}\n").into_bytes() },
+    }
     let Some(top) = settings_repo(&h.dir) else {
         return out(78, json!({"ok": false, "problems": [format!("{} is not a git clone of its own", h.dir.display())]}), "refused: not a git clone".into());
     };
@@ -774,6 +780,24 @@ pub fn commit_edits(args: &[String], h: &ConfigHost, sleep: &dyn Fn(u32)) -> Out
     out(code, json!({"ok": true, "message": message, "git": g, "skipped": skipped}), human)
 }
 
+/// One saved file committed under the caller's own message, through [`commit_edited_files`] and never pushed (a plain
+/// `dictation commit` pushes it). Exit 0 committed, or no change against HEAD; 75 git had no room for it: written
+/// down, and the next writer commits it; 78 not in a git work tree.
+fn commit_file(file: &Path, message: &str, source: &str) -> Output {
+    let g = commit_edited_files(&[file.to_path_buf()], message, source, 0, &|_| {}).pop().unwrap_or_default();
+    let reason = g.reason.clone().unwrap_or_default();
+    let code = match &g {
+        g if !g.repo => 78,
+        g if g.committed || reason == NO_CHANGE => 0,
+        _ => 75,
+    };
+    let problems: Vec<&String> = if code == 0 { Vec::new() } else { vec![&reason] };
+    out(code, json!({"ok": code == 0, "git": g, "problems": problems}), reason.clone())
+}
+
+/// [`commit_edited_files`]'s reason when the file equals HEAD's.
+const NO_CHANGE: &str = "no change against HEAD";
+
 /// Commits exactly `paths` (changed, added or deleted), with the edit trailer.
 fn commit_paths_all(top: &Path, paths: &[&str], message: &str, source: &str) -> Result<Option<String>, String> {
     let mut a = vec!["add", "-A", "--"];
@@ -783,9 +807,9 @@ fn commit_paths_all(top: &Path, paths: &[&str], message: &str, source: &str) -> 
 }
 
 /// Commits exactly `files`, each in the git work tree that holds it, as one commit per work tree:
-/// `subject`, then `Edited-By: <source>` (the Keyterms view's save, which Snippets.app makes with
-/// git, and the key-term panel's, item 567), then pushes that work tree as an add is pushed (pull
-/// --rebase and retries; never when a commit ahead is someone's own work). A file outside any work
+/// `subject`, then `Edited-By: <source>` (the key-term panel's saves, item 567, and Snippets.app's, through
+/// [`commit_file`]), then pushes that work tree as an add is pushed (pull --rebase and retries; never when a
+/// commit ahead is someone's own work; `retries` 0: no push). A file outside any work
 /// tree is reported in its result and left uncommitted. Commits are made one at a time, and one git has no
 /// room for now (another program's lock, a rebase or merge under way) stays owed: the next call commits it
 /// (crate::commit_queue). An empty `subject` names no change: it only commits what is owed beside `files`.
@@ -816,10 +840,12 @@ pub fn commit_edited_files(files: &[PathBuf], subject: &str, source: &str, retri
             Ok(Some(c)) => {
                 g.committed = true;
                 g.commit = Some(c);
-                push_with_retries(&top, &source, &mut g, retries, sleep);
+                if retries > 0 {
+                    push_with_retries(&top, &source, &mut g, retries, sleep);
+                }
             }
             // A file whose content equals HEAD's (an edit undone) makes no commit.
-            Ok(None) if mine.is_some() => g.reason = Some("no change against HEAD".into()),
+            Ok(None) if mine.is_some() => g.reason = Some(NO_CHANGE.into()),
             Ok(None) => continue,
             Err(e) => g.reason = Some(format!("{e}: saved, not committed yet")),
         }
@@ -977,6 +1003,37 @@ mod tests {
             assert_eq!(check_all(&h), Vec::<String>::new(), "it@ and @c are exempt on every system");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn commit_file_commits_that_file_under_its_own_message_and_nothing_else() {
+        let d = scratch("commit-file");
+        for a in [&["init", "-q"][..], &["config", "user.name", "t"], &["config", "user.email", "t@example.com"], &["commit", "-qn", "--allow-empty", "-m", "start"]] {
+            git(&d, a).unwrap();
+        }
+        let resolve = |k: Kind| layers::resolve(k, &d, &d, &FolderConfig::load_for(&d, Default::default(), "box").unwrap(), &|_| None);
+        let h = ConfigHost { dir: d.clone(), source: crate::folders::Source::Default, state: d.join(".state"), home: d.clone(), computer: "box".into(), state_files: &[], kinds: &Kind::ALL, resolve: &resolve, typed: &|_, _| None, config: Ok(Vec::new()), folder: Default::default(), now: "t".into() };
+        let commit = |args: &[&str]| {
+            let args: Vec<String> = ["--source", "snippets-app"].iter().chain(args).map(|s| s.to_string()).collect();
+            let o = commit_edits(&args, &h, &|_| {});
+            (o.code, serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_default())
+        };
+        let file = d.join("snippets.toml");
+        std::fs::write(&file, "schema = 1\n").unwrap();
+        std::fs::write(d.join("hotkeys.toml"), "schema = 1\n").unwrap();
+        let f = file.to_str().unwrap();
+        for bad in [&["--file", f][..], &["--message", "x"], &["--file", f, "--message", " "], &["--file"]] {
+            assert_eq!(commit(bad).0, 64, "{bad:?}");
+        }
+        let (code, j) = commit(&["--file", f, "--message", "chore(snippets): add $x\n\nSaved."]);
+        assert_eq!((code, j["git"]["committed"].as_bool()), (0, Some(true)), "{j}");
+        assert_eq!(git(&d, &["log", "-1", "--format=%B"]).unwrap(), "chore(snippets): add $x\n\nSaved.\n\nEdited-By: snippets-app");
+        assert_eq!(git(&d, &["status", "--porcelain"]).unwrap(), "?? hotkeys.toml");
+        let (code, j) = commit(&["--file", f, "--message", "again"]);
+        assert_eq!((code, j["ok"].as_bool(), j["git"]["reason"].as_str()), (0, Some(true), Some(NO_CHANGE)), "{j}");
+        let outside = std::env::temp_dir().join("no-such-folder-here/snippets.toml");
+        assert_eq!(commit(&["--file", outside.to_str().unwrap(), "--message", "x"]).0, 78);
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

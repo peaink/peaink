@@ -75,6 +75,9 @@ FRESH="$(jwt_exp $((now + 9 * 86400)))"
 start_fake() { # SCENARIO
   if [ -n "$SERVER_PID" ]; then kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; fi
   : > "$WORK/requests.jsonl"
+  # Emptied here, not only by the server's own redirection: that runs in the background, and on a busy Mac the wait
+  # below read the previous server's NEW_ACCESS line, stopped at once and found no port (2026-12-30).
+  : > "$WORK/server.out"
   bun "$ROOT/tool/lib/gpt-dictate-fake-server.ts" "$1" "$WORK/requests.jsonl" > "$WORK/server.out" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 50); do grep -q '^NEW_ACCESS ' "$WORK/server.out" 2>/dev/null && break; sleep 0.1; done

@@ -53,6 +53,9 @@ PROXY_ENV=() # proxy mode's pair, for the proxy section
 start() { # SCENARIO [GPT_DICTATE_MODE]
   stop "$SERVE_PID" "$FAKE_PID"; SERVE_PID=""; FAKE_PID=""
   : > "$WORK/requests.jsonl"
+  # Both outputs are emptied here, not only by the servers' own redirections: those run in the background, and on a
+  # busy Mac a wait below could read the previous server's ready line and stop at once (2026-12-30).
+  : > "$WORK/fake.out"; : > "$WORK/serve.out"
   bun "$ROOT/tool/lib/gpt-dictate-fake-server.ts" "$1" "$WORK/requests.jsonl" > "$WORK/fake.out" 2>&1 &
   FAKE_PID=$!
   local i
@@ -217,6 +220,7 @@ rm -f "$WORK/codex-home/auth.json.lock"
 auth_sum="$(cksum < "$WORK/codex-home/auth.json")"
 PROXY_ENV=(DICTATION_GPT_PROXY_URL="http://127.0.0.1:$FPORT/proxy/transcribe" DICTATION_GPT_PROXY_KEY_FILE="$WORK/proxy-key")
 PORT="$(free_port)"
+: > "$WORK/serve.out"   # emptied before the start, as in start()
 DICTATION_GPT_CODEX_HOME="$WORK/codex-home" DICTATION_GPT_DICTATE=live \
 DICTATION_GPT_TRANSCRIBE_URL="http://127.0.0.1:$FPORT/backend-api/transcribe" DICTATION_GPT_REFRESH_URL="http://127.0.0.1:$FPORT/oauth/token" \
 DICTATION_GPT_POLISH_URL="http://127.0.0.1:$FPORT/backend-api/codex/responses" \

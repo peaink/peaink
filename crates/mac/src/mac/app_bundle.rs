@@ -712,7 +712,9 @@ pub fn carry_bare_settings(plist: &Path, apply: bool) -> Result<String, String> 
     let env: Vec<(String, String)> = env.into_iter().filter(|(k, _)| !own.iter().any(|(o, _)| o == k)).collect();
     let cfg = crate::config::get();
     let Some(mut plan) = dictation_core::layers::AdoptPlan::from_env(&cfg.config_dir, &cfg.state_dir, &env)? else {
-        return Ok(format!("{} sets nothing of the app's: nothing to carry", plist.display()));
+        let not_ours: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).filter(|k| *k != "PATH").collect();
+        let left = if not_ours.is_empty() { String::new() } else { format!(" (left alone, not the app's: {})", not_ours.join(", ")) };
+        return Ok(format!("{} sets nothing of the app's: nothing to carry{left}", plist.display()));
     };
     plan.from = plist.to_path_buf(); // adopt's record names where the settings came from
     let now = dictation_core::time::rfc3339_utc(dictation_core::time::Clock::now_unix_ms(&dictation_core::time::SystemClock));
