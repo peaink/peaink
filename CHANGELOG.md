@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.24.1](https://github.com/peaink/peaink/compare/v6.24.0...v6.24.1) - 2026-12-31
+
+### Fixed
+
+- *(keyterms)* commit changes made close together, one after the other ([#58](https://github.com/peaink/peaink/pull/58))
+
 ## [6.24.0](https://github.com/peaink/peaink/compare/v6.23.2...v6.24.0) - 2026-12-30
 
 ### Added
