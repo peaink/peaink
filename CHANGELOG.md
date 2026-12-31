@@ -4,6 +4,12 @@ Every notable change to VanSpeak, newest first. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [6.25.0](https://github.com/peaink/peaink/compare/v6.24.1...v6.25.0) - 2026-12-31
+
+### Added
+
+- *(commit)* commit one settings file under a given message; the move to the Mac app reads only the current setting names ([#60](https://github.com/peaink/peaink/pull/60))
+
 ## [6.24.1](https://github.com/peaink/peaink/compare/v6.24.0...v6.24.1) - 2026-12-31
 
 ### Fixed
