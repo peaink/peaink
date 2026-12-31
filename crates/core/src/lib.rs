@@ -64,6 +64,7 @@ pub mod brand;
 pub mod chatgpt;
 pub mod chunk_join;
 pub mod cli;
+mod commit_queue;
 pub mod custom_spelling;
 pub mod devices;
 pub mod dictation;

@@ -805,6 +805,13 @@ impl Session {
         self.resort();
     }
 
+    /// A change saved earlier (this panel's, `dictation add`'s) whose commit could not be made then: the shell
+    /// commits it when the panel opens, as it commits a save.
+    pub fn owed(&self) -> Option<Saved> {
+        let files: Vec<PathBuf> = std::iter::once(self.panel.r.own_file.clone()).chain(common_file(&self.panel.r)).collect();
+        crate::add::owes_commit(&files).then(|| Saved { files, subject: String::new() })
+    }
+
     /// The commit's outcome, for the status line.
     pub fn committed(&mut self, results: &[crate::add::GitResult]) {
         let mut parts = Vec::new();
@@ -819,7 +826,11 @@ impl Session {
         }
         if !parts.is_empty() {
             let bad = results.iter().any(|g| g.commit.is_none() && g.reason.as_deref() != Some("no change against HEAD"));
-            self.status = (format!("{} · {}", self.status.0, parts.join("; ")), bad || self.status.1);
+            let (parts, before) = (parts.join("; "), &self.status.0);
+            // Two edits in one commit: said once.
+            if !before.ends_with(&parts) {
+                self.status = (if before.is_empty() { parts } else { format!("{before} · {parts}") }, bad || self.status.1);
+            }
         }
     }
 }
@@ -1046,6 +1057,39 @@ mod tests {
         assert!(!crate::add::commit_edited_files(&files, &subject, "keyterm panel", 1, &|_| {})[0].committed);
         std::fs::remove_dir_all(&d).ok();
     }
+    /// Two edits close together meet in git every time here: a hook keeps the first commit inside git (holding
+    /// `index.lock`) until the second edit is saved and its commit has started.
+    #[test]
+    fn an_edit_saved_while_the_edit_before_it_is_in_git_is_committed_too() {
+        let d = setup("meet");
+        let git = |a: &[&str]| String::from_utf8_lossy(&std::process::Command::new("git").arg("-C").arg(&d).args(a).output().unwrap().stdout).trim().to_string();
+        git(&["init", "-q"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("core.hooksPath", ".git/hooks"), ("commit.gpgsign", "false")] {
+            git(&["config", k, v]);
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qnm", "init"]);
+        std::fs::create_dir_all(d.join(".git/hooks")).unwrap();
+        let hook = d.join(".git/hooks/prepare-commit-msg");
+        std::fs::write(&hook, "#!/bin/sh\ntouch .git/in-hook\nsleep 1\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut p = panel(&d);
+        let start = |(files, subject): (Vec<PathBuf>, String)| std::thread::spawn(move || crate::add::commit_edited_files(&files, &subject, "keyterm panel", 1, &|_| {}));
+        let first = start(p.apply(&Edit::Add { term: "Brotli".into(), kind: None }, &|_| 0).unwrap());
+        while !d.join(".git/in-hook").exists() {
+            assert!(!first.is_finished(), "the first commit never held the index");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let second = start(p.apply(&Edit::Add { term: "Zstd".into(), kind: None }, &|_| 0).unwrap());
+        let (a, b) = (first.join().unwrap(), second.join().unwrap());
+        assert!(a[0].committed && b[0].committed, "{a:?} {b:?}");
+        assert_eq!(git(&["status", "--porcelain"]), "", "nothing left uncommitted");
+        let log = git(&["log", "--format=%B"]);
+        assert!(log.contains("chore(keyterms): add Brotli") && log.contains("chore(keyterms): add Zstd"), "{log}");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
     #[test]
     fn live_search_matches_start_middle_case_chinese_and_sound_on_every_keystroke() {
         let d = scratch("search");

@@ -875,6 +875,9 @@ pub fn run_helper() -> i32 {
     UI.with(|u| *u.borrow_mut() = Some(Ui { s, panel: panel.clone(), table: table.clone(), header, status, field: field.clone(), kind, remove, cancel, last_touch: now() }));
     TARGET.with(|t| *t.borrow_mut() = Some(target));
     refresh(None);
+    if let Some(sv) = with(|u| u.s.owed()).flatten() {
+        commit(sv);
+    }
 
     let probe = dictation_core::env::var("DICTATION_KEYTERM_PANEL_PROBE").as_deref() == Ok("1");
     // Nothing saved about this window, so AppKit's launch never has a restoration of it to wait for (item 673).

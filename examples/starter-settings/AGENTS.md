@@ -30,7 +30,7 @@ dictation add snippet  --entry '{"trigger": ";;addr", "text": "1 Example Street"
 | 64 | Usage (also: no `--source`) | Fix the command |
 | 73 | The target file exists | Run it again (a new file name) |
 | 74 | Could not write | Report it |
-| 75 | Written and committed, not pushed yet | Run `git push` later, or the next `dictation add` pushes it |
+| 75 | Written, not pushed yet; `git.committed` says whether it is committed (another program held git) | Nothing is lost: the next `dictation add` or `dictation commit` commits and pushes it |
 | 78 | A git rebase or merge is under way | Leave it to the person |
 
 ## Never

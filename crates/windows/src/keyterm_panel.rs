@@ -989,6 +989,9 @@ pub fn run_helper(session: Session) -> i32 {
         HW.with(|c| c.set(Some(Hw { win, list, header, status, field, kind, remove, cancel })));
         ST.with(|st| *st.borrow_mut() = Some(State { s: session, last_touch: Instant::now() }));
         refresh(None);
+        if let Some(sv) = with(|u| u.s.owed()).flatten() {
+            commit(sv);
+        }
         SetTimer(win, TIMER_IDLE, 60_000, None);
 
         if probe {
