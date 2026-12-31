@@ -27,10 +27,11 @@
 //!
 //! OUTPUT: one JSON object on stdout, a line for people on stderr. EXIT: 0 written (committed and
 //! pushed when git applies); 2 refused (problems listed); 64 usage (`--source` is required); 73 the target exists; 74 I/O;
-//! 75 written and committed, not pushed yet (rerun later or `git push`: nothing is lost); 78 the
+//! 75 written, not pushed yet or (git held by another program) not committed yet: nothing is lost, the next add or commit does it; 78 the
 //! settings folder cannot be used (a rebase in progress).
 
 use crate::cli::{ConfigHost, Output};
+use crate::commit_queue::{foreign_in_progress, in_progress, owe, owes, settle, when_free, WAIT};
 use crate::layers::{self, Kind, Layer};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -306,8 +307,9 @@ pub fn file_text(k: AddKind, entry: &Table, source: &str, now: &str, host: bool)
 
 // ── git ──────────────────────────────────────────────────────────────────────
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let o = std::process::Command::new("git").arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    // LANGUAGE: git's own messages in English, which crate::commit_queue reads to tell a busy git from a failure.
+    let o = std::process::Command::new("git").env("LANGUAGE", "en").arg("-C").arg(dir).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
@@ -354,7 +356,7 @@ fn identity(top: &Path, source: &str) -> Vec<String> {
 
 /// Commits `paths` (`["-A"]`: every change git does not ignore) with `message` and a `trailer`
 /// naming `source`, as the clone's own identity (else as the writer: a bot's clone may have none set).
-fn commit(top: &Path, paths: &[&str], message: &str, trailer: &str, source: &str) -> Result<Option<String>, String> {
+pub(crate) fn commit(top: &Path, paths: &[&str], message: &str, trailer: &str, source: &str) -> Result<Option<String>, String> {
     if paths == ["-A"] {
         git(top, &["add", "-A"])?;
     } else {
@@ -378,8 +380,11 @@ fn commit(top: &Path, paths: &[&str], message: &str, trailer: &str, source: &str
 }
 
 /// Pushes the commits ahead of the upstream, pulling with rebase (the person's uncommitted edits
-/// stashed and put back) and trying again with backoff when the push is refused.
+/// stashed and put back) and trying again with backoff when the push is refused. One push at a time in
+/// this process; commits go on meanwhile, except during the rebase.
 fn push_with_retries(top: &Path, source: &str, g: &mut GitResult, retries: u32, sleep: &dyn Fn(u32)) {
+    static PUSHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = PUSHING.lock().unwrap_or_else(|e| e.into_inner());
     if git(top, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_err() {
         g.reason = Some("no upstream branch: committed only".into());
         return;
@@ -404,10 +409,22 @@ fn push_with_retries(top: &Path, source: &str, g: &mut GitResult, retries: u32, 
         sleep(attempt);
         // Others pushed first: new files never touch the same path, so the rebase is clean; an edit in
         // progress (Snippets.app saves into the same clone) is stashed and put back around it.
-        let mut pull: Vec<String> = identity(top, source);
-        pull.extend(["-c", "rebase.autoStash=true", "pull", "--rebase", "--quiet"].map(String::from));
-        if let Err(e) = git(top, &pull.iter().map(String::as_str).collect::<Vec<_>>()) {
-            let _ = git(top, &["rebase", "--abort"]);
+        // `pull --rebase` in its two halves, so that only the rebase holds up a commit, never the network. A
+        // change saved but not committed yet is committed first; the abort only ever ends our own rebase.
+        let mut rebase: Vec<String> = identity(top, source);
+        rebase.extend(["-c", "rebase.autoStash=true", "rebase", "--quiet"].map(String::from));
+        let rebase: Vec<&str> = rebase.iter().map(String::as_str).collect();
+        let rebased = git(top, &["fetch", "--quiet"]).and_then(|_| {
+            when_free(top, WAIT, || {
+                settle(top, None)?;
+                git(top, &rebase).inspect_err(|_| {
+                    if in_progress(top).is_some() {
+                        let _ = git(top, &["rebase", "--abort"]);
+                    }
+                })
+            })
+        });
+        if let Err(e) = rebased {
             g.reason = Some(format!("{e} (committed here; push it later)"));
             return;
         }
@@ -614,10 +631,8 @@ pub fn add(args: &[String], h: &ConfigHost, now_ms: u64, sleep: &dyn Fn(u32), st
     // A git work tree: refuse while a rebase or merge is under way (the person is in the middle of something).
     let top = if flag("--no-git") { None } else { settings_repo(&h.dir) };
     if let Some(t) = &top {
-        for busy in ["rebase-merge", "rebase-apply", "MERGE_HEAD"] {
-            if git(t, &["rev-parse", "--git-path", busy]).is_ok_and(|p| t.join(&p).exists() || Path::new(&p).exists()) {
-                return out(78, json!({"ok": false, "kind": k.names()[0], "problems": [format!("{} is in the middle of a git {busy}: finish it first", t.display())]}), "refused: a git rebase or merge is under way".into());
-            }
+        if let Some(busy) = foreign_in_progress(t) {
+            return out(78, json!({"ok": false, "kind": k.names()[0], "problems": [format!("{} is in the middle of a git {busy}: finish it first", t.display())]}), "refused: a git rebase or merge is under way".into());
         }
     }
     if file.exists() {
@@ -631,7 +646,8 @@ pub fn add(args: &[String], h: &ConfigHost, now_ms: u64, sleep: &dyn Fn(u32), st
     let retries = value("--retries").and_then(|v| v.parse().ok()).unwrap_or(5);
     let message = format!("add({}): {}", k.names()[0], key.chars().take(60).collect::<String>());
     let mut g = GitResult { repo: true, ..Default::default() };
-    match commit(&top, &[&rel_top], &message, TRAILER, &source) {
+    let mine = owe(&top, &[rel_top], &message, TRAILER, &source);
+    match when_free(&top, WAIT, || settle(&top, Some(&mine))) {
         Ok(c) => {
             g.committed = true;
             g.commit = c;
@@ -641,7 +657,7 @@ pub fn add(args: &[String], h: &ConfigHost, now_ms: u64, sleep: &dyn Fn(u32), st
                 push_with_retries(&top, &source, &mut g, retries, sleep);
             }
         }
-        Err(e) => g.reason = Some(e),
+        Err(e) => g.reason = Some(format!("{e}: written, not committed yet")),
     }
     let code = if g.pushed || (g.committed && g.reason.as_deref() == Some("--no-push")) || (g.committed && g.reason.as_deref().is_some_and(|r| r.starts_with("no upstream"))) { 0 } else { 75 };
     let human = match (&g.committed, &g.pushed) {
@@ -699,7 +715,7 @@ pub fn commit_edits(args: &[String], h: &ConfigHost, sleep: &dyn Fn(u32)) -> Out
     let Some(top) = settings_repo(&h.dir) else {
         return out(78, json!({"ok": false, "problems": [format!("{} is not a git clone of its own", h.dir.display())]}), "refused: not a git clone".into());
     };
-    if let Some(busy) = ["rebase-merge", "rebase-apply", "MERGE_HEAD"].iter().find(|b| git(&top, &["rev-parse", "--git-path", b]).is_ok_and(|p| top.join(&p).exists() || Path::new(&p).exists())) {
+    if let Some(busy) = foreign_in_progress(&top) {
         return out(78, json!({"ok": false, "problems": [format!("a git {busy} is under way: finish it first")]}), "refused: a git rebase or merge is under way".into());
     }
     let problems = check_all(h);
@@ -714,21 +730,27 @@ pub fn commit_edits(args: &[String], h: &ConfigHost, sleep: &dyn Fn(u32)) -> Out
         paths.extend([k.file().to_string(), layers::dropin_name(k.file())]);
     }
     let ours = |p: &str| paths.iter().any(|x| p == x || p.starts_with(&format!("{x}/")));
-    let changed: Vec<String> = git(&top, &["status", "--porcelain", "--untracked-files=all"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_whitespace().last()) // (git() trims the first line's leading status space)
-        .map(|p| p.trim_matches('"').to_string())
-        .collect();
-    let (mine, skipped): (Vec<String>, Vec<String>) = changed.into_iter().partition(|p| ours(p));
-    let mut kinds: Vec<String> = mine.iter().map(|p| p.split('/').next().unwrap_or("").trim_end_matches(".toml").trim_end_matches(".d").to_string()).collect();
-    kinds.sort();
-    kinds.dedup();
-    let n = mine.len();
-    let message = format!("edit({}): {n} file{}", kinds.join(", "), if n == 1 { "" } else { "s" });
     let mut g = GitResult { repo: true, ..Default::default() };
-    let staged: Vec<&str> = mine.iter().map(String::as_str).collect();
-    let result = if staged.is_empty() { Ok(None) } else { commit_paths_all(&top, &staged, &message, &source) };
+    let (mut message, mut skipped) = (String::new(), Vec::new());
+    let result = when_free(&top, WAIT, || {
+        // What the app itself saved and has not committed yet goes first, each under its own message.
+        settle(&top, None)?;
+        let changed: Vec<String> = git(&top, &["status", "--porcelain", "--untracked-files=all"])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_whitespace().last()) // (git() trims the first line's leading status space)
+            .map(|p| p.trim_matches('"').to_string())
+            .collect();
+        let (mine, others): (Vec<String>, Vec<String>) = changed.into_iter().partition(|p| ours(p));
+        skipped = others;
+        let mut kinds: Vec<String> = mine.iter().map(|p| p.split('/').next().unwrap_or("").trim_end_matches(".toml").trim_end_matches(".d").to_string()).collect();
+        kinds.sort();
+        kinds.dedup();
+        let n = mine.len();
+        message = format!("edit({}): {n} file{}", kinds.join(", "), if n == 1 { "" } else { "s" });
+        let staged: Vec<&str> = mine.iter().map(String::as_str).collect();
+        if staged.is_empty() { Ok(None) } else { commit_paths_all(&top, &staged, &message, &source) }
+    });
     match result {
         // Nothing new: still push what is ahead (an edit Snippets.app committed itself).
         Ok(None) if git(&top, &["log", "--oneline", "@{u}..HEAD"]).is_ok_and(|l| !l.trim().is_empty()) => {}
@@ -764,13 +786,18 @@ fn commit_paths_all(top: &Path, paths: &[&str], message: &str, source: &str) -> 
 /// `subject`, then `Edited-By: <source>` (the Keyterms view's save, which Snippets.app makes with
 /// git, and the key-term panel's, item 567), then pushes that work tree as an add is pushed (pull
 /// --rebase and retries; never when a commit ahead is someone's own work). A file outside any work
-/// tree, or one with a rebase or merge under way, is reported in its result and left uncommitted.
+/// tree is reported in its result and left uncommitted. Commits are made one at a time, and one git has no
+/// room for now (another program's lock, a rebase or merge under way) stays owed: the next call commits it
+/// (crate::commit_queue). An empty `subject` names no change: it only commits what is owed beside `files`.
 pub fn commit_edited_files(files: &[PathBuf], subject: &str, source: &str, retries: u32, sleep: &dyn Fn(u32)) -> Vec<GitResult> {
     let source = slug(source);
     let mut by_top: Vec<(PathBuf, Vec<String>)> = Vec::new();
     let mut out = Vec::new();
     for f in files {
         let dir = f.parent().unwrap_or(Path::new("."));
+        if subject.is_empty() && !owes(dir) {
+            continue;
+        }
         let Ok(top) = git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from) else {
             out.push(GitResult { reason: Some(format!("{} is not in a git work tree: saved, not committed", f.display())), ..Default::default() });
             continue;
@@ -784,30 +811,26 @@ pub fn commit_edited_files(files: &[PathBuf], subject: &str, source: &str, retri
     }
     for (top, rels) in by_top {
         let mut g = GitResult { repo: true, ..Default::default() };
-        if let Some(busy) = ["rebase-merge", "rebase-apply", "MERGE_HEAD"].iter().find(|b| git(&top, &["rev-parse", "--git-path", b]).is_ok_and(|p| top.join(&p).exists() || Path::new(&p).exists())) {
-            g.reason = Some(format!("a git {busy} is under way in {}: saved, not committed", top.display()));
-            out.push(g);
-            continue;
-        }
-        let paths: Vec<&str> = rels.iter().map(String::as_str).collect();
-        // A file whose content equals HEAD's (an edit undone) makes no commit.
-        let changed = paths.iter().any(|p| git(&top, &["diff", "--quiet", "HEAD", "--", p]).is_err() || git(&top, &["ls-files", "--error-unmatch", "--", p]).is_err());
-        if !changed {
-            g.reason = Some("no change against HEAD".into());
-            out.push(g);
-            continue;
-        }
-        match commit(&top, &paths, subject, EDIT_TRAILER, &source) {
-            Ok(c) => {
-                g.committed = c.is_some();
-                g.commit = c;
+        let mine = (!subject.is_empty()).then(|| owe(&top, &rels, subject, EDIT_TRAILER, &source));
+        match when_free(&top, WAIT, || settle(&top, mine.as_ref())) {
+            Ok(Some(c)) => {
+                g.committed = true;
+                g.commit = Some(c);
                 push_with_retries(&top, &source, &mut g, retries, sleep);
             }
-            Err(e) => g.reason = Some(e),
+            // A file whose content equals HEAD's (an edit undone) makes no commit.
+            Ok(None) if mine.is_some() => g.reason = Some("no change against HEAD".into()),
+            Ok(None) => continue,
+            Err(e) => g.reason = Some(format!("{e}: saved, not committed yet")),
         }
         out.push(g);
     }
     out
+}
+
+/// Whether a change saved beside `files` is still to be committed (read from the disk, without starting git).
+pub fn owes_commit(files: &[PathBuf]) -> bool {
+    files.iter().filter_map(|f| f.parent()).any(owes)
 }
 
 /// The customization's own parser over every layer plus the new file.

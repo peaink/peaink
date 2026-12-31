@@ -26,7 +26,8 @@
 //!   area of the idle pill opens the key-term panel (a helper, shown, never key: the probe sets
 //!   `DICTATION_KEYTERM_PANEL_PROBE=1`) and a second closes it, a click just after a close does not
 //!   reopen it, a recording closes it, and a free click on the recording pill opens nothing.
-//!   Needs a scratch `DICTATION_CONFIG_DIR` (the panel reads its keyterm files).
+//!   Needs a scratch `DICTATION_CONFIG_DIR` (the panel reads its keyterm files). Prints this process's memory before the
+//!   panel opened and after it closed; `--plant-leak KIB` is the control for that check.
 //! - `--probe-gpt-pill [RECORD_S [AUDIO_S [WAIT_S [done|raw|fail [CHUNKS]]]]]`: the pill with a
 //!   synthetic level, for eyeballing and measuring.
 
@@ -604,7 +605,19 @@ pub fn placement(a: &[String]) -> i32 {
     0
 }
 
-pub fn click_routes() -> i32 {
+/// This process's memory, KiB, for a comparison of two moments: (held: the pages written and still held with the graphics
+/// ledger, live allocations, footprint, reusable, compressed). Only the first two say whether something is kept: the
+/// system's page scan lifts the footprint by megabytes with nothing allocated (`counters::reusable_and_compressed`).
+fn memory_kib() -> [u64; 5] {
+    let (heap, other) = super::sys::held();
+    let gfx = super::counters::ledgers().map(|l| l.0).unwrap_or(0);
+    let fp = super::counters::footprint(super::sys::getpid()).map(|f| f.0).unwrap_or(0);
+    let (reusable, compressed) = super::counters::reusable_and_compressed().unwrap_or((0, 0));
+    [heap + other + gfx, super::sys::heap_in_use(), fp, reusable, compressed].map(|b| b >> 10)
+}
+
+/// `--probe-pill-click-routes [--plant-leak KIB]` (the module's header; the leak: half from malloc, half mapped).
+pub fn click_routes(a: &[String]) -> i32 {
     if dictation_core::env::var_os("DICTATION_CONFIG_DIR").is_none() || dictation_core::env::var_os("DICTATION_GPT_PILL_STATE").is_none() {
         eprintln!("--probe-pill-click-routes opens the key-term panel on the settings folder: set DICTATION_CONFIG_DIR and DICTATION_GPT_PILL_STATE to scratch paths");
         return 64;
@@ -630,20 +643,26 @@ pub fn click_routes() -> i32 {
         }
         open()
     };
-    let fp = || super::counters::footprint(super::sys::getpid()).map(|f| f.0 >> 10).unwrap_or(0);
+    let plant = a.iter().position(|x| x == "--plant-leak").and_then(|i| a.get(i + 1)).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) * 1024;
     pill::rest();
     pill::spin(0.3);
     routes("idle");
     let (fx, fy, fw, fh) = pill::frame();
     println!("pill frame ({fx:.0}, {fy:.0}) {fw:.0} x {fh:.0}");
-    let before = fp();
+    let before = memory_kib();
     pill::probe_free_click();
     println!("idle free click: panel open {}", wait(true));
     pill::spin(1.0);
+    if plant > 0 {
+        super::sys::plant_leak(plant);
+    }
     pill::probe_free_click();
     println!("second free click: panel open {}", wait(false));
     pill::spin(0.3);
-    println!("footprint of this process (the pill's) idle before the panel {before} KiB, after it closed {} KiB", fp());
+    let after = memory_kib();
+    for (what, i) in [("held", 0), ("live allocations", 1), ("footprint", 2), ("reusable", 3), ("compressed", 4)] {
+        println!("memory of this process (the pill's), {what}: before the panel {} KiB, after it closed {} KiB", before[i], after[i]);
+    }
     pill::probe_free_click();
     pill::spin(0.2);
     println!("a click right after the close: panel open {}", open());

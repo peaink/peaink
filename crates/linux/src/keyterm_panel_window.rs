@@ -412,7 +412,10 @@ impl Win {
     }
 
     fn commit(&mut self, sv: Saved) {
-        (self.log)(&format!("[keyterm-panel] saved {} file(s): {}", sv.files.len(), sv.subject));
+        (self.log)(&match sv.subject.as_str() {
+            "" => "[keyterm-panel] committing what an earlier change still owes".to_string(),
+            s => format!("[keyterm-panel] saved {} file(s): {s}", sv.files.len()),
+        });
         self.commits.fetch_add(1, Ordering::SeqCst);
         let (tx, wake_fd, commits) = (self.tx.clone(), self.wake, self.commits.clone());
         let spawned = std::thread::Builder::new().name("keyterm-panel-commit".into()).spawn(move || {
@@ -660,7 +663,7 @@ impl Win {
             std::thread::sleep(Duration::from_millis(50));
         }
         if self.commits.load(Ordering::SeqCst) > 0 {
-            (self.log)("[keyterm-panel] closed with a commit still running: the change is saved; `dictation commit` commits it");
+            (self.log)("[keyterm-panel] closed with a commit still running: the change is saved, and committed when the panel opens next (or by `dictation commit`)");
         }
     }
 }
@@ -765,6 +768,9 @@ pub fn run(session: Session, opts: Options) -> i32 {
     let _ = w.x.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
     let _ = w.x.conn.flush();
     w.draw();
+    if let Some(sv) = w.m.s.owed() {
+        w.commit(sv);
+    }
     if !w.probe {
         w.grab(x11rb::CURRENT_TIME);
     }

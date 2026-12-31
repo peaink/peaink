@@ -8,7 +8,11 @@
 #      close does not reopen it; a dictation start closes it; a free click on the recording pill opens it again (item
 #      644) while the recording goes on and the frontmost app stays frontmost; the end of the speech closes it and a
 #      delivery waits until its window is gone; the pill's own process holds no more memory after the panel closed
-#      than before it opened (CLOSE_SLACK_KIB).
+#      than before it opened (CLOSE_SLACK_KIB), and no more live allocations (CLOSE_LIVE_KIB); a second run with a
+#      planted leak (PLANT_KIB, half from malloc, half mapped) must fail both. Held memory, not the footprint
+#      (2026-12-30): the system's page scan adds malloc's freed pages to a footprint with nothing allocated
+#      (test-gpt-memory.sh's header). It failed two gates that day at +1648 and +1712 KiB; of 60 probes, 16 read
+#      +800 to +1808 KiB of footprint, with at most +240 held.
 #   2. The panel itself (`dictation --keyterms-panel` with DICTATION_KEYTERM_PANEL_PROBE=1: shown, never key, test
 #      commands on stdin acting through the same functions a click or a key does, its state as JSON lines):
 #      every keyterm of the common, own and contacts lists with its list; add, change in place (term, kind),
@@ -48,11 +52,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 inkwire_bin_resolve "$ROOT" || exit 1
 . "$ROOT/tool/lib/clipboard-lock.sh"
 
-# The bounds (INVENTED-FALLBACK-OK: test thresholds, not display values): the pill's process after a close within
-# CLOSE_SLACK_KIB of before; the open panel's helper, at its peak, under OPEN_MAX_KIB (measured
-# 25.4-25.9 MB, 2026-12-29, once 29.6: the system's page scan can add malloc's freed pages, up to about 5 MB here; see
-# test-gpt-memory.sh).
+# The bounds (INVENTED-FALLBACK-OK: test thresholds, not display values): the pill's process after a close holds at most
+# CLOSE_SLACK_KIB more than before (measured +128..+288) and CLOSE_LIVE_KIB more of live allocations (0..+9);
+# the open panel's helper, at its peak, under OPEN_MAX_KIB (measured 25.4-25.9 MB, 2026-12-29, once 29.6: the system's
+# page scan can add malloc's freed pages, up to about 5 MB here; see test-gpt-memory.sh).
 CLOSE_SLACK_KIB="${CLOSE_SLACK_KIB:-512}"
+CLOSE_LIVE_KIB="${CLOSE_LIVE_KIB:-256}"
+PLANT_KIB=2048
 OPEN_MAX_KIB="${OPEN_MAX_KIB:-40960}"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
@@ -109,8 +115,19 @@ check "$(ends "$(r 'while the panel is open: pill')" 'pill Recording')" "the rec
 check "$(ends "$(r 'frontmost app unchanged')" 'unchanged true')" "the frontmost app stays frontmost" "$(r 'frontmost app unchanged')"
 check "$([[ "$(r 'gone before the delivery')" == *'delivery true ('* ]] && echo true || echo false)" "the end of the speech: the panel's window is gone before the delivery" "$(r 'gone before the delivery')"
 check "$(ends "$(r 'the speech is finished: panel open')" 'open false')" "the end of the speech closes the panel" "$(r 'the speech is finished: panel open')"
-read -r fb fa <<<"$(r 'footprint of this process' | sed -E 's/.*before the panel ([0-9]+) KiB, after it closed ([0-9]+) KiB/\1 \2/')"
-check "$([ -n "${fb:-}" ] && [ "$fa" -le $((fb + CLOSE_SLACK_KIB)) ] && echo true || echo false)" "the pill's process after the panel closed: ${fa:-?} KiB, before ${fb:-?} KiB (slack $CLOSE_SLACK_KIB)"
+# mem FILE WHAT: "BEFORE AFTER" (KiB) of one figure of the pill's own process, or nothing when the probe did not print it.
+mem() { sed -nE "s/^memory of this process \(the pill's\), $2: before the panel ([0-9]+) KiB, after it closed ([0-9]+) KiB\$/\1 \2/p" "$W/$1"; }
+# growth FILE WHAT: after minus before, KiB; nothing when not measured or zero before.
+growth() { local b a; read -r b a <<<"$(mem "$1" "$2")"; if [ "${b:-0}" -gt 0 ] && [ -n "${a:-}" ]; then echo $((a - b)); fi; }
+held="$(growth routes.out held)"; live="$(growth routes.out 'live allocations')"
+check "$([ -n "$held" ] && [ "$held" -le "$CLOSE_SLACK_KIB" ] && echo true || echo false)" "the pill's process after the panel closed: ${held:-?} KiB more held than before (at most $CLOSE_SLACK_KIB)"
+check "$([ -n "$live" ] && [ "$live" -le "$CLOSE_LIVE_KIB" ] && echo true || echo false)" "the pill's process after the panel closed: ${live:-?} KiB more of live allocations than before (at most $CLOSE_LIVE_KIB)"
+echo "  INFO  its footprint, before and after: $(mem routes.out footprint) KiB; reusable $(mem routes.out reusable), compressed $(mem routes.out compressed) (it moves with the system's page scan: the header)"
+# The control: the same probe with a leak planted while the panel is open must fail both.
+setup "$W/planted"
+envs "$W/planted"; env "${ENVS[@]}" "$BIN" --probe-pill-click-routes --plant-leak "$PLANT_KIB" > "$W/planted.out" 2> "$W/planted.err" || true
+pheld="$(growth planted.out held)"; plive="$(growth planted.out 'live allocations')"
+check "$([ -n "$pheld" ] && [ -n "$plive" ] && [ "$pheld" -gt "$CLOSE_SLACK_KIB" ] && [ "$plive" -gt "$CLOSE_LIVE_KIB" ] && echo true || echo false)" "a planted leak of $PLANT_KIB KiB is caught by both: held +${pheld:-?}, live +${plive:-?} KiB"
 
 echo "== 2. the panel"
 setup "$W/b"
